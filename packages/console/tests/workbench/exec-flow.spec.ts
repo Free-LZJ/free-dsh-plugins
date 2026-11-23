@@ -72,10 +72,25 @@ describe('这一格现在什么处境', () => {
   it('挂起是黄的，不是绿的——记录本身是成功的', () => {
     const one = task({
       id: 't2',
+      // 真挂起时任务状态就是 suspended；下面那条用例靠这个字段区分「还在等」与「等完挂了」。
+      status: 'suspended',
       nodes: [rec({ id: 'r1', nodeId: 'step' })],
       progress: { done: [], satisfied: [], ready: [], suspendedAt: 'step' },
     })
     expect(markIn(one, MAIN_SCOPE, 'step')).toBe('suspended')
+  })
+
+  it('任务已判失败，残留的挂起态不再把那一格画成黄色', () => {
+    const one = task({
+      id: 't2b',
+      status: 'failed',
+      nodes: [
+        rec({ id: 'r1', nodeId: 'step', detail: '等会话 session-abc 干完', at: AT }),
+        rec({ id: 'r2', kind: 'wait', ok: false, detail: '等超时：等会话 session-abc 干完', at: AT2 }),
+      ],
+      progress: { done: [], satisfied: [], ready: ['step'], suspendedAt: 'step' },
+    })
+    expect(markIn(one, MAIN_SCOPE, 'step')).toBe('failed')
   })
 
   it('失败压过成功：重试前那次挂了也得看见', () => {
@@ -118,6 +133,27 @@ describe('这一格现在什么处境', () => {
     })
     const body: FlowScope = { id: 'mail/new/body', primary: false }
     expect(markIn(one, body, 'step')).toBe('idle')
+  })
+
+  it('旧的「等超时」补记按剥掉前缀后的同一句贴回挂起那格，画布因此能标红', () => {
+    const one = task({
+      id: 't6c',
+      nodes: [
+        rec({ id: 'r1', nodeId: 'step', detail: '等会话 session-abc 干完', at: AT }),
+        rec({ id: 'r2', kind: 'wait', ok: false, detail: '等超时：等会话 session-abc 干完', at: AT2 }),
+      ],
+    })
+    expect(recordsIn(one, MAIN_SCOPE, 'step').map(node => node.id)).toEqual(['r1', 'r2'])
+    expect(markIn(one, MAIN_SCOPE, 'step')).toBe('failed')
+  })
+
+  it('推不出归属的补记不硬贴：没有同句记录时哪一格都不亮', () => {
+    const one = task({
+      id: 't6d',
+      nodes: [rec({ id: 'r1', kind: 'wait', ok: false, detail: '等超时：等一个没人认领的东西', at: AT2 })],
+    })
+    expect(recordsIn(one, MAIN_SCOPE, 'step')).toEqual([])
+    expect(markIn(one, MAIN_SCOPE, 'step')).toBe('idle')
   })
 })
 

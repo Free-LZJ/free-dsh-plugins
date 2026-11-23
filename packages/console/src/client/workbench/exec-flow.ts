@@ -57,9 +57,47 @@ export function flatIdOf(flowId: string, nodeId: string): string {
  * 重试的过程就看不见了。有 `runId` 时只看本轮——历史轮次的记录留在 `nodes` 里，
  * 不该混进这一次的点亮。
  */
+/**
+ * 这条记录属于图上的哪一格（旧记录也能贴回去）。
+ *
+ * 引擎写的「等超时 / 收到信号」补记以前不带 `nodeId`：它知道自己在等什么，却没说
+ * 自己属于哪个方块。这类记录的 `detail` 是挂起那一格的**原话**，与它前一格的记录
+ * 一模一样（同一个 `wait.detail`），所以按「同一句 + 最近的前一条」贴回去。
+ * 匹配不到就不猜：宁可留在未归属里，也不要标亮一个没跑过的方块。
+ * @param task - 任务。
+ * @param record - 一条记录。
+ * @returns 它属于哪张图的哪个节点；推不出来时两个都缺省。
+ */
+export function originOfStray(
+  task: Task,
+  record: TaskNodeRecord,
+): { readonly nodeId?: string; readonly flowId?: string } {
+  if (record.nodeId !== undefined) {
+    return { nodeId: record.nodeId, ...(record.flowId === undefined ? {} : { flowId: record.flowId }) }
+  }
+  // 只有这两类补记是「某格的结果」；规则/触发那些本来就不属于任何一张图。
+  const prefix = record.kind === 'wait' ? '等超时：' : record.kind === 'signal' ? '收到信号：' : undefined
+  if (prefix === undefined) return {}
+  // 引擎在挂起那格的原话前加了「等超时：」，剥掉前缀才是它抄的那一句。
+  const bare = record.detail.startsWith(prefix) ? record.detail.slice(prefix.length) : record.detail
+  const at = Date.parse(record.at)
+  let found: TaskNodeRecord | undefined
+  for (const node of task.nodes) {
+    if (node === record || node.nodeId === undefined || node.detail !== bare) continue
+    if (Date.parse(node.at) > at) continue
+    if (found === undefined || Date.parse(node.at) >= Date.parse(found.at)) found = node
+  }
+  if (found === undefined || found.nodeId === undefined) return {}
+  const nodeId = found.nodeId
+  return { nodeId, ...(found.flowId === undefined ? {} : { flowId: found.flowId }) }
+}
+
 export function recordsIn(task: Task, scope: FlowScope, nodeId: string): TaskNodeRecord[] {
-  const all = task.nodes.filter(node => node.nodeId === nodeId
-    && (node.flowId === scope.id || (scope.primary && node.flowId === undefined)))
+  const all = task.nodes.filter((node) => {
+    const origin = originOfStray(task, node)
+    return origin.nodeId === nodeId
+      && (origin.flowId === scope.id || (scope.primary && origin.flowId === undefined))
+  })
   const scoped = task.runId === undefined
     ? all
     : all.filter(node => node.runId === undefined || node.runId === task.runId)
@@ -79,7 +117,9 @@ export function markIn(task: Task, scope: FlowScope, nodeId: string): FlowMark {
   // 进度只落主图：子流程内部不落 progress，那边的实时态由主图那格承担。
   if (scope.primary) {
     if (progress?.running?.includes(nodeId) === true) return 'running'
-    if (progress?.suspendedAt === nodeId) return 'suspended'
+    // 任务收了（失败/完成）就别再画成「还在等」：旧版本超时只改状态、没清挂起态，
+    // 画布会一直黄着，看着像图断在半路。
+    if (task.status === 'suspended' && progress?.suspendedAt === nodeId) return 'suspended'
   }
   const records = recordsIn(task, scope, nodeId)
   const last = records[records.length - 1]
