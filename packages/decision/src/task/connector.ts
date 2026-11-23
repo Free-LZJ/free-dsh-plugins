@@ -148,6 +148,37 @@ export interface LegacyMigration {
   toTask(record: unknown): Task | undefined
 }
 
+/* ─────────────────────────────── 等待探针 ─────────────────────────────── */
+
+/** 一次等待探针的结论。 */
+export interface WaitVerdict {
+  readonly ready: boolean
+  /**
+   * 等的东西现在什么状态。`running` 表示「还活着，只是没干完」——执行器据此给
+   * 等待续期，别把「干得久」判成「干坏了」。不提供就按时间判超时。
+   */
+  readonly status?: 'running' | 'idle'
+  /** 等到了才有：交给节点的载荷。 */
+  readonly payload?: Readonly<Record<string, unknown>>
+}
+
+/**
+ * 谁挂在引擎上认领一类等待的令牌，回答「到了没有」。
+ *
+ * 与 {@link TaskConnector.probeWait} 的差别是**归属**：连接器的探针只对它自己接手的
+ * 任务生效（执行器先问 `task.connector`），而引擎级探针是**跨连接器**的——邮件触发的
+ * 任务等一个会话，会话属于 dsh 的能力，不属于邮件连接器。
+ *
+ * 探针必须**只读、快速**：到期扫描每隔几秒问一遍，阻塞一次就拖住所有在等的任务。
+ */
+export interface WaitProbe {
+  /** 谁提供的；重复注册按 id 覆盖（热重载幂等）。 */
+  readonly id: string
+  /** 它认领的令牌前缀，只用于展示与冲突诊断；认不认仍由 `probe` 返回 undefined 决定。 */
+  readonly prefix?: string
+  probe: (wait: PendingWait, task: Task) => Promise<WaitVerdict | undefined>
+}
+
 /* ─────────────────────────────── 连接器 ─────────────────────────────── */
 
 /** 一个连接器。 */
@@ -188,10 +219,7 @@ export interface TaskConnector {
    * @param task - 整条任务的只读视图，按需取上下文。
    * @returns 到了没有；`ready: true` 时把 `payload` 交给节点。不认识的令牌返回 undefined。
    */
-  readonly probeWait?: (
-    wait: PendingWait,
-    task: Task,
-  ) => Promise<{ readonly ready: boolean; readonly payload?: Readonly<Record<string, unknown>> } | undefined>
+  readonly probeWait?: (wait: PendingWait, task: Task) => Promise<WaitVerdict | undefined>
   /** 规则文件的语法与发货默认规则。 */
   readonly vocabulary: RuleVocabulary<ConditionSpecLike, ActionSpecLike>
   readonly defaultRules: string

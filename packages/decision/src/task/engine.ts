@@ -28,7 +28,7 @@ import type { Rule, RuleFileError } from '../types.ts'
 
 import { readJson, writeTextFile } from '../store.ts'
 import { NODE_SIZE, resolvePositions, type LayoutAlign, type LayoutDirection, type LayoutStrategy } from '../flow/layout.ts'
-import type { TaskConnector, TaskTestAnswer, TaskTestRef } from './connector.ts'
+import type { TaskConnector, TaskTestAnswer, TaskTestRef, WaitProbe } from './connector.ts'
 import type { EmitAck, TaskEvent } from './event.ts'
 import type { ActionNode } from './node.ts'
 import type { NodePatch, Task, TaskConnectorInfo, TaskState } from './record.ts'
@@ -146,6 +146,13 @@ export class TaskEngine {
   private readonly triggers = new TriggerRegistry()
   private readonly actions = new OwnedRegistry<ActionNode<ActionSpecLike, TaskContext>>()
   private readonly connectors = new Map<string, TaskConnector>()
+  /**
+   * 引擎级等待探针：不属于任何一台连接器，而是「谁能处理这类令牌」。
+   *
+   * 存在理由是归属错位：邮件触发的任务等一个会话，`task.connector` 是 `mail`，
+   * 而认识 `session:` 令牌的是 dsh 的能力。没有这张表，跨连接器的等待永远醒不了。
+   */
+  private readonly probes = new Map<string, WaitProbe>()
   /** 每个连接器参不参与规则；缺省在，关掉就是 false。 */
   private readonly enabled = new Map<string, boolean>()
   /** 图节点类型：内置控制流 + 各连接器贡献的。 */
@@ -204,6 +211,7 @@ export class TaskEngine {
       triggers: this.triggers,
       actions: this.actions,
       connectors: this.connectors,
+      probes: this.probes,
       rules: () => this.currentRules,
       flows: () => this.currentFlows,
       eventFlowOf: triggerId => this.eventFlows.get(triggerId),
@@ -241,6 +249,24 @@ export class TaskEngine {
     if (this.started) void this.reloadRules()
     this.bump()
     return () => { this.unregister(connector.id) }
+  }
+
+  /**
+   * 注册一个跨连接器的等待探针；同一个 id 重复注册 = 热重载幂等。
+   *
+   * 注销函数只在「现在挂着的还是它」时才摘掉，避免热重载时新实例被旧卸载函数误删。
+   * @param probe - 探针。
+   * @returns 注销函数。
+   */
+  registerProbe(probe: WaitProbe): () => void {
+    this.probes.set(probe.id, probe)
+    this.log(`任务引擎: 等待探针 ${probe.id} 已注册${probe.prefix === undefined ? '' : `（认领 ${probe.prefix}*）`}`)
+    this.bump()
+    return () => {
+      if (this.probes.get(probe.id) !== probe) return
+      this.probes.delete(probe.id)
+      this.bump()
+    }
   }
 
   /**

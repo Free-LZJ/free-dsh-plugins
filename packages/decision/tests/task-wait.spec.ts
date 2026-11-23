@@ -50,8 +50,11 @@ const produceNode: FlowNode = {
   },
 }
 
+/** 假探针的状态：什么时候说「好了」、什么时候还在跑。 */
+type FakeState = { ready: boolean; probed: string[]; status?: 'running' | 'idle' }
+
 /** 一台假连接器；`probeWait` 由测试决定什么时候说「好了」。 */
-function connector(state: { ready: boolean; probed: string[] }): TaskConnector {
+function connector(state: FakeState): TaskConnector {
   return {
     id: 'fake',
     label: '假连接器',
@@ -70,7 +73,12 @@ function connector(state: { ready: boolean; probed: string[] }): TaskConnector {
     nodes: [holdNode, produceNode],
     async probeWait(wait) {
       state.probed.push(wait.token)
-      return wait.token.startsWith('probe:') ? { ready: state.ready, payload: { answer: '探针' } } : undefined
+      if (!wait.token.startsWith('probe:')) return undefined
+      return {
+        ready: state.ready,
+        ...(state.status === undefined ? {} : { status: state.status }),
+        payload: { answer: '探针' },
+      }
     },
     judge: {
       conditions: { get: () => undefined } as never,
@@ -92,7 +100,11 @@ function connector(state: { ready: boolean; probed: string[] }): TaskConnector {
 }
 
 /** 起一台引擎，写好事件流与（可选的）子工作流。 */
-async function boot(options: { event: string; workflows?: Record<string, string>; state?: { ready: boolean; probed: string[] } }) {
+async function boot(options: {
+  event: string
+  workflows?: Record<string, string>
+  state?: FakeState
+}) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-task-wait-'))
   mkdirSync(join(home, 'events'), { recursive: true })
   writeFileSync(join(home, 'events', 'a.yml'), options.event, 'utf8')
@@ -100,7 +112,7 @@ async function boot(options: { event: string; workflows?: Record<string, string>
     mkdirSync(join(home, 'workflows'), { recursive: true })
     for (const [name, text] of Object.entries(options.workflows)) writeFileSync(join(home, 'workflows', name), text, 'utf8')
   }
-  const state = options.state ?? { ready: false, probed: [] }
+  const state: FakeState = options.state ?? { ready: false, probed: [] }
   const engine = new TaskEngine({ home })
   engine.register(connector(state))
   await engine.start()
@@ -174,6 +186,32 @@ describe('挂起与唤醒（引擎层）', () => {
     const task = engine.view().tasks[0]
     expect(task?.status).toBe('failed')
     expect(task?.nodes.some(node => node.detail.includes('等超时'))).toBe(true)
+    // 失败就得把挂起态一起收掉：留着的话看板会照 suspendedAt 画成「等待中」。
+    expect(task?.progress?.suspendedAt).toBeUndefined()
+    expect(task?.progress?.pending).toBeUndefined()
+    // 超时那条补记要带归属：没有 nodeId/flowId，画布上就没有它，图看着断在半路。
+    const timeout = task?.nodes.find(node => node.detail.includes('等超时'))
+    expect(timeout?.nodeId).toBe('h')
+    expect(timeout?.flowId).toBe('a')
+    expect(timeout?.runId).toBe(task?.runId)
+    engine.stop()
+  })
+
+  it('到点但探针说还在跑：续期继续等，不判失败', async () => {
+    const state = { ready: false, probed: [] as string[], status: 'running' as const }
+    const { engine } = await boot({
+      event: eventFlow('{ token: probe:busy, dueAt: "2020-01-01T00:00:00.000Z" }'),
+      state,
+    })
+    await suspendOnce(engine)
+    expect(engine.view().tasks[0]?.progress?.pending?.dueAt).toBe('2020-01-01T00:00:00.000Z')
+
+    await engine.runDue()
+    const task = engine.view().tasks[0]
+    expect(task?.status).toBe('suspended')
+    const renewed = task?.progress?.pending?.dueAt
+    expect(renewed).not.toBe('2020-01-01T00:00:00.000Z')
+    expect(Date.parse(String(renewed))).toBeGreaterThan(Date.now())
     engine.stop()
   })
 
@@ -192,6 +230,65 @@ describe('挂起与唤醒（引擎层）', () => {
     const task = engine.view().tasks[0]
     expect(task?.status).toBe('done')
     expect(task?.nodes.some(node => node.detail === '拿到 探针')).toBe(true)
+    engine.stop()
+  })
+
+  it('任务由别的连接器触发时，引擎级探针也能把它唤醒', async () => {
+    // 这条就是「邮件触发的任务等一个会话」：邮件的连接器不认识 session: 令牌，
+    // 引擎把它让给登记在引擎上的 dsh 探针。
+    const { engine, state } = await boot({ event: eventFlow('{ token: "session:s1" }') })
+    const probed: string[] = []
+    engine.registerProbe({
+      id: 'dsh',
+      prefix: 'session:',
+      async probe(wait) {
+        probed.push(wait.token)
+        if (!wait.token.startsWith('session:')) return undefined
+        return { ready: true, payload: { answer: '会话干完了' } }
+      },
+    })
+    await suspendOnce(engine)
+    await engine.runDue()
+    await engine.flush()
+    const task = engine.view().tasks[0]
+    expect(task?.status).toBe('done')
+    // 顺序：先问任务自己的连接器（它把令牌记下来又说不认识），再问引擎级探针。
+    expect(state.probed).toContain('session:s1')
+    expect(probed).toEqual(['session:s1'])
+    expect(task?.nodes.some(node => node.detail === '拿到 会话干完了')).toBe(true)
+    engine.stop()
+  })
+
+  it('一台探针抛错只记一笔，后面的探针照问，任务照醒', async () => {
+    const { engine } = await boot({ event: eventFlow('{ token: "session:s2" }') })
+    engine.registerProbe({
+      id: 'broken',
+      async probe() { throw new Error('探针炸了') },
+    })
+    engine.registerProbe({
+      id: 'dsh',
+      async probe() { return { ready: true, payload: { answer: '照常' } } },
+    })
+    await suspendOnce(engine)
+    await engine.runDue()
+    await engine.flush()
+    expect(engine.view().tasks[0]?.status).toBe('done')
+    engine.stop()
+  })
+
+  it('探针重复注册按 id 覆盖，旧卸载函数不会摘掉新实例', async () => {
+    const { engine } = await boot({ event: eventFlow('{ token: "session:s3" }') })
+    let ready = false
+    const offOld = engine.registerProbe({ id: 'dsh', async probe() { return { ready: false } } })
+    engine.registerProbe({ id: 'dsh', async probe() { return { ready, payload: { answer: '新的' } } } })
+    offOld()
+    await suspendOnce(engine)
+    await engine.runDue()
+    expect(engine.view().tasks[0]?.status).toBe('suspended')
+    ready = true
+    await engine.runDue()
+    await engine.flush()
+    expect(engine.view().tasks[0]?.status).toBe('done')
     engine.stop()
   })
 
