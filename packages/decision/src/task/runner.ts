@@ -28,9 +28,9 @@ import type { DecisionConfigBase } from '../config.ts'
 import { ruleMatches } from '../match.ts'
 import type { ActionSpecLike, ConditionSpecLike } from '../registry.ts'
 import type { Rule } from '../types.ts'
-import type { Flow, FlowContext, FlowNodeSpec, SuspendSpec } from '../flow/types.ts'
+import type { Flow, FlowContext, FlowNodeSpec, FlowProgress, PendingWait, SuspendSpec } from '../flow/types.ts'
 import type { FlowNodeRegistry } from '../flow/registry.ts'
-import type { TaskConnector } from './connector.ts'
+import type { TaskConnector, WaitProbe, WaitVerdict } from './connector.ts'
 import type { TaskContext } from './context.ts'
 import type { DeferredRecord, DeferredStore } from './deferred.ts'
 import type { EmitAck, TaskEvent, TaskTrigger, TriggerOutcome } from './event.ts'
@@ -48,6 +48,8 @@ export interface RunnerDeps {
   readonly triggers: TriggerRegistry
   readonly actions: OwnedRegistry<ActionNode<ActionSpecLike, TaskContext>>
   readonly connectors: ReadonlyMap<string, TaskConnector>
+  /** 跨连接器的等待探针：谁的令牌谁认，与任务由哪个连接器触发无关。 */
+  readonly probes?: ReadonlyMap<string, WaitProbe>
   /** 当前生效的规则（已按 priority 排序、已补 connector）。 */
   readonly rules: () => readonly Rule<ConditionSpecLike, ActionSpecLike>[]
   /** 当前生效的节点图；v1 规则文件时为空数组。 */
@@ -91,6 +93,24 @@ export interface ResumeInput {
   readonly payload?: Readonly<Record<string, unknown>>
   /** 谁唤醒的（`probe` / `human` / 工具名），只用于记录。 */
   readonly actor?: string
+}
+
+/** 等待续期的窗口：探针说还在跑，就把到期时间往后推这么久。 */
+const WAIT_RENEW_MS = 60 * 60_000
+
+/** 续期的绝对上限（从任务诞生算）：再能跑也不能无限等，到点照旧判失败。 */
+const WAIT_CEILING_MS = 24 * 60 * 60_000
+
+/**
+ * 挂起态收尾：清掉「停在哪一格、在等什么」，就绪队列一起撤。
+ *
+ * 不清的话，任务已经 failed，看板还照着 `suspendedAt` 把它画成「等待中」。
+ * @param progress - 判失败时的进度。
+ * @returns 收干净的进度（其余字段原样保留）。
+ */
+function clearWait(progress: FlowProgress): FlowProgress {
+  const { suspendedAt: _suspendedAt, pending: _pending, ...rest } = progress
+  return { ...rest, ready: [] }
 }
 
 /** 执行器。 */
@@ -699,7 +719,16 @@ export class TaskRunner {
     kind: string,
     ok: boolean,
     detail: string,
-    extra: { readonly data?: Readonly<Record<string, unknown>> } = {},
+    extra: {
+      readonly data?: Readonly<Record<string, unknown>>
+      /**
+       * 这一格属于图上的哪个方块。
+       *
+       * 「等超时 / 收到信号」不是流程图跑的，但它是**某一格**的结果；不带归属的话
+       * 画布上没有它的位置，看板上就变成「图停在半路、失败记录无处可见」。
+       */
+      readonly origin?: { readonly nodeId: string; readonly flowId?: string }
+    } = {},
   ): Promise<void> {
     await this.deps.store.appendNode(task.id, {
       id: `node-${randomUUID()}`,
@@ -707,9 +736,30 @@ export class TaskRunner {
       at: this.deps.now().toISOString(),
       ok,
       detail,
+      ...(extra.origin === undefined
+        ? {}
+        : { ...extra.origin, ...(task.runId === undefined ? {} : { runId: task.runId }) }),
       ...(extra.data === undefined ? {} : { data: extra.data }),
     })
     this.deps.changed()
+  }
+
+  /**
+   * 把一格「补记」贴回它所属的那张图与那个方块。
+   *
+   * 只能从这一格**已有的记录**推：`PendingWait` 只存节点 id，不存图 id；而子流程里
+   * 也有 `start__0` / `end__0` 这种跨图重名的格子，光写 `nodeId` 会点亮错图。
+   * @param task - 任务。
+   * @param nodeId - 挂起/收信号的那一格。
+   * @returns 记录要带的归属；这一格还没有记录时只给 `nodeId`。
+   */
+  private originOf(task: Task, nodeId: string): { readonly nodeId: string; readonly flowId?: string } {
+    for (let index = task.nodes.length - 1; index >= 0; index -= 1) {
+      const record = task.nodes[index]
+      if (record?.nodeId !== nodeId) continue
+      return { nodeId, ...(record.flowId === undefined ? {} : { flowId: record.flowId }) }
+    }
+    return { nodeId }
   }
 
   /**
@@ -738,19 +788,27 @@ export class TaskRunner {
       if (task.status !== 'suspended') continue
       const wait = task.progress?.pending
       if (wait === undefined) continue
+      // 先探再判超时：「到点了」和「它还活着」可能同时成立，后者优先。
+      const verdict = await this.probeWait(task, wait)
       if (wait.dueAt !== undefined && wait.dueAt <= nowIso) {
-        await this.appendNode(task, 'wait', false, `等超时：${wait.detail}`)
-        await this.deps.store.patch(task.id, { status: 'failed', updatedAt: nowIso })
+        // 探针说还在跑就续一个窗口——干得久不等于干坏了。封顶用任务诞生时间：
+        // 没有上限的话，一个永不结束的会话能让这条链一直挂着。
+        const alive = verdict?.status === 'running' && now.getTime() - Date.parse(task.at) < WAIT_CEILING_MS
+        if (alive && task.progress !== undefined) {
+          await this.deps.store.patch(task.id, {
+            progress: { ...task.progress, pending: { ...wait, dueAt: new Date(now.getTime() + WAIT_RENEW_MS).toISOString() } },
+          })
+          this.deps.changed()
+          continue
+        }
+        await this.appendNode(task, 'wait', false, `等超时：${wait.detail}`, { origin: this.originOf(task, wait.nodeId) })
+        // 判失败要把挂起态一起收掉：留着 suspendedAt，看板会把它画成「还在等」。
+        await this.deps.store.patch(task.id, {
+          status: 'failed',
+          updatedAt: nowIso,
+          ...(task.progress === undefined ? {} : { progress: clearWait(task.progress) }),
+        })
         this.deps.changed()
-        continue
-      }
-      const probe = this.deps.connectors.get(task.connector)?.probeWait
-      if (probe === undefined) continue
-      let verdict: { readonly ready: boolean; readonly payload?: Readonly<Record<string, unknown>> } | undefined
-      try {
-        verdict = await probe(wait, task)
-      } catch (error: unknown) {
-        this.deps.warn(`探「${wait.detail}」时出错：${describe(error)}`)
         continue
       }
       if (verdict?.ready !== true) continue
@@ -763,6 +821,56 @@ export class TaskRunner {
       if (result.ok) woken += 1
     }
     return woken
+  }
+
+  /**
+   * 问「这条任务等的东西到了没有」。
+   *
+   * 顺序是硬性的：**先问它自己的连接器**（连接器最懂自己的令牌），返回 `undefined`
+   * 说明不认识，才依次问引擎级探针。任一台给出结论就停——两个实现都认领同一类令牌时，
+   * 以先问到的为准，而不是让它们互相覆盖或各说各话。
+   *
+   * 这条顺序就是「邮件触发的任务等一个会话」能醒来的原因：邮件连接器不认识 `session:`，
+   * 于是让给 dsh 那侧的探针。
+   * @param task - 挂起的任务。
+   * @param wait - 它在等什么。
+   * @returns 结论；没人认识就是 undefined（照旧按时间判超时）。
+   */
+  private async probeWait(task: Task, wait: PendingWait): Promise<WaitVerdict | undefined> {
+    const own = this.deps.connectors.get(task.connector)?.probeWait
+    if (own !== undefined) {
+      const verdict = await this.askProbe(own, task.connector, task, wait)
+      if (verdict !== undefined) return verdict
+    }
+    const probes = this.deps.probes
+    if (probes === undefined) return undefined
+    for (const probe of probes.values()) {
+      // 连接器自己刚被问过；同名的引擎探针没必要再问一遍。
+      if (probe.id === task.connector) continue
+      const verdict = await this.askProbe(probe.probe, probe.id, task, wait)
+      if (verdict !== undefined) return verdict
+    }
+    return undefined
+  }
+
+  /**
+   * 问一台探针，把它的失败关在它自己身上。
+   *
+   * 探针是三方的代码（连接器、能力插件），一个抛错不能牵连别的探针，也不能让整轮到期
+   * 扫描中断——那会让所有在等的任务一起卡住。
+   */
+  private async askProbe(
+    probe: (wait: PendingWait, task: Task) => Promise<WaitVerdict | undefined>,
+    owner: string,
+    task: Task,
+    wait: PendingWait,
+  ): Promise<WaitVerdict | undefined> {
+    try {
+      return await probe(wait, task)
+    } catch (error: unknown) {
+      this.deps.warn(`探「${wait.detail}」时出错（${owner}）：${describe(error)}`)
+      return undefined
+    }
   }
 
   /**
@@ -790,7 +898,7 @@ export class TaskRunner {
       ...(input.actor === undefined ? {} : { actor: input.actor }),
       token: wait.token,
     }
-    await this.appendNode(task, 'signal', true, `收到信号：${wait.detail}`)
+    await this.appendNode(task, 'signal', true, `收到信号：${wait.detail}`, { origin: this.originOf(task, wait.nodeId) })
     await this.runChain(task.id, signal)
     const after = this.deps.store.get(task.id)
     return { ok: true, message: `已唤醒，现在是 ${after?.status ?? 'done'}` }
