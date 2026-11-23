@@ -14,6 +14,7 @@
  */
 
 import type { SkillRegistration } from '@deepseek-ai/dsh-skill'
+import { EXTENSION_DIR } from './guidance.ts'
 
 /** Kebab-case skill id; also the name the model calls. */
 export const SKILL_NAME = 'browser-use'
@@ -28,6 +29,12 @@ export const SKILL_NAME = 'browser-use'
 const CONTENT = `# 操作用户自己的浏览器
 
 你驱动的是**用户那个已经登录的浏览器**（Chrome 或 Edge），不是无痕窗口。它带着用户真实的 cookie 和登录态——所以你不必、也不应该去登录任何东西。
+
+## 没有"Agent 窗口"这回事
+
+- 会话只锚定用户最近聚焦的那个普通窗口：不新开窗口、不抢焦点、也不会弹出空白页。
+- 真正需要用页面的第一个动作（\`navigate\`、\`tabs\` 的 \`new\`）才在该窗口里新建一个**后台**标签页。
+- 所以"没看到新窗口"是正常的。别去找独立窗口，也别为了确认"窗口在哪"先 \`bsk_session start\` 或 \`bsk_tabs borrow\` 试探一遍。
 
 ## 先看有哪些工具
 
@@ -57,7 +64,7 @@ const CONTENT = `# 操作用户自己的浏览器
 4. 每次有意义的页面变化后重新 \`sync\`，再继续。
 5. **目标达成即 \`bsk_session\` \`stop\`**。别指望空闲超时替你收尾；停掉会话就放开借来的标签页，页面留在原处。
 
-没有 \`@\` 的提及（比如用户只说"看看我浏览器里那个页面"）才用 \`bsk_session\` 的 \`start\`，再用 \`bsk_tabs\` 的 \`list\` 找页面。
+没有 \`@\` 的提及（比如用户只说"看看我浏览器里那个页面"）才用 \`bsk_session\` 的 \`start\`（它同样不开窗口），然后：要去的地址交给 \`bsk_page\` 的 \`navigate\`（需要新页面时会在用户那个窗口里新建后台标签页），已经在的页面用 \`bsk_tabs\` 的 \`list\` 找。
 
 ## 观察的层次
 
@@ -73,7 +80,7 @@ const CONTENT = `# 操作用户自己的浏览器
 
 ## 两个会咬人的边界
 
-**用户标签页**：\`borrow\` 是就近接管——页面留在用户的窗口里，不搬走、不复制。它归我们控制，用户仍然看得见、也能同时操作，所以别在一次不相关的任务里一直占着它。别凭空编 tab id。\`scope: agent\` 只代表"我们正在控制"，不是另一个窗口。
+**用户标签页**：\`borrow\` 是就近接管——页面留在用户的窗口里，不搬走、不复制。它归我们控制，用户仍然看得见、也能同时操作，所以别在一次不相关的任务里一直占着它。别凭空编 tab id。\`scope: agent\` 只代表"我们正在控制"，不是另一个窗口——现在任何会话都不会有自己的窗口。
 
 **引用会失效**：导航、重新渲染、大面积 DOM 变化都会让 \`@eN\` 作废。拿不准就重新 \`sync\` 一次——这比猜一个旧引用去点错地方便宜得多。
 
@@ -88,6 +95,8 @@ const CONTENT = `# 操作用户自己的浏览器
 - 超时：先看当前页面状态，再决定要不要等更久；不要连续加长超时。
 - 输入框的值和你要的不一样（页面做了格式化）：看实际值是否可接受，别盲目重填。
 - 无法恢复：说清卡在哪，然后 \`stop\` 会话。
+- 写动作导致整页跳转（点了一个链接）：回执可能是 \`permission_denied / reason: control_context_invalid\`，\`effect_state: unknown\`，而**动作其实已经生效**。不要重放，先 \`sync\` 核对页面，再继续。
+- 工具列表里没有 \`mcp__browser-skill__*\`，或调用回 \`no browser is connected\`：这是**本插件自带的浏览器扩展**没装或没连上，不是页面问题，重试不会好。插件随包分发这个扩展，Host 启动时已经把它解压到 ${EXTENSION_DIR}；把这个加载步骤告诉用户：\`edge://extensions\`（Chrome 用 \`chrome://extensions\`）→ 开发者模式 → 加载解压缩的扩展 → 选上面那个目录（装过商店版的先停用）。
 
 ## 不要做的事
 
@@ -98,8 +107,8 @@ const CONTENT = `# 操作用户自己的浏览器
 /** The skill this plugin registers, so a separate skill install is unnecessary. */
 export const BROWSER_SKILL: SkillRegistration = {
   name: SKILL_NAME,
-  description: '操作用户已登录的真实浏览器（Chrome / Edge）：打开页面、读页面、点填、多标签、上传下载、控制台与网络诊断。用 @ 提及用户开着的标签页，或用 bsk_tabs 浏览。',
-  whenToUse: '用户要你去看一个网页、在他开着的浏览器里操作（登录态已就绪）、复现页面问题、抓取页面数据、验证部署页面，或 @ 了一个标签页时。需要新建独立浏览器、无登录态或纯本地 HTML 渲染时不要用。',
+  description: '操作用户已登录的真实浏览器（Chrome / Edge）：打开页面、读页面、点填、多标签、上传下载、控制台与网络诊断。不新开窗口，就在用户自己的窗口里操作；用 @ 提及用户开着的标签页，或用 bsk_tabs 浏览。',
+  whenToUse: '用户要你去看一个网页、在他开着的浏览器里操作（登录态已就绪）、复现页面问题、抓取页面数据、验证部署页面，或 @ 了一个标签页时。需要无痕/独立浏览器、无登录态或纯本地 HTML 渲染时不要用。',
   content: CONTENT,
   source: 'bundled',
 }

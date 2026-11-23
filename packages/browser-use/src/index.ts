@@ -24,6 +24,8 @@ import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 import type {} from '@deepseek-ai/dsh-skill'
 import { BskMcpChannel } from './mcp-tabs.ts'
 import { browserMentionProvider } from './browser-mention.ts'
+import { deployExtension } from './extension.ts'
+import { unavailableToolGuidance } from './guidance.ts'
 import { MentionRegistry } from './mention.ts'
 import { registerRoutes } from './routes.ts'
 import { BROWSER_SKILL } from './skill.ts'
@@ -34,6 +36,14 @@ export { MentionRegistry, type CollectedMentions, type MentionProvider } from '.
 export * from './protocol.ts'
 export { isSameOrigin, registerRoutes, respond } from './routes.ts'
 export { BROWSER_SKILL, SKILL_NAME } from './skill.ts'
+export {
+  EXTENSION_BUNDLE,
+  deployExtension,
+  extensionTargetDir,
+  type ExtensionDeployOutcome,
+  type ExtensionDeployResult,
+} from './extension.ts'
+export { EXTENSION_DIR, unavailableToolGuidance } from './guidance.ts'
 
 /**
  * MCP server name; every tool this plugin contributes is `mcp__<name>__*`.
@@ -63,8 +73,9 @@ function bskCommand(): string {
  * registry (`ctx.browserUse`) that not every profile carries. This plugin mounts
  * one server instead: every Agent sees `mcp__browser-skill__*`, and the cost is
  * that two Sessions driving the browser at once share a single BrowserSkill
- * session — and therefore one Agent Window. For one person in one conversation
- * that is the honest trade; a per-Session server would need the runtime package.
+ * session — and therefore one anchored user window. For one person in one
+ * conversation that is the honest trade; a per-Session server would need the
+ * runtime package.
  * @param ctx - the Host plugin context.
  */
 export function mountBrowserTools(ctx: Context): void {
@@ -101,6 +112,68 @@ export function registerSkill(ctx: Context): void {
 }
 
 /**
+ * Append the loading steps to a failed browser-tool receipt.
+ *
+ * The MCP client turns a failed call into one JSON error block and the model has
+ * no way to know the missing piece is an extension this plugin ships and the
+ * person has to load by hand. `tools/post-execute` is the only extension point
+ * that can rewrite a result for a tool this plugin did not register itself.
+ * @param ctx - the Host plugin context.
+ */
+export function guideBrowserToolFailures(ctx: Context): void {
+  const prefix = `mcp__${MCP_SERVER_NAME}__`
+  ctx.on(
+    'tools/post-execute',
+    async (exec, result, next) => {
+      const decision = await next()
+      // Failures only, and only ours: every other tool's error is not ours to
+      // word. A page-level failure (stale `@eN`, timeout) is left alone by
+      // `unavailableToolGuidance`.
+      if (!result.isError || !exec.name.startsWith(prefix)) return decision
+      if (decision.kind !== 'accept') return decision
+      const texts = result.content.map((block) => (block.type === 'text' ? block.text : ''))
+      texts.push(result.error.message)
+      const guidance = unavailableToolGuidance(texts.join('\n'))
+      if (guidance === undefined) return decision
+      // Build on the decision's content, not the raw result's: another listener
+      // may already have replaced it.
+      const content = decision.content ?? result.content
+      return { kind: 'accept', content: [...content, { type: 'text', text: guidance }] }
+    },
+    // Outermost and unfiltered: the outermost listener owns the returned
+    // decision (so an append here survives the rest of the chain), and the
+    // dispatch target is the calling Agent's scope, which a plain listener on
+    // this plugin fiber would be filtered out of.
+    { prepend: true, global: true },
+  )
+}
+
+/**
+ * Unpack the bundled extension where the browser can load it.
+ *
+ * Runs on every start and stops at the first outcome that needs no work, so the
+ * cost is one `manifest.json` read. A rebuild that bumps the manifest version
+ * replaces the copy; everything else is left alone so the browser does not
+ * restart the extension for nothing.
+ *
+ * The person still has to load the directory once per browser profile — a
+ * browser cannot be told to install an unpacked extension from here. The
+ * failure guidance and the bundled skill carry those steps.
+ * @param ctx - the Host plugin context.
+ */
+export function deployBundledExtension(ctx: Context): void {
+  void deployExtension().then((result) => {
+    if (result.outcome === 'deployed') {
+      ctx.logger.info(
+        `browser-use: extension ${result.version} unpacked to ${result.target} — load it once in edge://extensions`,
+      )
+    } else if (result.outcome === 'failed') {
+      ctx.logger.warn(`browser-use: could not unpack the browser extension to ${result.target}: ${result.detail}`)
+    }
+  })
+}
+
+/**
  * Mount the mention route, the provider, the bundled skill, and the browser tools.
  * @param ctx - the Host plugin context.
  */
@@ -115,7 +188,14 @@ export function apply(ctx: Context): void {
   registerRoutes(ctx, registry)
   ctx.effect(() => () => { tabs.dispose() }, 'browser-use: bsk mcp channel')
 
-  // The operating half: BrowserSkill's own MCP tools, one server per Session.
+  // Before the tools exist, so the first call that can fail already carries the
+  // fix: without it a missing extension reaches the model as a bare JSON error.
+  guideBrowserToolFailures(ctx)
+
+  // The extension ships inside this package; put it where "load unpacked" points.
+  deployBundledExtension(ctx)
+
+  // The operating half: BrowserSkill's own MCP tools, one server for the Host.
   mountBrowserTools(ctx)
   registerSkill(ctx)
 

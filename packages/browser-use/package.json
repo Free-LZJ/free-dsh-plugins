@@ -30,6 +30,7 @@
     "lib/index.js",
     "lib/client.js",
     "lib/types/**/*.d.ts",
+    "extension/**",
     "cordis.patch.yml",
     "README.md"
   ],
@@ -61,9 +62,10 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsdown",
+    "build:extension": "node scripts/build-extension.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build:extension && npm run build"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.3",

@@ -1,14 +1,17 @@
 /**
- * The two things this plugin mounts besides the mention route.
+ * The three things this plugin mounts besides the mention route.
  *
- * Both run through `ctx.inject`, which is the part worth pinning: a deployment
+ * All run through `ctx.inject`, which is the part worth pinning: a deployment
  * without a skill registry or a tool registry must lose that one capability and
  * keep the rest, never fail the whole plugin.
  */
 
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { describe, expect, it } from 'vitest'
-import { MCP_SERVER_NAME, mountBrowserTools, registerSkill } from '../src/index.ts'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { MCP_SERVER_NAME, apply, mountBrowserTools, registerSkill } from '../src/index.ts'
+import { MENTIONS_PATH } from '../src/protocol.ts'
 import { BROWSER_SKILL } from '../src/skill.ts'
 
 /** One recorded effect or plugin call, plus the fake context that made it. */
@@ -20,6 +23,10 @@ interface Bench {
   readonly skills: unknown[]
   /** Plugin mounts that reached the MCP client module. */
   readonly plugins: unknown[]
+  /** Event listeners the plugin subscribed, by event name. */
+  readonly listeners: Map<string, unknown>
+  /** Routes the fake web server received. */
+  readonly routes: unknown[]
 }
 
 /**
@@ -35,6 +42,8 @@ function bench(services: readonly string[]): Bench {
   const waited: string[][] = []
   const skills: unknown[] = []
   const plugins: unknown[] = []
+  const listeners = new Map<string, unknown>()
+  const routes: unknown[] = []
   const ctx = {
     logger: { info: () => undefined, warn: () => undefined },
     inject: (deps: string[], callback: (inner: unknown) => void) => {
@@ -49,6 +58,10 @@ function bench(services: readonly string[]): Bench {
       fn()
       return () => undefined
     },
+    on: (name: string, listener: unknown) => {
+      listeners.set(name, listener)
+      return () => undefined
+    },
     get: (name: string) => (services.includes(name) ? {} : undefined),
     skills: {
       register: (skill: unknown) => {
@@ -56,8 +69,14 @@ function bench(services: readonly string[]): Bench {
         return () => undefined
       },
     },
+    webServer: {
+      register: (route: unknown) => {
+        routes.push(route)
+        return () => undefined
+      },
+    },
   } as unknown as Context
-  return { ctx, waited, skills, plugins }
+  return { ctx, waited, skills, plugins, listeners, routes }
 }
 
 describe('registerSkill', () => {
@@ -84,5 +103,38 @@ describe('mountBrowserTools', () => {
     expect(mounted.config.serverName).toBe(MCP_SERVER_NAME)
     expect(mounted.config.transport).toBe('stdio')
     expect(mounted.config.args).toEqual(['mcp'])
+  })
+})
+
+describe('apply', () => {
+  // Starting the Host unpacks the bundled extension. Redirect that write into a
+  // temp directory: the test would otherwise overwrite the copy the browser on
+  // this machine has loaded, and a test must not depend on the home directory.
+  const sandbox = join(tmpdir(), `dsh-browser-use-mount-${process.pid}`)
+  const previousDir = process.env['DSH_BROWSER_USE_EXTENSION_DIR']
+  beforeAll(() => {
+    process.env['DSH_BROWSER_USE_EXTENSION_DIR'] = sandbox
+  })
+  afterAll(async () => {
+    if (previousDir === undefined) delete process.env['DSH_BROWSER_USE_EXTENSION_DIR']
+    else process.env['DSH_BROWSER_USE_EXTENSION_DIR'] = previousDir
+    const { rm } = await import('node:fs/promises')
+    await rm(sandbox, { recursive: true, force: true })
+  })
+
+  it('wires the failure guidance before the tools that can fail', () => {
+    const b = bench([])
+    apply(b.ctx)
+    // Without this hook a missing extension reaches the model as a bare JSON error.
+    expect(b.listeners.has('tools/post-execute')).toBe(true)
+  })
+
+  it('mounts the mention route and the bundled skill', () => {
+    const b = bench([])
+    apply(b.ctx)
+    const route = b.routes[0] as { path: string; kind: string }
+    expect(route.path).toBe(MENTIONS_PATH)
+    expect(route.kind).toBe('exact')
+    expect(b.skills).toEqual([BROWSER_SKILL])
   })
 })
