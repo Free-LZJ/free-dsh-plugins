@@ -13,6 +13,7 @@
 
 import { mkdirSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
+import { shortSessionId } from '@free-lzj/dsh-decision'
 
 /** 一个活着的 agent，就本端口用得到的部分。 */
 export interface ControllerAgentLike {
@@ -68,7 +69,7 @@ export function createWorkbenchSessionPort(ctx: Context, log: (line: string) => 
       const workspace = existing ?? await table.create(cwd)
       await workspace.attachSession(sessionId)
     } catch (error: unknown) {
-      log(`会话 ${sessionId.slice(0, 8)} 没能登记到工作区 ${cwd}：${error instanceof Error ? error.message : String(error)}`)
+      log(`会话 ${shortSessionId(sessionId)} 没能登记到工作区 ${cwd}：${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
