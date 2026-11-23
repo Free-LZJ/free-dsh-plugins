@@ -8,7 +8,7 @@
 
 装这一个插件就够了——**不需要再装 `browser-skill` 技能**，它的能力、工具和操作规范都在包里。
 
-## 它给 dsh 添两样东西
+## 它给 dsh 添三样东西
 
 **一、`@` 菜单里的「浏览器」组**
 
@@ -35,6 +35,15 @@
 | `bsk_assist` | 请求用户帮忙（登录、验证码、支付确认）、处理原生对话框 |
 
 还随包注册一个 `browser-use` 技能，讲清观察层次、引用失效、借用边界、换人接手的时机——这些原本是单独的 `browser-skill` 技能在教模型的事。
+
+**三、两个「另开一个浏览器」的宿主工具**
+
+| 工具 | 能干什么 |
+|---|---|
+| `browser_profile_open` | 拉起一个独立的浏览器实例：自己的 `--user-data-dir`、自动带本插件自带的扩展。默认临时（关掉即删），也可 `profile: "persistent"` + `name` 长期复用 |
+| `browser_profile_close` | 按 `instance_id` 或 `pid` 关掉它，临时目录一并删掉（删不掉会如实报 `profile_removed: false`） |
+
+它们只负责「起/停浏览器」，把会话挂上去仍然走 `bsk_session` 的 `start`（`browser: <instance_id>`）。
 
 ## 装之前
 
@@ -95,6 +104,19 @@ agent 和自己的会话共享这个标签页，你能同时看见和操作。�
 
 没 `@` 也能用：直接说「看看我浏览器里那个 Jira 页面」，它会 `bsk_tabs` 列出来再挑；要打开新页面时，它在你那个窗口里开后台标签页，不会另起窗口。
 
+## 另开一个独立浏览器（临时 profile）
+
+上面说的都是「在你正在用的那个窗口里干活」。有时候正相反：需要一个**干净**的浏览器——没有你的登录态、没有你的扩展、跑废了直接扔掉。这时用两个宿主工具：
+
+1. `browser_profile_open` 拉起一个独立实例（默认 Edge，可传 `channel` 选 `chrome` / `chromium`、`url` 定初始页），拿到 `instance_id`；
+2. `bsk_session` 的 `start` 带 `browser: <instance_id>` 把会话挂到这个实例；
+3. 之后的 `bsk_page` / `bsk_inspect` / `bsk_interact` / `bsk_tabs` 全控制这个实例，你自己的窗口和登录态一点都不受影响；
+4. 结束先 `bsk_session` 的 `stop`，再 `browser_profile_close`（传 `instance_id` 或 `pid`）。
+
+默认是**临时 profile**：目录在系统临时目录下，关掉浏览器时连目录一起删。要长期复用的（比如登录一次以后一直用），传 `profile: "persistent"` 和 `name`，目录固定在 `~/.bsk/profiles/<name>`，`browser_profile_close` 也不会删。
+
+拉起时用的扩展就是本插件自带那份（`--load-extension` 指过去），所以**不需要在新 profile 里再装一次**。
+
 ## 为什么不用官方的 browser-use provider
 
 dsh 有一套 `ctx.browserUse` 单槽 provider 机制，官方两个实现（Chrome DevTools MCP、Playwright MCP）都走 `@deepseek-ai/dsh-experimental-browser-use-runtime` 的 `mountSessionMcp`。
@@ -125,8 +147,9 @@ export interface MentionProvider {
 - **不做上下文注入**：选中的标签页不会自动把内容塞进上下文，agent 得自己 `observe` 一次。
 - **`bsk` 会话归 BrowserSkill 管**：插件的 `@` 侧自己维持一个常驻 bsk 会话用来列标签页，dsh 正常退出会停掉；进程被强杀时会留在 `bsk session list` 里，需要手动 `bsk session stop <id>`。
 - **要装本仓库 fork 过的扩展**：就地接管、不新开窗口、不在用户窗口里留空白页这些行为都在 `vendor/browser-skill` 的 fork 里，商店版装上仍是老行为。随包分发的是 fork 的构建产物，加载步骤见上面「装之前」，构建细节与已知问题见 [docs/browser-skill-fork.md](../../docs/browser-skill-fork.md)。
-- **导致整页跳转的写动作回执不干净**：点一个普通链接会把页面跳走，回执却是 `permission_denied / control_context_invalid` 加 `effect_state: unknown`，而动作已经生效。这是 fork 里还没解决的协作控制问题；按工具约定不重放，先 `sync` 核对页面再继续（包里那个 skill 已经写明这条）。
-- **只列用户窗口**：没有独立的 Agent 窗口，会话锚定你最近聚焦的那个普通窗口；`scope: agent` 只表示「这条会话在控制」，不是另一个窗口。
+- **写动作导致整页跳转时回执是 `committed`**：点一个普通链接把页面跳走，回执是 `permission_denied / reason: control_context_invalid` 加 `effect_state: committed`——意思是**动作已经生效、页面已经换掉**，旧的 `@eN` 作废。不重放，先 `sync` 拿新页面的引用再继续。导航还在路上（比如服务端 5 秒才响应）时仍会是 `effect_state: unknown`：那一刻确实不知道，等页面落定后 `sync` 即可。
+- **只列用户窗口**：没有独立的 Agent 窗口，会话锚定你最近聚焦的那个普通窗口；`scope: agent` 只表示「这条会话在控制」，不是另一个窗口。要独立环境请用 `browser_profile_open` 另开一个实例（见上）。
+- **临时 profile 会占用磁盘**：临时目录在浏览器被关掉时才删；Host 被强杀时可能留下 `dsh-bsk-profile-*` 目录，`browser_profile_close` 传 `pid` 可以补关掉。
 
 ## 第三方声明
 

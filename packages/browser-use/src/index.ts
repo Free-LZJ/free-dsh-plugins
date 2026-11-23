@@ -18,16 +18,22 @@
  * @module @free-lzj/dsh-browser-use
  */
 
+import { existsSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 // Type-only: the `ctx.skills` registry merge the bundled skill registers onto.
 import type {} from '@deepseek-ai/dsh-skill'
 import { BskMcpChannel } from './mcp-tabs.ts'
 import { browserMentionProvider } from './browser-mention.ts'
-import { deployExtension } from './extension.ts'
+import { bskCommand } from './bsk-command.ts'
+import { deployExtension, EXTENSION_BUNDLE, extensionTargetDir } from './extension.ts'
 import { unavailableToolGuidance } from './guidance.ts'
 import { MentionRegistry } from './mention.ts'
 import { registerRoutes } from './routes.ts'
+import { chromeChannel, chromiumChannel, edgeChannel } from './profiles/channels.ts'
+import { BrowserProfileHost } from './profiles/launch.ts'
+import { BrowserChannelRegistry } from './profiles/registry.ts'
+import { registerBrowserProfileTools } from './profiles/tools.ts'
 import { BROWSER_SKILL } from './skill.ts'
 
 export { BskMcpChannel } from './mcp-tabs.ts'
@@ -53,17 +59,6 @@ export { EXTENSION_DIR, unavailableToolGuidance } from './guidance.ts'
  * the person wired up themselves.
  */
 export const MCP_SERVER_NAME = 'browser-skill'
-
-/**
- * The `bsk` executable.
- *
- * An override exists because a machine can have a stale global install next to
- * the one the extension pairs with, and the wrong one fails as an opaque
- * transport error rather than as "wrong binary".
- */
-function bskCommand(): string {
-  return process.env['DSH_BSK_PATH'] ?? 'bsk'
-}
 
 /**
  * Mount BrowserSkill's MCP server once, for the whole Host.
@@ -174,6 +169,32 @@ export function deployBundledExtension(ctx: Context): void {
 }
 
 /**
+ * Mount the two "open a separate browser profile" tools.
+ *
+ * The extension directory is chosen here, not in the tool: prefer the copy that
+ * `deployExtension` already unpacked (that is the path the person is told to load
+ * by hand, so a launched browser and a manually loaded one never diverge), and
+ * fall back to the bundle inside this package when deployment has not run yet.
+ * @param ctx - the Host plugin context.
+ */
+export function mountBrowserProfiles(ctx: Context): void {
+  const channels = new BrowserChannelRegistry()
+  channels.register(edgeChannel)
+  channels.register(chromeChannel)
+  channels.register(chromiumChannel)
+
+  const deployed = extensionTargetDir()
+  const host = new BrowserProfileHost({
+    channels,
+    extensionDir: existsSync(deployed) ? deployed : EXTENSION_BUNDLE,
+  })
+  ctx.effect(() => registerBrowserProfileTools(ctx, host), 'browser-use: browser profile tools')
+  // A browser we started must not outlive the plugin: without this, reloading the
+  // Host leaves stray browser processes and profile directories behind.
+  ctx.effect(() => () => { host.disposeAll() }, 'browser-use: launched browser profiles')
+}
+
+/**
  * Mount the mention route, the provider, the bundled skill, and the browser tools.
  * @param ctx - the Host plugin context.
  */
@@ -198,6 +219,7 @@ export function apply(ctx: Context): void {
   // The operating half: BrowserSkill's own MCP tools, one server for the Host.
   mountBrowserTools(ctx)
   registerSkill(ctx)
+  mountBrowserProfiles(ctx)
 
   ctx.logger.info('browser-use: mounted')
 }

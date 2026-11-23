@@ -75,7 +75,8 @@
     "@deepseek-ai/dsh-client-ui-slots": ">=0.2.0-rc.1 <0.3.0-0",
     "@deepseek-ai/dsh-host-webserver": ">=0.2.0-rc.1 <0.3.0-0",
     "@deepseek-ai/dsh-mcp-client": ">=0.2.0-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-skill": ">=0.2.0-rc.1 <0.3.0-0"
+    "@deepseek-ai/dsh-skill": ">=0.2.0-rc.1 <0.3.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.1 <0.3.0-0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.5",
@@ -86,6 +87,7 @@
     "@deepseek-ai/dsh-host-webserver": "0.2.1-rc.3",
     "@deepseek-ai/dsh-mcp-client": "0.2.1-rc.3",
     "@deepseek-ai/dsh-skill": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
     "@types/node": "^22.20.0",
     "tsdown": "^0.22.2",
     "typescript": "^6.0.3",
