@@ -4,6 +4,8 @@
 
 不是新开一个干净窗口，也不是截图：BrowserSkill 的扩展跑在你原来的浏览器配置里，带着你已有的登录态和 cookie。
 
+会话只锚定你最近聚焦的那个普通窗口：**不新开窗口**、不抢焦点、也不会先弹一个空白页。真正需要页面时，工具才在这个窗口里新建一个**后台**标签页——没有「agent 自己的窗口」这种东西。
+
 装这一个插件就够了——**不需要再装 `browser-skill` 技能**，它的能力、工具和操作规范都在包里。
 
 ## 它给 dsh 添两样东西
@@ -36,15 +38,28 @@
 
 ## 装之前
 
-**本机必须有 BrowserSkill 的 `bsk` 可执行文件，并且它连着你平常那个浏览器。**
+两样东西：`bsk` 运行时，和**本插件自带的浏览器扩展**。
 
 ```sh
 bsk status      # 要能看到 browsers connected 1
 ```
 
-插件不装扩展、不配浏览器；`bsk` 是它的运行时（见文末声明）。缺了 `bsk` 时插件照常加载，只是没有浏览器工具——`@` 提及和技能仍在。
+扩展是 `vendor/browser-skill` 那份 fork 的构建产物（`packages/browser-use/extension/`），**随插件一起发布**，Host 每次启动检查一次：目录里缺失或版本对不上，就把它解压到 `~/.bsk/extension-fork`（Windows 上是 `C:\Users\<你>\.bsk\extension-fork`）；已经是最新版本则一个字节都不动。
 
-**没装或连不上时，`@` 菜单不会空着**：它会显示一行「浏览器不可用」，后面跟 `bsk` 的原因和一句该做什么（`bsk --version` 确认装没装、`bsk status` 看 daemon 和浏览器连接）。插件不做任何下载或安装——`bsk` 不是独立分发的可执行文件，它是 BrowserSkill 那套东西的一部分，装法跟着它走。
+但「装了插件」对浏览器不成立：解压出来的目录得在浏览器里手动加载一次（之后一直在）。
+
+1. 地址栏打开 `edge://extensions`（Chrome 用 `chrome://extensions`）；
+2. 打开「开发人员模式」；
+3. 点「加载解压缩的扩展」，选目录 `~/.bsk/extension-fork`；
+4. 装过商店版 BrowserSkill 扩展的先停用或移除——两个同时启用会抢同一个连接。
+
+插件升级后如果扩展版本变了，Host 会把新构建写进同一个目录；在扩展列表里点一下「重新加载」，或者重启浏览器。
+
+`bsk` 是这个插件的运行时（见文末声明）。缺了 `bsk`、或者扩展没加载，插件照常加载，只是没有浏览器工具——`@` 提及和技能仍在。
+
+**缺什么，失败会自己说清**：`@` 菜单会显示一行「浏览器不可用」加 `bsk` 给出的原因；模型调浏览器工具失败时，工具回执里会追加同一套加载步骤（不再只是一段看不懂的 JSON），agent 可以直接把它转述给你，落点就是上面那个已经解压好的目录。
+
+`bsk` 本身不随包分发，也不由插件安装——它不是独立分发的可执行文件，是 BrowserSkill 那套东西的一部分，装法跟着它走。插件只负责把关的就是这份自带扩展放到你机器上。
 
 ## 安装
 
@@ -66,6 +81,7 @@ dsh --profile web --patch examples/browser-use.cordis.yml --port 0 --no-open
 | 名字 | 默认 | 说明 |
 |---|---|---|
 | `DSH_BSK_PATH` | `bsk` | `bsk` 可执行文件。机器上有多个 `bsk`（旧的全局安装）时用它点明是哪一个 |
+| `DSH_BROWSER_USE_EXTENSION_DIR` | `~/.bsk/extension-fork` | 自带扩展解压到哪。机器上已经有别处的一份时用它指过去，插件不会另建一份 |
 
 ## 怎么用
 
@@ -77,7 +93,7 @@ dsh --profile web --patch examples/browser-use.cordis.yml --port 0 --no-open
 **borrow 是就地接管，不是搬运。** 页面留在你原来的窗口和标签位置，不复制、不换页；
 agent 和自己的会话共享这个标签页，你能同时看见和操作。会话结束只放开控制，页面留在原处。
 
-没 `@` 也能用：直接说"看看我浏览器里那个 Jira 页面"，它会 `bsk_tabs` 列出来再挑。
+没 `@` 也能用：直接说「看看我浏览器里那个 Jira 页面」，它会 `bsk_tabs` 列出来再挑；要打开新页面时，它在你那个窗口里开后台标签页，不会另起窗口。
 
 ## 为什么不用官方的 browser-use provider
 
@@ -86,7 +102,7 @@ dsh 有一套 `ctx.browserUse` 单槽 provider 机制，官方两个实现（Chr
 那个运行时包**不随 dsh 分发**，而且它的 `dsh-scope` / `dsh-mcp-client` 依赖一旦被装进 profile 就会和 dsh 自带的那份并存，作用域标记对不上，第二个 Agent 创建会失败。所以这里直接挂 `@deepseek-ai/dsh-mcp-client`（dsh 自带），代价是**整个 Host 一个 MCP 服务器**而不是每 Session 一个：
 
 - 好处：任何会话都能用浏览器，资源也只有一份；
-- 代价：两个会话同时驱动浏览器时共用同一个 BrowserSkill 会话（同一个 Agent Window）。一个人在一个对话里干活时没有区别。
+- 代价：两个会话同时驱动浏览器时共用同一个 BrowserSkill 会话（同一个用户窗口锚点）。一个人在一个对话里干活时没有区别。
 
 ## 加一类新的可 @ 的东西
 
@@ -108,12 +124,15 @@ export interface MentionProvider {
 - **图标借用 `session` 字形**：`ui-primitives` 里还没有专门的窗口图标。
 - **不做上下文注入**：选中的标签页不会自动把内容塞进上下文，agent 得自己 `observe` 一次。
 - **`bsk` 会话归 BrowserSkill 管**：插件的 `@` 侧自己维持一个常驻 bsk 会话用来列标签页，dsh 正常退出会停掉；进程被强杀时会留在 `bsk session list` 里，需要手动 `bsk session stop <id>`。
-- **要装本仓库 fork 过的扩展**：就地接管与窗口最小化在 `vendor/browser-skill` 里，商店版装上仍是老行为。构建与加载步骤见 [docs/browser-skill-fork.md](../../docs/browser-skill-fork.md)。
-- **只列用户窗口**：agent 自己那个 Agent Window（`scope: agent`）不会出现在 `@` 里——它是工具，不是你想提的东西。
+- **要装本仓库 fork 过的扩展**：就地接管、不新开窗口、不在用户窗口里留空白页这些行为都在 `vendor/browser-skill` 的 fork 里，商店版装上仍是老行为。随包分发的是 fork 的构建产物，加载步骤见上面「装之前」，构建细节与已知问题见 [docs/browser-skill-fork.md](../../docs/browser-skill-fork.md)。
+- **导致整页跳转的写动作回执不干净**：点一个普通链接会把页面跳走，回执却是 `permission_denied / control_context_invalid` 加 `effect_state: unknown`，而动作已经生效。这是 fork 里还没解决的协作控制问题；按工具约定不重放，先 `sync` 核对页面再继续（包里那个 skill 已经写明这条）。
+- **只列用户窗口**：没有独立的 Agent 窗口，会话锚定你最近聚焦的那个普通窗口；`scope: agent` 只表示「这条会话在控制」，不是另一个窗口。
 
 ## 第三方声明
 
-**本包不包含任何第三方源代码。** `src/` 与 `tests/` 下的代码都是为这个插件新写的；dsh 那些 `@deepseek-ai/dsh-*` 包是 peer dependency（运行时提供，未复制）。
+**`src/` 与 `tests/` 下的代码都是为这个插件新写的**；dsh 那些 `@deepseek-ai/dsh-*` 包是 peer dependency（运行时提供，未复制）。
+
+随包分发的还有一样**第三方构建产物**：`extension/` 是本仓库 [vendor/browser-skill](../../vendor/browser-skill) fork（上游 [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill)，tag `dsh-plugin-v0.5.0`）的 wxt 构建结果（未压缩的 MV3 扩展，约 5 MB），进包是为了「装一个插件就够」。它不是本仓库的源码，许可与授权需向上游发布方确认，本仓库不为其授权背书。
 
 它依赖和参考的外部东西是这些：
 
@@ -121,4 +140,5 @@ export interface MentionProvider {
 |---|---|---|
 | **BrowserSkill / `bsk`** | 运行时依赖，**未随包分发** | 用户本机自行安装的第三方 CLI。本包通过 `bsk mcp`（stdio）调用它，工具定义与工具描述都由它运行时提供，本包只转发。`bsk` 自身的许可需向其发布方确认，本仓库不为其授权背书 |
 | `browser-skill` 技能 | 能力与操作规范的参考 | 本包的 `src/skill.ts` 是按 `bsk` 的公开 CLI 契约与这套技能的**行为规范**重写的说明文，不是其原文的复制；不随包含其文件 |
+| `extension/`（随包分发） | 第三方构建产物 | `vendor/browser-skill` fork 的构建输出，见上方说明 |
 | MCP 协议 / Model Context Protocol | 协议 | 工具以标准 MCP 暴露，无代码内嵌 |

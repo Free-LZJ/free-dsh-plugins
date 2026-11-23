@@ -9,12 +9,23 @@
  * @module @free-lzj/dsh-browser-use/diagnose
  */
 
+/** One repair, so a caller can tell "load this plugin's extension" from "repair bsk". */
+export type DiagnosisKind = 'bsk-missing' | 'daemon' | 'extension' | 'unknown'
+
 /** One explanation: what went wrong, and the shortest thing that would fix it. */
 export interface Diagnosis {
   /** The cause, in the user's terms. */
   readonly reason: string
   /** One concrete check or repair step. */
   readonly action: string
+  /**
+   * Which repair the reason points at.
+   *
+   * The menu only prints `reason`/`action`, but a tool receipt also has to tell
+   * the model whether the fix is loading the extension this plugin ships or
+   * repairing the `bsk` install — the two instructions have nothing in common.
+   */
+  readonly kind: DiagnosisKind
 }
 
 /** Probes worth trying for any of these failures, cheapest first. */
@@ -22,9 +33,32 @@ const CHECK_COMMAND = 'bsk --version'
 const STATUS_COMMAND = 'bsk status'
 
 /**
+ * Wording only a detached extension produces.
+ *
+ * `bsk` answers a missing extension with "no browser is connected to the daemon",
+ * which also contains "daemon" — so these are tested before the daemon branch, or
+ * a person with a perfectly healthy daemon gets sent to restart dsh.
+ */
+const DETACHED: readonly string[] = [
+  'no browser',
+  'not connected to a browser',
+  'extension is not responding',
+  'extension disconnected',
+  'extension_unresponsive',
+  'extension_disconnected',
+]
+
+/** Both "nothing is attached" wordings resolve to the same repair. */
+const NO_BROWSER: Diagnosis = {
+  kind: 'extension',
+  reason: 'bsk 在跑，但没有浏览器连上来（本插件自带的扩展没装或没启用）',
+  action: `打开浏览器确认本插件的 BrowserSkill 扩展已启用，再用 ${STATUS_COMMAND} 看 browsers connected`,
+}
+
+/**
  * Explain one provider failure.
  * @param message - the failure text, already prefixed with the provider id.
- * @returns the cause and one next step.
+ * @returns the cause, one next step, and which repair it belongs to.
  */
 export function explainBsk(message: string): Diagnosis {
   const text = message.toLowerCase()
@@ -32,26 +66,26 @@ export function explainBsk(message: string): Diagnosis {
   // same question for the user: "is it there at all?"
   if (text.includes('enoent') || text.includes('could not start') || text.includes('not found')) {
     return {
+      kind: 'bsk-missing',
       reason: '找不到 BrowserSkill 的 bsk 命令（没装，或不在这个进程的 PATH 里）',
       action: `在终端跑 ${CHECK_COMMAND} 确认；有多个 bsk 时用 DSH_BSK_PATH 指到对的那个`,
     }
   }
+  // No browser attached: the CLI is fine, the extension is not. Checked before
+  // the daemon branch because this wording mentions the daemon too.
+  if (DETACHED.some((wording) => text.includes(wording))) return NO_BROWSER
   // Installed, but it cannot own a daemon in this process tree. This is the
   // Electron Job Object case, and no amount of PATH fixing helps.
   if (text.includes('daemon') || text.includes('job object') || text.includes('breakaway')) {
     return {
+      kind: 'daemon',
       reason: 'bsk 装好了，但它起不来或连不上后台 daemon',
       action: `在终端跑 ${STATUS_COMMAND}：能连上说明是本进程受限，重启 dsh 桌面端；连不上就按 bsk 的提示处理`,
     }
   }
-  // No browser attached: the CLI is fine, the extension is not.
-  if (text.includes('browser') && (text.includes('connect') || text.includes('session'))) {
-    return {
-      reason: 'bsk 在跑，但没有浏览器连上来',
-      action: `打开浏览器并确认 BrowserSkill 扩展已启用，再用 ${STATUS_COMMAND} 看 browsers connected`,
-    }
-  }
+  if (text.includes('browser') && (text.includes('connect') || text.includes('session'))) return NO_BROWSER
   return {
+    kind: 'unknown',
     reason: 'BrowserSkill 没能列出标签页',
     action: `在终端跑 ${STATUS_COMMAND} 看它的原话`,
   }
