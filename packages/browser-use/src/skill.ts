@@ -80,9 +80,17 @@ const CONTENT = `# 操作用户自己的浏览器
 
 ## 两个会咬人的边界
 
-**用户标签页**：\`borrow\` 是就近接管——页面留在用户的窗口里，不搬走、不复制。它归我们控制，用户仍然看得见、也能同时操作，所以别在一次不相关的任务里一直占着它。别凭空编 tab id。\`scope: agent\` 只代表"我们正在控制"，不是另一个窗口——现在任何会话都不会有自己的窗口。
+**点击会带走控制**：点链接整页跳转、\`target=_blank\` 新标签页、或者直接弹出新窗口，控制都会跟过去——新页面自动归本会话（用户窗口里的页面留在原地，新开出来的窗口也不会被关掉）。跳完先 \`sync\` 拿新引用再继续，不要重新 \`borrow\`，也不要以为「换了窗口就管不着了」。
+
+**用户标签页**：\`borrow\` 是就近接管——页面留在用户的窗口里，不搬走、不复制。它归我们控制，用户仍然看得见、也能同时操作，所以别在一次不相关的任务里一直占着它。别凭空编 tab id。\`scope: agent\` 只代表"我们正在控制"，不是另一个窗口——现在任何会话都不会有自己的窗口（需要干净环境时用 \`browser_profile_open\` 另开一个实例，见下节）。
 
 **引用会失效**：导航、重新渲染、大面积 DOM 变化都会让 \`@eN\` 作废。拿不准就重新 \`sync\` 一次——这比猜一个旧引用去点错地方便宜得多。
+
+## 独立 / 临时浏览器 profile
+
+不想碰用户正在用的窗口，或者需要一个**没有登录态**的干净环境时，用宿主工具 \`browser_profile_open\` 另开一个浏览器实例：它有自己的 \`--user-data-dir\`，并且**已经带好本插件的扩展**（不需要再装一次）；拿到 \`instance_id\` 后，让 \`bsk_session\` 的 \`start\` 带上 \`browser: <instance_id>\` 把会话挂上去，之后照常用 \`sync\` / \`observe\` / \`step\`。
+
+收尾顺序固定：先 \`bsk_session\` 的 \`stop\`，再 \`browser_profile_close\`（传 \`instance_id\` 或 \`pid\`）——临时 profile 的目录会一起删掉。要长期复用的环境传 \`profile: "persistent"\` 和 \`name\`，目录在 \`~/.bsk/profiles/<name>\`，关闭时保留。
 
 ## 需要人来做的事
 
@@ -95,7 +103,7 @@ const CONTENT = `# 操作用户自己的浏览器
 - 超时：先看当前页面状态，再决定要不要等更久；不要连续加长超时。
 - 输入框的值和你要的不一样（页面做了格式化）：看实际值是否可接受，别盲目重填。
 - 无法恢复：说清卡在哪，然后 \`stop\` 会话。
-- 写动作导致整页跳转（点了一个链接）：回执可能是 \`permission_denied / reason: control_context_invalid\`，\`effect_state: unknown\`，而**动作其实已经生效**。不要重放，先 \`sync\` 核对页面，再继续。
+- 写动作导致整页跳转（点了一个链接）：回执会是 \`permission_denied / reason: control_context_invalid\`，但 \`effect_state: committed\`，message 写的是 "The action committed a navigation; synchronize to continue on the new page"——意思是**动作已经生效、页面已经换掉**，旧的 \`@eN\` 随之作废。不要重放，先 \`sync\` 拿新页面的引用再继续。
 - 工具列表里没有 \`mcp__browser-skill__*\`，或调用回 \`no browser is connected\`：这是**本插件自带的浏览器扩展**没装或没连上，不是页面问题，重试不会好。插件随包分发这个扩展，Host 启动时已经把它解压到 ${EXTENSION_DIR}；把这个加载步骤告诉用户：\`edge://extensions\`（Chrome 用 \`chrome://extensions\`）→ 开发者模式 → 加载解压缩的扩展 → 选上面那个目录（装过商店版的先停用）。
 
 ## 不要做的事
@@ -107,8 +115,8 @@ const CONTENT = `# 操作用户自己的浏览器
 /** The skill this plugin registers, so a separate skill install is unnecessary. */
 export const BROWSER_SKILL: SkillRegistration = {
   name: SKILL_NAME,
-  description: '操作用户已登录的真实浏览器（Chrome / Edge）：打开页面、读页面、点填、多标签、上传下载、控制台与网络诊断。不新开窗口，就在用户自己的窗口里操作；用 @ 提及用户开着的标签页，或用 bsk_tabs 浏览。',
-  whenToUse: '用户要你去看一个网页、在他开着的浏览器里操作（登录态已就绪）、复现页面问题、抓取页面数据、验证部署页面，或 @ 了一个标签页时。需要无痕/独立浏览器、无登录态或纯本地 HTML 渲染时不要用。',
+  description: '操作用户已登录的真实浏览器（Chrome / Edge）：打开页面、读页面、点填、多标签、上传下载、控制台与网络诊断。不新开窗口，就在用户自己的窗口里操作；用 @ 提及用户开着的标签页，或用 bsk_tabs 浏览。需要干净或独立环境时用 browser_profile_open 另开一个 profile。',
+  whenToUse: '用户要你去看一个网页、在他开着的浏览器里操作（登录态已就绪）、复现页面问题、抓取页面数据、验证部署页面，或 @ 了一个标签页时。需要独立环境或没有登录态的干净浏览器时，先考虑 browser_profile_open 另开一个临时 profile（不要动用户自己的窗口）。',
   content: CONTENT,
   source: 'bundled',
 }
