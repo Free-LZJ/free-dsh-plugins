@@ -1,6 +1,13 @@
 node_modules/
 lib/
+# vendor 里扩展的源码目录也叫 lib，是手写源码不是构建产物
+!vendor/browser-skill/apps/extension/src/lib/
+!vendor/browser-skill/apps/extension/src/lib/**
+!vendor/browser-skill/packages/ui/src/lib/
+!vendor/browser-skill/packages/ui/src/lib/**
 .tarballs/
+# 随包分发的浏览器扩展：由 packages/browser-use 的 build:extension 从 vendor 构建产出
+/packages/browser-use/extension/
 *.tsbuildinfo
 # 本地插件打包产物（dsh plugin add 指向的就是它，不进仓库）
 packages/*/*.tgz
