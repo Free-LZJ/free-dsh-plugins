@@ -79,6 +79,14 @@ export type TaskZone = 'todo' | 'running' | 'archived'
 export interface ChainStep {
   /** Stable key inside the task. */
   readonly key: string
+  /**
+   * 这一格对应事件流图上的**节点 id**（`route`、`call-github`）。
+   *
+   * 记录自己的 `key` 是 `node-<uuid>`，而进度（`progress.running` /
+   * `progress.ready` / `progress.suspendedAt`）存的是流程图节点 id——两个域永远对
+   * 不上，看板因此从不亮「运行中 / 等待中」。这一格是两者的桥。
+   */
+  readonly nodeId?: string
   /** `rule`, or the action's own kind (`session` / `notify` / `markRead` …). */
   readonly kind: string
   /** Short name of the step, localized by the caller. */
@@ -194,11 +202,12 @@ export function kindLabel(kind: string, t: Translate): string {
  * @param t - the translate seat.
  * @returns the steps, oldest first.
  */
-function stepsOf(task: Task, t: Translate): ChainStep[] {
+export function stepsOf(task: Task, t: Translate): ChainStep[] {
   return task.nodes.map(node => {
     const at = Date.parse(node.at)
     return {
       key: node.id,
+      ...(node.nodeId === undefined ? {} : { nodeId: node.nodeId }),
       kind: node.kind,
       title: nodeTitle(node, t),
       detail: node.detail,
@@ -221,12 +230,15 @@ function stepsOf(task: Task, t: Translate): ChainStep[] {
  * @param progress - where this run stands.
  * @returns the steps, with the live cells at the end.
  */
-function withProgress(steps: readonly ChainStep[], progress: TaskProgress | undefined): ChainStep[] {
+export function withProgress(steps: readonly ChainStep[], progress: TaskProgress | undefined): ChainStep[] {
   if (progress === undefined) return [...steps]
   const live: ChainStep[] = []
   const add = (id: string): void => {
-    if (live.some(step => step.key === id) || steps.some(step => step.key === id)) return
-    live.push({ key: id, kind: 'flow', title: id, detail: '', ok: true, at: 0 })
+    // 记录格比的是自己的 key，补格比的是图节点 id：两边都按 nodeId 对齐才认得出
+    // 「这一格已经在记录里了」，否则同一个节点会在链尾再冒一格空的。
+    const same = (step: ChainStep): boolean => (step.nodeId ?? step.key) === id
+    if (live.some(same) || steps.some(same)) return
+    live.push({ key: id, nodeId: id, kind: 'flow', title: id, detail: '', ok: true, at: 0 })
   }
   for (const id of progress.running ?? []) add(id)
   const next = progress.ready[0]
@@ -952,11 +964,13 @@ export function ChainLine(props: {
   return (
     <ol className={CLS.chain}>
       {props.steps.map((step, index) => {
-        const isRunning = running.has(step.key)
-        const isWaiting = suspendedAt === step.key
+        // 进度里的三个字段全是流程图节点 id；记录格要拿 nodeId 去比才可能命中。
+        const id = step.nodeId ?? step.key
+        const isRunning = running.has(id)
+        const isWaiting = suspendedAt === id
         const mark = isRunning
           ? props.t('chainRunning')
-          : isWaiting ? props.t('chainWaiting') : step.key === nextId ? props.t('chainNext') : ''
+          : isWaiting ? props.t('chainWaiting') : id === nextId ? props.t('chainNext') : ''
         const spent = spentOf(props.steps, index)
         const className = [CLS.chainStep, step.ok ? '' : CLS.chainStepFailed, isRunning ? CLS.chainStepRunning : '']
           .filter(part => part !== '')
@@ -967,7 +981,7 @@ export function ChainLine(props: {
               state={
                 isRunning || isWaiting
                   ? 'ongoing'
-                  : step.key === nextId ? 'idle' : step.ok ? 'done' : 'error'
+                  : id === nextId ? 'idle' : step.ok ? 'done' : 'error'
               }
               {...(step.sessionId === undefined ? {} : { appearance: 'step' as const })}
             />

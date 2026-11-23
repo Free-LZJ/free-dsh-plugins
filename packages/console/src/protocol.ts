@@ -427,8 +427,13 @@ export interface WorkbenchSession {
  * 改任何一个字段，两边一起改，否则看板会静默少一列。
  */
 
-/** 一条任务走到哪了。 */
-export type TaskStatus = 'running' | 'done' | 'partial' | 'skipped' | 'failed' | 'undone'
+/**
+ * 一条任务走到哪了。
+ *
+ * `suspended` 是引擎真会写进去的状态（挂起等信号/等会话），漏了它看板只能落到兜底，
+ * 卡片上看不出「在等」和「跑着」的区别。
+ */
+export type TaskStatus = 'running' | 'suspended' | 'done' | 'partial' | 'skipped' | 'failed' | 'undone'
 
 /** 链上的一格。 */
 export interface TaskNodeRecord {
