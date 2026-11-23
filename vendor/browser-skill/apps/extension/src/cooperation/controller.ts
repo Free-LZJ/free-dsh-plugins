@@ -1564,6 +1564,19 @@ export class CooperationController implements ControlAuthority {
       bound?.tabId ?? params.tab_id ?? this.defaultTabs.get(session.sessionId),
       chromeTabsApi,
     );
+    // A session anchored to the user's window has no task tab until its first
+    // navigation creates one. That navigation must reach the handler so it can
+    // adopt a page instead of failing during preflight. Every other tool, and
+    // any explicitly targeted call, still needs an owned tab.
+    if (
+      isRpcError(target) &&
+      target.code === "not_found" &&
+      session.ownsWindow === false &&
+      req.method === "tool.navigate" &&
+      params.tab_id === undefined &&
+      bound === undefined
+    )
+      return invoke(guardedRunner(cdp));
     if (isRpcError(target)) return target;
     req.params = { ...params, tab_id: target.tabId };
     if (!isAgentControlledTab(session, target.tabId)) {

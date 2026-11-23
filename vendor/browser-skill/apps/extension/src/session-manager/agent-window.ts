@@ -17,6 +17,14 @@ export interface AgentWindowApi {
    */
   minimize?(windowId: number): Promise<void>;
   /**
+   * 会话工作的窗口：用户最近聚焦的普通窗口。
+   *
+   * fork 改动：普通会话不再自己开窗，start 只认领一个已有窗口，第一个真正
+   * 需要页面的动作才在那里新建标签页。返回 null 表示浏览器里没有普通窗口，
+   * 调用方回退到自建窗口。测试替身可以省略，省略时保留旧的建窗行为。
+   */
+  findAnchorWindow?(incognito: boolean): Promise<number | null>;
+  /**
    * Guarantee the Agent Window has an active, CDP-navigable tab.
    * `chrome://` pages (including the New Tab page) reject `Page.navigate`,
    * so sessions bootstrap with `about:blank` instead.
@@ -74,6 +82,34 @@ export const chromeAgentWindowApi: AgentWindowApi = {
   },
   async minimize(windowId: number): Promise<void> {
     await chrome.windows.update(windowId, { state: "minimized" });
+  },
+  async findAnchorWindow(incognito: boolean): Promise<number | null> {
+    const matches = (win: chrome.windows.Window | undefined) =>
+      typeof win?.id === "number" && (win.incognito ?? false) === incognito;
+    try {
+      // getLastFocused 就是「用户最后待过的窗口」，比遍历更贴近直觉。
+      if (typeof chrome.windows.getLastFocused === "function") {
+        const last = await chrome.windows.getLastFocused({
+          populate: false,
+          windowTypes: ["normal"],
+        });
+        if (matches(last)) return last.id ?? null;
+      }
+    } catch {
+      // 没有普通窗口时 Chrome 直接抛错，继续走下面的全量查询。
+    }
+    try {
+      if (typeof chrome.windows.getAll === "function") {
+        const windows = await chrome.windows.getAll({ populate: false, windowTypes: ["normal"] });
+        const match = windows.find((win) => matches(win));
+        return match?.id ?? null;
+      }
+    } catch {
+      // 查询失败只说明拿不到窗口列表，不能把会话启动拖垮。
+    }
+    // 替身或受限环境没有 windows 查询 API 时返回 null，调用方退化成自建
+    // Agent Window（旧行为），而不是在启动路径上抛 TypeError。
+    return null;
   },
   async remove(windowId: number): Promise<void> {
     // Callers decide whether a missing/failed removal is benign. In

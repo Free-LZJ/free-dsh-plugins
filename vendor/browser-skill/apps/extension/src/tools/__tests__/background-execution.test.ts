@@ -3,12 +3,15 @@ import { SessionManager } from "@/session-manager/manager";
 import type { RequestFrame } from "@/transport/types";
 import { prepareBackgroundExecution } from "../background-execution";
 
-async function fixture() {
+async function fixture(anchorWindowId?: number) {
   const manager = new SessionManager({
     agentWindow: {
       create: async () => ({ windowId: 100, initialTabIds: [] }),
       remove: async () => {},
       ensureActiveTab: async () => 1,
+      ...(anchorWindowId === undefined
+        ? {}
+        : { findAnchorWindow: async () => anchorWindowId }),
     },
   });
   const ctx = await manager.start("agent");
@@ -69,6 +72,51 @@ describe("background execution request boundary", () => {
     ).toBeUndefined();
     expect(request.params.tab_id).toBe(7);
     expect(f.cdp.acquireBackgroundExecution).not.toHaveBeenCalled();
+  });
+
+  it("leaves the first navigation in an anchored user window to the navigate handler", async () => {
+    // 会话锚定在用户窗口时，窗口里只有用户自己的页：导航必须自己补建任务页，
+    // 所以预执行阶段不能先把“没有受控页”当成失败返回。
+    const f = await fixture(200);
+    f.tabs.query.mockResolvedValue([
+      { id: 9, windowId: 200, url: "https://user.test", active: true },
+    ] as chrome.tabs.Tab[]);
+    const request: RequestFrame = { id: "r", method: "tool.navigate", params: { session_id: "agent" } };
+    expect(
+      await prepareBackgroundExecution(
+        f.manager,
+        request,
+        f.cdp,
+        f.tabs,
+        new AbortController().signal,
+      ),
+    ).toBeUndefined();
+    expect(request.params).not.toHaveProperty("tab_id");
+  });
+
+  it("still reports a missing controlled page for tools that cannot create one", async () => {
+    const f = await fixture(200);
+    f.tabs.query.mockResolvedValue([
+      { id: 9, windowId: 200, url: "https://user.test", active: true },
+    ] as chrome.tabs.Tab[]);
+    expect(
+      await prepareBackgroundExecution(
+        f.manager,
+        { id: "r", method: "tool.click", params: { session_id: "agent" } },
+        f.cdp,
+        f.tabs,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ code: "not_found", message: expect.stringContaining("no controlled task page") });
+    expect(
+      await prepareBackgroundExecution(
+        f.manager,
+        { id: "r2", method: "tool.navigate_back", params: { session_id: "agent" } },
+        f.cdp,
+        f.tabs,
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ code: "not_found" });
   });
 
   it("does not infer control from same-window passive access", async () => {

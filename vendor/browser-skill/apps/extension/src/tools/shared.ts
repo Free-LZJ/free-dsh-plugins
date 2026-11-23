@@ -37,11 +37,17 @@ const MAX_TEXT_CHARS = 4096;
 export interface ChromeTabsApi {
   get(tabId: number): Promise<chrome.tabs.Tab>;
   query(query: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
+  /**
+   * 会话锚定的用户窗口里还没有任务页时，第一个需要页面的动作要能补一个。
+   * 测试替身可以省略，省略时调用方保留「没有任务页就报错」的旧行为。
+   */
+  create?(props: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
 }
 
 export const chromeTabsApi: ChromeTabsApi = {
   get: (tabId) => chrome.tabs.get(tabId),
   query: (q) => chrome.tabs.query(q),
+  create: (props) => chrome.tabs.create(props),
 };
 
 export interface ResolvedTargetTab {
@@ -384,8 +390,39 @@ async function resolveVisibleTargetTab(
       pendingUrl: tab.pendingUrl,
     };
   }
-  const tabs = await api.query({ active: true, windowId: ctx.agentWindowId });
-  let first = tabs.find((t) => typeof t.id === "number");
+  const active = (await api.query({ active: true, windowId: ctx.agentWindowId })).find(
+    (t) => typeof t.id === "number",
+  );
+  if (
+    active?.id !== undefined &&
+    !isPendingTabRouting(ctx, active.id) &&
+    isAgentControlledTab(ctx, active.id)
+  ) {
+    return {
+      tabId: active.id,
+      windowId: ctx.agentWindowId,
+      active: active.active === true,
+      url: active.url,
+      pendingUrl: active.pendingUrl,
+    };
+  }
+  // 只在锚定到用户窗口时收紧默认目标：那里的「活动标签页」经常是用户自己刚点
+  // 的页，或者一个还没就地接管的页；默认落到它上面会让 click/fill 写进用户的页。
+  // 自建的 Agent Window 里活动页本来就是我们自己的页面，保持原语义。
+  let first = active;
+  if (
+    ctx.ownsWindow === false &&
+    first?.id !== undefined &&
+    !isPendingTabRouting(ctx, first.id) &&
+    !isAgentControlledTab(ctx, first.id)
+  ) {
+    const controlled = await findControlledTaskTab(ctx, api);
+    if (controlled) return controlled;
+    return {
+      code: "not_found",
+      message: `no controlled task page in window ${ctx.agentWindowId}; navigate to a url or borrow a tab first`,
+    };
+  }
   if (first?.id !== undefined && isPendingTabRouting(ctx, first.id)) {
     // External arrivals can become active before Chrome lets us move them.
     // Prefer the most recently accessed controlled page without activating tabs.
@@ -418,6 +455,54 @@ async function resolveVisibleTargetTab(
     url: first.url,
     pendingUrl: first.pendingUrl,
   };
+}
+
+/**
+ * The session's own page in its window: most recently accessed, never activated.
+ *
+ * 锚定用户窗口后会话可能一个受控页都没有（start 不建标签页），这里返回 null
+ * 让调用方决定补一个页面还是直接报错。
+ */
+export async function findControlledTaskTab(
+  ctx: SessionContext,
+  api: ChromeTabsApi,
+): Promise<ResolvedTargetTab | null> {
+  const tabs = await api.query({ windowId: ctx.agentWindowId });
+  const match = tabs
+    .filter(
+      (tab) =>
+        tab.id !== undefined && tab.windowId === ctx.agentWindowId && isAgentControlledTab(ctx, tab.id),
+    )
+    .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0];
+  return match ? resolvedTargetFromChromeTab(match, ctx.agentWindowId) : null;
+}
+
+/**
+ * Open the session's first page in the anchored window.
+ *
+ * 首个真正需要页面的动作才走到这里：直接带目标 URL 建一个后台标签页，用户看不到
+ * 中间页，也不会被抢焦点。建好后立刻把窗口登记为任务窗口，让标签页路由与重叠层
+ * 立刻生效。
+ */
+export async function createControlledTaskTab(
+  manager: SessionManager,
+  ctx: SessionContext,
+  api: ChromeTabsApi,
+  url: string,
+): Promise<ResolvedTargetTab | null> {
+  if (!api.create) return null;
+  let tab: chrome.tabs.Tab;
+  try {
+    tab = await api.create({ windowId: ctx.agentWindowId, url, active: false });
+  } catch (error) {
+    console.debug("[bsk] could not create the task tab", error);
+    return null;
+  }
+  const target = resolvedTargetFromChromeTab(tab, ctx.agentWindowId);
+  if (!target) return null;
+  ctx.agentCreatedTabs.add(target.tabId);
+  await manager.adoptUserWindow(ctx.sessionId, target.windowId);
+  return target;
 }
 
 export function isRpcError(v: unknown): v is RpcError {

@@ -369,7 +369,7 @@ describe("ToolDispatcher", () => {
       id: "r-1",
       result: {
         agent_window_id: 4242,
-        interaction: { borrow_confirmation: "always", request_help: "enabled" },
+        interaction: { borrow_confirmation: "never", request_help: "enabled" },
       },
     });
   });

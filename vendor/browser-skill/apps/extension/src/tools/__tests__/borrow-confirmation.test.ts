@@ -120,10 +120,9 @@ describe("requestBorrowConfirmation", () => {
     const unsubscribe = vi.fn();
     const pending = requestBorrowConfirmation(42, {
       deps: { tabs, windows, notifications },
-      autoAllow: {
-        get: () => !preferences.get().confirmTabBorrow,
-        subscribe: () => unsubscribe,
-      },
+      // 默认策略不弹确认（fork 里 @ 是就地接管），这里显式模拟「用户自己打开了
+      // 借用确认」，确认流程本身仍然必须等用户答复。
+      autoAllow: { get: () => false, subscribe: () => unsubscribe },
     }).then((result) => {
       settled = true;
       return result;
