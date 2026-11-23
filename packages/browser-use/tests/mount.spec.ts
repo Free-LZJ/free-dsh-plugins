@@ -27,6 +27,8 @@ interface Bench {
   readonly listeners: Map<string, unknown>
   /** Routes the fake web server received. */
   readonly routes: unknown[]
+  /** Tool definitions the fake registry received, in registration order. */
+  readonly tools: { name: string }[]
 }
 
 /**
@@ -44,6 +46,7 @@ function bench(services: readonly string[]): Bench {
   const plugins: unknown[] = []
   const listeners = new Map<string, unknown>()
   const routes: unknown[] = []
+  const tools: { name: string }[] = []
   const ctx = {
     logger: { info: () => undefined, warn: () => undefined },
     inject: (deps: string[], callback: (inner: unknown) => void) => {
@@ -62,7 +65,18 @@ function bench(services: readonly string[]): Bench {
       listeners.set(name, listener)
       return () => undefined
     },
-    get: (name: string) => (services.includes(name) ? {} : undefined),
+    get: (name: string) => {
+      if (!services.includes(name)) return undefined
+      // Only the tool registry is called through, and only for `register`.
+      return name === 'tools'
+        ? {
+            register: (definition: { name: string }) => {
+              tools.push(definition)
+              return () => undefined
+            },
+          }
+        : {}
+    },
     skills: {
       register: (skill: unknown) => {
         skills.push(skill)
@@ -76,7 +90,7 @@ function bench(services: readonly string[]): Bench {
       },
     },
   } as unknown as Context
-  return { ctx, waited, skills, plugins, listeners, routes }
+  return { ctx, waited, skills, plugins, listeners, routes, tools }
 }
 
 describe('registerSkill', () => {
@@ -127,6 +141,13 @@ describe('apply', () => {
     apply(b.ctx)
     // Without this hook a missing extension reaches the model as a bare JSON error.
     expect(b.listeners.has('tools/post-execute')).toBe(true)
+  })
+
+  it('registers the two browser profile tools', () => {
+    const b = bench(['tools'])
+    apply(b.ctx)
+    // 这两个工具是「不要碰我正在用的浏览器」的唯一入口，挂不上去就只剩一句空描述。
+    expect(b.tools.map(tool => tool.name)).toEqual(['browser_profile_open', 'browser_profile_close'])
   })
 
   it('mounts the mention route and the bundled skill', () => {
