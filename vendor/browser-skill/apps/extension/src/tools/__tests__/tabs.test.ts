@@ -564,7 +564,9 @@ describe("handleTabSelect", () => {
     });
   });
 
-  it("rejects a borrowed tab that is no longer in the Agent Window", async () => {
+  // fork：控制权是标签页级的。借来的页被用户或点击拖到别的窗口后仍然受控，
+  // 激活它不再需要窗口归属判定。
+  it("activates a borrowed tab that is no longer in the Agent Window", async () => {
     const sm = new SessionManager({ agentWindow: fakeAgentWindow([100]) });
     const ctx = await sm.start("aa11");
     ctx.borrowedTabs.set(3, { tabId: 3, originalWindowId: 200, originalIndex: 0 });
@@ -573,12 +575,11 @@ describe("handleTabSelect", () => {
       nextTabId: 50,
       windowsClosed: new Set(),
     };
-    const { api } = makeTabMutationApi(state);
+    const { api, spies } = makeTabMutationApi(state);
     const res = await handleTabSelect(sm, { session_id: "aa11", tab_id: 3 }, { tabs: api });
-    expect(res).toMatchObject({
-      code: "permission_denied",
-      data: { reason: "agent_window_scope" },
-    });
+    if ("code" in res) throw new Error(`unexpected error: ${JSON.stringify(res)}`);
+    expect(res).toEqual({ tab_id: 3, window_id: 200 });
+    expect(spies.update).toHaveBeenCalledWith(3, { active: true });
   });
 });
 

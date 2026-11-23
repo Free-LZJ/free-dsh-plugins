@@ -265,8 +265,10 @@ export async function handleTabList(
     if (otherAgentWindowIds.has(winId)) continue;
     // Inside an adopted window only the claimed task pages are agent scope;
     // everything else there still belongs to the person.
+    // fork：受控标签页一律算任务页，即使它被点击带到了另一个窗口
+    // （跨窗口弹窗）；否则列表会把它显示成 user，与实际控制权相反。
     const tabScope: "user" | "agent" =
-      winId === myAgentWindowId && (!adoptsMyWindow || isAgentControlledTab(ctx, t.id))
+      isAgentControlledTab(ctx, t.id) || (winId === myAgentWindowId && !adoptsMyWindow)
         ? "agent"
         : "user";
     if (scope === "user" && tabScope !== "user") continue;
@@ -611,7 +613,9 @@ async function authoriseAgentTab(
       `${toolName}: tab ${tabId} is borrowed by session ${otherBorrower}`,
     );
   }
-  if (tab.windowId === ctx.agentWindowId) {
+  // fork：受控标签页可以在任何窗口（点击派生出的新窗口页也要能关/能选）。
+  // 判据与控制权一致，不能依赖 ctx.remote（本机就地接管会话的 remote 是 false）。
+  if (isAgentControlledTab(ctx, tabId) || tab.windowId === ctx.agentWindowId) {
     return tab;
   }
   return rpcError(

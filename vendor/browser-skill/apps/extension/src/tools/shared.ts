@@ -618,7 +618,14 @@ export function enforceAgentWindow(
   target: { tabId: number; windowId: number },
   toolName: string,
 ): RpcError | null {
-  if (ctx.remote && !isAgentControlledTab(ctx, target.tabId)) {
+  // fork：控制权是标签页级的，不是窗口级的。就地接管后点击链接可能把页面带到
+  // 新窗口（target=_blank / 外链自带窗口），这些页面已被认领（observedTabs）；
+  // 若仍用窗口归属拦写入，就变成「点过去能读不能操作」，与「随时控制任意 tab」
+  // 的目标相反。所以唯一门槛是控制权：受控即放行（任何窗口），未受控才拒绝。
+  // 注意不能用 ctx.remote 当开关——它只表示「云端中继会话」，本机就地接管会话
+  // 的 remote 是 false。
+  if (isAgentControlledTab(ctx, target.tabId)) return null;
+  if (ctx.remote) {
     return {
       code: "permission_denied",
       message: "This tab has not been authorized for the remote task",

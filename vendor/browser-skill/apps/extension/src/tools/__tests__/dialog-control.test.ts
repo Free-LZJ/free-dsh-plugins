@@ -90,7 +90,8 @@ describe("native dialog control", () => {
     expect(cdp.send).not.toHaveBeenCalled();
   });
 
-  it("refuses another session's id and a tab moved out of the Agent Window", async () => {
+  // fork：控制权是标签页级的，受控页被点击带到新窗口后仍可处理它的原生对话框。
+  it("refuses another session's id but follows a controlled tab into another window", async () => {
     const { sessions, cdp, tabs } = await fixture();
     expect(
       await handleDialog(
@@ -108,8 +109,8 @@ describe("native dialog control", () => {
         { session_id: "owner", dialog_id: pending.id },
         cdp,
       ),
-    ).toMatchObject({ code: "permission_denied" });
-    expect(cdp.resolveDialog).not.toHaveBeenCalled();
+    ).not.toMatchObject({ code: "permission_denied" });
+    expect(cdp.resolveDialog).toHaveBeenCalled();
   });
 
   it("blocks acceptance on hold but leaves status and dismissal available", async () => {

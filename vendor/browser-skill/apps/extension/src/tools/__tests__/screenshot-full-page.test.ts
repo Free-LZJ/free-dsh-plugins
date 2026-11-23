@@ -85,12 +85,8 @@ describe("full-page screenshot target policy", () => {
     expect(deps.tabsApi.query).not.toHaveBeenCalled();
     expect(deps.cdp.send).not.toHaveBeenCalled();
   });
-  it("requires an explicitly controlled tab in the Agent Window", async () => {
+  it("requires an explicitly controlled tab", async () => {
     const { manager, tab, deps } = await setup();
-    tab.windowId = 200;
-    expect(
-      await handleFullPageScreenshot(manager, { session_id: "one", tab_id: 7 }, deps),
-    ).toMatchObject({ code: "permission_denied" });
     tab.windowId = 100;
     manager.get("one")!.agentCreatedTabs.clear();
     expect(await handleFullPageScreenshot(manager, { session_id: "one" }, deps)).toMatchObject({

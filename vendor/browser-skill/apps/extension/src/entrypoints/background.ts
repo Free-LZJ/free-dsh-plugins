@@ -151,10 +151,14 @@ export default defineBackground(() => {
   );
   // Default collaboration is always present; only explicit help or recording
   // suspends routing of unrelated tabs out of the task window.
+  // fork：最后一个参数关掉路由——会话接管的是用户自己的窗口，把「无关标签页」
+  // 搬出去只会在用户面前凭空造一个新窗口（没有别的普通窗口时直接
+  // chrome.windows.create）。接管模式下用户的页面一律留在原地。
   const windowRouting = new AgentWindowRouting(
     sessions,
     chrome,
     (id) => hasActiveHelp(id) || hasActiveRecording(id),
+    false,
   );
   attachLongScreenshot({
     isTabBusy: (tabId) => sessions.list().some((session) => isAgentControlledTab(session, tabId)),
