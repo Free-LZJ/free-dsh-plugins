@@ -35,16 +35,17 @@ export async function withTaskPopups<T>(
     manager.get(task.sessionId) === task &&
     !manager.isWindowCloseExpected(task);
   const validSource = async (id: number) => {
-    if (!live() || invalid.has(id) || (task.remote && !isAgentControlledTab(task, id)))
-      return false;
+    if (!live() || invalid.has(id)) return false;
+    // fork：「来源是否属于本会话」由控制权判定，不再要求来源页留在任务窗口里 ——
+    // 否则认领了跨窗口弹窗之后，在那一页上再点出的弹窗又跟不过去。
+    // 这里不能用 task.remote 当开关：本机就地接管会话的 remote 是 false，而它们的
+    // 来源页正是登记在 agentCreatedTabs / borrowedTabs / observedTabs 里的那些。
+    if (isAgentControlledTab(task, id)) return true;
+    if (task.remote) return false;
+    // 非协作模式（没有控制权登记簿）仍退回上游的窗口归属判定。
     try {
       const tab = await chrome.tabs.get(id);
-      return (
-        live() &&
-        !invalid.has(id) &&
-        tab.windowId === task.agentWindowId &&
-        (!task.remote || isAgentControlledTab(task, id))
-      );
+      return live() && !invalid.has(id) && tab.windowId === task.agentWindowId;
     } catch {
       return false;
     }
@@ -67,11 +68,15 @@ export async function withTaskPopups<T>(
         if (
           !(await validSource(sourceTabId)) ||
           invalid.has(tabId) ||
-          tab.windowId !== task.agentWindowId ||
           manager.findBorrowingSession(tabId, task.sessionId) ||
           manager.findControllingSession(tabId)
         )
           return false;
+        // fork：点击派生出的窗口（target=_blank 新窗口、外链自带窗口）也认领。
+        // 上游只认领同一任务窗口里的弹窗，跨窗口弹窗要求用户手动 borrow，
+        // 于是「点外链跳到新窗口」就跟不过去。这里放宽 windowId 限制：只要有输入
+        // 派生的证据（sourceFrameId===0 + 来源 tab 属于本会话 + 输入时间窗），
+        // 新窗口里的页同样进 observedTabs（非破坏性：stop 只释放不关窗）。
         // Non-destructive authority: stop releases this tab and preserves its window.
         (task.observedTabs ??= new Set()).add(tabId);
         observedPopup = true;

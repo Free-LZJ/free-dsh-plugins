@@ -291,7 +291,7 @@ it.each([
   "cooperation",
   "help",
   "recording",
-])("respects external-tab routing and task pages during %s", async (mode) => {
+])("keeps user tabs in place during %s instead of routing them away", async (mode) => {
   vi.useFakeTimers();
   const f = await fixture();
   vi.mocked(hasActiveHelp).mockReturnValue(mode === "help");
@@ -344,13 +344,11 @@ it.each([
     expect(tabs.get(20)!.windowId).toBe(10);
     expect(isAgentControlledTab(f.task, 20)).toBe(false);
     expect(isAgentControlledTab(f.task, 30)).toBe(false);
-    if (mode === "cooperation") {
-      expect(chrome.tabs.move).toHaveBeenCalledExactlyOnceWith(30, { windowId: 1, index: -1 });
-      expect(tabs.get(30)!.windowId).toBe(1);
-    } else {
-      expect(chrome.tabs.move).not.toHaveBeenCalled();
-      expect(tabs.get(30)!.windowId).toBe(10);
-    }
+    // fork（就地接管）：路由器不再把无关标签页搬回用户窗口。上游那一步在没有
+    // 别的普通窗口时会 chrome.windows.create 凭空开窗，这正是「还是会开新窗口」
+    // 的根因；现在只记录位置，用户窗口里的页面原样留在原地。
+    expect(chrome.tabs.move).not.toHaveBeenCalled();
+    expect(tabs.get(30)!.windowId).toBe(10);
     expect(chrome.windows.update).not.toHaveBeenCalled();
     expect(chrome.tabs.update).not.toHaveBeenCalled();
   } finally {

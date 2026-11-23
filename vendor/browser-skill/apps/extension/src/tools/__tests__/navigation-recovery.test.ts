@@ -180,15 +180,17 @@ describe("navigation after Chrome denies extension-frame access", () => {
     f.expectCleanedUp();
   });
 
-  it("keeps the Agent Window guard in front of the recovery", async () => {
+  // fork：门槛是控制权而不是窗口归属，所以这里用任务未控制的 tab 5 验证拦截仍在
+  // recovery 之前生效。
+  it("keeps the control guard in front of the recovery", async () => {
     const f = await fixture();
     f.deps.tabsApi.get.mockResolvedValue({
-      id: 4,
+      id: 5,
       windowId: 200,
       active: true,
       url,
     } as chrome.tabs.Tab);
-    const result = await handleNavigate(f.manager, { session_id: "test", tab_id: 4, url }, f.deps);
+    const result = await handleNavigate(f.manager, { session_id: "test", tab_id: 5, url }, f.deps);
     expect(result).toMatchObject({ code: "permission_denied" });
     expect(f.send).not.toHaveBeenCalled();
     expect(f.deps.browserNavigation.update).not.toHaveBeenCalled();

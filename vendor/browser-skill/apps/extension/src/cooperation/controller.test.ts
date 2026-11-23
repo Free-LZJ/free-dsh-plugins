@@ -1493,6 +1493,60 @@ describe("shared-tab dispatch fences", () => {
     expect(f.controller.view(7)?.mode).toBe("unavailable");
     expect(f.native).not.toHaveBeenCalled();
   });
+  it("lets an agent tab whose main document failed to load recover through navigate", async () => {
+    const f = await fixture();
+    const collect = f.readFrames.getMockImplementation()!;
+    f.readFrames.mockRejectedValue(
+      new FrameCollectionError("page_load_failed", [{ frame_id: 0, url: "http://127.0.0.1:9/dead" }]),
+    );
+    // Content actions stay refused: the page cannot be observed.
+    expect(await f.act()).toMatchObject({
+      code: "permission_denied",
+      data: { reason: "page_load_failed", effect_state: "none" },
+    });
+    expect(f.native).not.toHaveBeenCalled();
+    // Navigation is the way out, and needs no observation.
+    const invoke = vi.fn(async (runner: CdpRunner) => {
+      await runner.send(7, "Page.navigate", { url: "http://127.0.0.1:8899/" });
+      return { tab_id: 7, final_url: "http://127.0.0.1:8899/", reached: "load" };
+    });
+    expect(
+      await f.controller.run(
+        { id: "recover", method: "tool.navigate", params: { session_id: "shared", tab_id: 7 } },
+        f.cdp,
+        f.abort.signal,
+        invoke,
+      ),
+    ).toMatchObject({ tab_id: 7, reached: "load" });
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(f.native).toHaveBeenCalledOnce();
+    // The same tab becomes usable again once it loads.
+    f.readFrames.mockImplementation(collect);
+    expect(await f.command("sync")).toHaveProperty("context_id");
+    expect(f.controller.view(7)?.mode).toBe("ready");
+  });
+  it("does not recover a failed page the session does not control", async () => {
+    const f = await fixture();
+    f.ctx.agentCreatedTabs.delete(7);
+    f.ctx.observedTabs?.delete(7);
+    f.readFrames.mockRejectedValue(
+      new FrameCollectionError("page_load_failed", [{ frame_id: 0, url: "http://127.0.0.1:9/dead" }]),
+    );
+    const invoke = vi.fn(async () => ({ tab_id: 7 }));
+    expect(
+      await f.controller.run(
+        { id: "recover", method: "tool.navigate", params: { session_id: "shared", tab_id: 7 } },
+        f.cdp,
+        f.abort.signal,
+        invoke,
+      ),
+    ).toMatchObject({
+      code: "permission_denied",
+      data: { reason: "cooperation_sync_required", effect_state: "none" },
+    });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(f.native).not.toHaveBeenCalled();
+  });
   it("names a silent frame on action, sync and tab refusals while keeping them retryable", async () => {
     const f = await fixture();
     const collect = f.readFrames.getMockImplementation()!;

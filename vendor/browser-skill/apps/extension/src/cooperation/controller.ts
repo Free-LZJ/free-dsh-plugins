@@ -153,6 +153,8 @@ const IDLE_RESUME_MS = 3_000;
 const MAX_VOLATILE = 256;
 /** Effects that prepare input before native input starts. Only identified
  * focus/hover decorations may be excluded from a later DOM-targeted check. */
+/** fork：主文档加载失败后仍必须可用的脱困动作（没有 observation 也要放行）。 */
+const LOAD_RECOVERY_METHODS = new Set(["tool.navigate", "tool.reload", "tool.tab_close"]);
 const PREPARATION_METHODS = new Set([
   "DOM.scrollIntoViewIfNeeded",
   "DOM.focus",
@@ -266,7 +268,11 @@ const SCRIPT_CHANGE_RECOVERY = {
     "Read observed_changes and decide whether it touches what the script relies on. If those regions can be named, synchronize and pass them with --depends-on (plugin: dependsOn): then only they, form values and modal layers are checked, and the rest of the page may keep changing. Only if they cannot be named, synchronize and run evaluate with unverified, which compares nothing about the page; make the script check its own preconditions and throw when they do not hold. Do not resubmit the same script in a sync loop.",
 };
 
-function failure(message: string, effect: "none" | "unknown" = "none"): RpcError {
+/** 回执里的 effect_state。`committed` 是协议已有取值（bsk open 的导航
+ * 已提交），用在这里表达「输入已派发且页面真的前进了」。 */
+type EffectState = "none" | "unknown" | "committed";
+
+function failure(message: string, effect: EffectState = "none"): RpcError {
   return {
     code: "permission_denied",
     message,
@@ -302,7 +308,7 @@ function withUnresponsiveFrames(
     },
   };
 }
-function stopped(effect: "none" | "unknown" = "none"): RpcError {
+function stopped(effect: EffectState = "none"): RpcError {
   return {
     code: "user_aborted",
     message: "The user stopped this task. Do not automatically wait, replan, or resume.",
@@ -437,7 +443,8 @@ export class CooperationController implements ControlAuthority {
     if (
       !tab ||
       (previous !== undefined && this.tabs.get(tabId) !== previous) ||
-      tab.windowId !== session.agentWindowId ||
+      // fork：受控页面可能在另一个窗口（点击派生出的弹窗窗口），窗口归属不再
+      // 参与判定；控制权在下面的 isAgentControlledTab 里检查。
       this.deps.sessions.get(session.sessionId) !== session ||
       !this.hasSession(session.sessionId) ||
       !isAgentControlledTab(session, tabId)
@@ -1137,6 +1144,86 @@ export class CooperationController implements ControlAuthority {
     }
   }
 
+  /**
+   * fork：主文档加载失败（断网、挂了的外链、被代理拦掉的站点）的标签页既不能
+   * observe 也不能 sync，而 reload / navigate / tab_close 恰恰是唯一能脱困的动作。
+   * 上游的提示语就写着「reload the tab and synchronize」，但那条动作同样会被
+   * 这条失败拒掉，会话从此卡死。只要这条页是会话自己控制的（不是用户手工开的），
+   * 就放行这几个动作；其余动作仍然拒绝，仍然要求先 sync。
+   */
+  private async loadFailureRecoverable(
+    state: TabState,
+    method: string,
+    error: unknown,
+  ): Promise<boolean> {
+    if (!LOAD_RECOVERY_METHODS.has(method) || !(error instanceof FrameCollectionError)) return false;
+    if (error.reason !== "page_load_failed" && error.reason !== "frame_unobservable") return false;
+    if (!error.frames.length || error.frames.some((frame) => frame.frame_id !== 0)) return false;
+    // 空白初始页（about:blank、chrome://newtab 等）走上游的 bootstrap 分支，
+    // 那里对 expect/observation_id 有自己的拒绝语义，不能在这里抢答。
+    if (await this.unobservableBlank(state, error)) return false;
+    const session = this.deps.sessions.get(state.sessionId);
+    if (!session || state.stopped || state.held) return false;
+    if (!isAgentControlledTab(session, state.tabId)) return false;
+    // fork：脱困只看控制权，不看窗口归属——被点击带到新窗口的失败页同样要能救。
+    return !!(await chromeTabsApi.get(state.tabId).catch(() => undefined));
+  }
+
+  /** 在加载失败的页上执行脱困动作：不依赖 observation，只守「还是这条页」。 */
+  private async recoverFailedLoad<T extends CdpRunner>(
+    state: TabState,
+    method: string,
+    cdp: T,
+    signal: AbortSignal,
+    invoke: (cdp: T, signal?: AbortSignal) => Promise<unknown>,
+    epoch = state.epoch,
+  ): Promise<unknown> {
+    let sent = false;
+    let revoked: string | undefined;
+    const changed = "The failed page changed; synchronize before acting";
+    const assert = () => {
+      signal.throwIfAborted();
+      if (
+        this.tabs.get(state.tabId) !== state ||
+        state.stopped ||
+        state.held ||
+        state.epoch !== epoch
+      )
+        throw new Error((revoked = changed));
+    };
+    // run() 的 catch 里调用本方法，state.working 仍由外层持有，这里不再加减。
+    try {
+      const result = await invoke(
+        guardedRunner(cdp, {
+          prepare: async () => {
+            assert();
+            const tab = await chromeTabsApi.get(state.tabId);
+            const session = this.deps.sessions.get(state.sessionId);
+            if (!session || !isAgentControlledTab(session, state.tabId))
+              throw new Error((revoked = changed));
+            assert();
+          },
+          dispatch: () => {
+            assert();
+            sent = true;
+            if (method === "tool.navigate" || method === "tool.reload") state.bootstrap = false;
+          },
+        }),
+      );
+      return revoked ? failure(revoked, sent ? "unknown" : "none") : result;
+    } catch (error) {
+      if (state.stopped) return stopped(sent ? "unknown" : "none");
+      if (signal.aborted) return { code: "cancelled", message: "Failed page recovery cancelled" };
+      return failure(
+        error instanceof Error ? error.message : String(error),
+        sent ? "unknown" : "none",
+      );
+    } finally {
+      if (sent) state.lastAgentActivity = this.now();
+      this.changed(state);
+    }
+  }
+
   private async bootstrap<T extends CdpRunner>(
     state: TabState,
     method: string,
@@ -1736,7 +1823,16 @@ export class CooperationController implements ControlAuthority {
       effect === "unknown" && req.method === "tool.click" && !nativeInputStarted
         ? { press_sent: false }
         : {};
-    const describeFailure = (message: string, effect: "none" | "unknown"): RpcError => {
+    // fork：动作已经派发了输入，且主文档真的换了（点整页跳转链接、表单提交后
+    // 跳转）。这种情形动作已经生效，回执再报 effect_state: unknown 就是在撒谎：
+    // 模型会把它当「没做成」并可能重放。用协议已有的 committed 表达
+    // 「已生效、页面已前进」，仍然要求先 sync 才能继续。
+    const navigationCommitted = () => {
+      const before = context?.frames.get(0)?.document;
+      const now = state.frames.get(0)?.document;
+      return before !== undefined && now !== undefined && before !== now;
+    };
+    const describeFailure = (message: string, effect: EffectState): RpcError => {
       if (
         checkFailure?.data?.reason === "input_clock_unavailable" &&
         !intervention.signal.aborted &&
@@ -1821,7 +1917,7 @@ export class CooperationController implements ControlAuthority {
         },
       };
     };
-    const reportFailure = (message: string, effect: "none" | "unknown" = "none"): RpcError =>
+    const reportFailure = (message: string, effect: EffectState = "none"): RpcError =>
       withUnresponsiveFrames(
         describeFailure(message, effect),
         state.unavailable ? state.unresponsive : undefined,
@@ -2403,8 +2499,18 @@ export class CooperationController implements ControlAuthority {
         (!completed && !isRpcError(result) && detachedByHandler
           ? "The observed page or control state changed; synchronize"
           : undefined);
-      if (checkFailure || reason)
-        return reportFailure(checkFailure?.message ?? reason!, sent ? "unknown" : "none");
+      if (checkFailure || reason) {
+        const committed =
+          sent &&
+          nativeInputStarted &&
+          navigationCommitted() &&
+          state.authorityRevision === authorityRevision &&
+          !intervention.signal.aborted;
+        return reportFailure(
+          checkFailure?.message ?? reason!,
+          committed ? "committed" : sent ? "unknown" : "none",
+        );
+      }
       if (targetPolicy && isRpcError(result)) {
         const effect = result.data?.effect_state ?? (sent ? "unknown" : "none");
         if (effect === "unknown" || detachedByHandler || postRefreshFailed)
@@ -2438,6 +2544,8 @@ export class CooperationController implements ControlAuthority {
           },
         };
       }
+      if (!sent && (await this.loadFailureRecoverable(state, req.method, error)))
+        return this.recoverFailedLoad(state, req.method, cdp, signal, invoke, epoch);
       if (
         !sent &&
         policy.bootstrapAllowed &&
@@ -2467,9 +2575,21 @@ export class CooperationController implements ControlAuthority {
         if (error instanceof ActionCheckError) checkFailure = error.rpcError;
         if (error instanceof FrameCollectionError)
           return error.toRpcError(sent ? "unknown" : "none");
+        // fork：输入已派发且主文档已换 = 动作已生效（导航已提交），
+        // 回执按 committed 报，避免把「点成了、页面跳走了」报成 unknown。
+        const committed =
+          sent &&
+          nativeInputStarted &&
+          navigationCommitted() &&
+          state.authorityRevision === authorityRevision &&
+          !intervention.signal.aborted;
         return reportFailure(
-          error instanceof Error ? error.message : String(error),
-          sent ? "unknown" : "none",
+          committed
+            ? "The action committed a navigation; synchronize to continue on the new page"
+            : error instanceof Error
+              ? error.message
+              : String(error),
+          committed ? "committed" : sent ? "unknown" : "none",
         );
       }
     } finally {

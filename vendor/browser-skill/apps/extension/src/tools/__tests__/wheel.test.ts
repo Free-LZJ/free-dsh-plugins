@@ -380,10 +380,14 @@ describe("handleWheel", () => {
     expect(f.calls.some((c) => c.method === "Input.dispatchMouseEvent")).toBe(false);
   });
 
-  it("enforces the Agent Window boundary", async () => {
+  // fork：受控标签页可以在任何窗口里滚轮；只有任务不控制的标签页才拒绝。
+  it("refuses to scroll a tab the task does not control", async () => {
     const f = await fixture();
-    f.tabsApi.get.mockResolvedValue({ id: 4, windowId: 200, active: true } as chrome.tabs.Tab);
-    expect(await f.run({ tab_id: 4 })).toMatchObject({ code: "permission_denied" });
+    f.tabsApi.get.mockResolvedValue({ id: 5, windowId: 200, active: true } as chrome.tabs.Tab);
+    expect(await f.run({ tab_id: 5 })).toMatchObject({
+      code: "permission_denied",
+      data: { reason: "agent_window_scope" },
+    });
     expect(f.calls).toEqual([]);
   });
 

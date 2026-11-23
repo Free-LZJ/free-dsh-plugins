@@ -254,32 +254,32 @@ it("does not extend the input window or add a tail for unrelated tab creation", 
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("leaves cross-window popups unclaimed, borrowable and safe from the original task's stop", async () => {
+it("claims cross-window popups, and nested popups off them, without closing on stop", async () => {
   const f = await fixture();
-  f.api.move.mockRejectedValueOnce(new Error("Window busy"));
   const work = withTaskPopups(f.manager, { session_id: "one" }, async (input) => {
     input(10);
+    // 点 target=_blank / 外链自带的窗口：新页在别的窗口里。
     f.open(10, 20, 500);
-    f.open(20, 21);
+    // 用户在那个新窗口的页面里继续点出来的弹窗：控制必须继续跟过去。
+    f.open(20, 21, 501);
   });
   await vi.advanceTimersByTimeAsync(100);
   await work;
+  // fork：跨窗口弹窗不再要求手动 borrow（上游会拒绝认领，于是「点外链跳到新窗口」
+  // 就跟不过去）。认领是非破坏性的：stop 只释放控制，不关窗、不搬页。
+  expect(f.task.observedTabs).toEqual(new Set([20, 21]));
+  expect(isAgentControlledTab(f.task, 20)).toBe(true);
+  expect(isAgentControlledTab(f.task, 21)).toBe(true);
   expect(f.api.move).not.toHaveBeenCalled();
-  expect(isAgentControlledTab(f.task, 20)).toBe(false);
-  expect(isAgentControlledTab(f.task, 21)).toBe(false);
-  f.api.move
-    .mockReset()
-    .mockImplementation(async (id, props) => Object.assign(f.tabs.get(id)!, props));
-  expect(await handleTabBorrow(f.manager, { session_id: "two", tab_id: 20 }, f.deps)).toMatchObject(
-    { tab_id: 20 },
-  );
   await handleSessionStop(
     f.manager,
     { session_id: "one" },
     { tabManagement: f.deps, tabsQuery: f.api },
   );
   expect(f.api.remove).not.toHaveBeenCalledWith(20);
-  expect(f.tabs.get(20)?.windowId).toBe(11);
+  expect(f.api.remove).not.toHaveBeenCalledWith(21);
+  expect(f.tabs.get(20)?.windowId).toBe(500);
+  expect(f.tabs.get(21)?.windowId).toBe(501);
 });
 
 it("requires a main-frame source event and rejects another task's source", async () => {
@@ -305,7 +305,13 @@ it.each([
     input(10);
     if (kind === "removed" || kind === "detached") for (const fn of f[kind].listeners) fn(10);
     if (kind === "revoked") f.task.agentCreatedTabs.delete(10);
-    if (kind === "moved") f.tabs.get(10)!.windowId = 500;
+    // fork：控制权不再由「来源页是否留在任务窗口」决定，所以单纯改 windowId 已
+    // 不构成失效信号。真实 Chrome 跨窗口移动标签页会同时触发 onDetached，
+    // 那才是上游登记的失效来源；这里照实模拟。
+    if (kind === "moved") {
+      f.tabs.get(10)!.windowId = 500;
+      for (const fn of f.detached.listeners) fn(10);
+    }
     f.open(10, 20);
   });
   await vi.advanceTimersByTimeAsync(100);

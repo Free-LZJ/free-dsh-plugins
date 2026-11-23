@@ -30,6 +30,15 @@ export class AgentWindowRouting {
     private readonly manager: SessionManager,
     private readonly api: RoutingApi = chrome,
     private readonly userControlled: (sessionId: string) => boolean = () => false,
+    /**
+     * fork 开关：就地接管模式传 false。
+     *
+     * 上游把「落进任务窗口的无关标签页」搬回用户窗口；当浏览器里没有其它普通
+     * 窗口时，这条路径会直接 `chrome.windows.create` 造一个新窗口。fork 接管
+     * 的本来就是用户自己的窗口，用户在里面开的页属于他本人，搬走它等于替用户
+     * 开窗——因此就地接管下整体关闭路由，页面一律留在原地。
+     */
+    private readonly routeUnrelated: boolean = true,
   ) {
     api.tabs.onCreated.addListener(this.created);
     api.tabs.onAttached.addListener(this.attached);
@@ -113,6 +122,8 @@ export class AgentWindowRouting {
     // Track location even while human assistance suppresses routing, and
     // independently of whether an agent has permission to control this tab.
     this.tabWindows.set(tab.id, tab.windowId);
+    // fork：就地接管下只记录位置，不驱逐、也不为此新建窗口。
+    if (!this.routeUnrelated) return;
     if (this.candidates.has(tab.id)) return;
     const task = this.manager.findByWindowId(tab.windowId);
     if (!task || !this.live(task) || this.protected(task, tab.id)) return;

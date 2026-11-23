@@ -36,14 +36,16 @@ fork 把会话和窗口解耦：**会话不再拥有窗口**，它锚定用户�
 | `apps/extension/src/session-manager/manager.ts` | `start()` 锚定用户窗口（`findAnchorWindow`），只在无痕/remote/找不到窗口时才走 `startWithAgentWindow()`；`adoptUserWindow()` 只记账、绝不建/关窗口；`stop()` 只关 `ownsWindow` 的窗口，关窗失败照样抛出（保留会话，daemon 可重试）；`release()` 只在登记确实属于本会话时清 `windowIndex` |
 | `apps/extension/src/session-manager/agent-window.ts` | `AgentWindowApi.findAnchorWindow()`：取最近聚焦的普通窗口并校验 `incognito`，拿不到窗口列表时返回 `null`（退化成自建窗口） |
 | `apps/extension/src/session-manager/event-handler.ts` | 就地接管后，标签页在用户窗口内移动只解绑该页，不结束会话 |
-| `apps/extension/src/tools/shared.ts` | `ChromeTabsApi.create()`；`resolveVisibleTargetTab` 在「锚定用户窗口」时只回落到受控页、否则报 `not_found`（上游语义保持不变）；新增 `findControlledTaskTab` / `createControlledTaskTab` |
+| `apps/extension/src/tools/shared.ts` | `ChromeTabsApi.create()`；`resolveVisibleTargetTab` 在「锚定用户窗口」时只回落到受控页、否则报 `not_found`（上游语义保持不变）；新增 `findControlledTaskTab` / `createControlledTaskTab`；`enforceAgentWindow` 的窗口门改成**控制权门**：本会话控制的标签页在哪个窗口都能写，未受控且不在 Agent 窗口才拒（不能用 `ctx.remote` 当开关——本机就地接管会话的 `remote` 恒为 `false`） |
 | `apps/extension/src/tools/navigation.ts` | 首个 `navigate` 发现没有任务页时自己建一个后台标签页（`waitForOpenedTaskTab` 只观察加载结果，不再发 `Page.navigate`——共享标签页不允许 agent 发起导航） |
 | `apps/extension/src/tools/background-execution.ts` | 预解析阶段不为「首次导航」提前判死：`tool.navigate` 且未指定 `tab_id` 时放行，其余工具照旧报「没有受控页」 |
-| `apps/extension/src/cooperation/controller.ts` | guarded_action 阶段同上放行（`session.ownsWindow === false` + `tool.navigate` + 无 `tab_id`/`bound`），让补建页面的逻辑真正跑到 handler |
-| `apps/extension/src/tools/tabs.ts` | `BORROW_IN_PLACE`；借用跳过 `tabs.move`；成功后在流程**最后**改锚定；`tab_return` 只放开控制；`tab_create` 默认建在当前锚定窗口 |
+| `apps/extension/src/cooperation/controller.ts` | guarded_action 阶段同上放行（`session.ownsWindow === false` + `tool.navigate` + 无 `tab_id`/`bound`），让补建页面的逻辑真正跑到 handler；写动作导致主文档换掉时按 `effect_state: committed` 回执（见下）；`observeTab` 与 `loadFailureRecoverable`/`recoverFailedLoad` 去掉窗口归属条件，只看控制权——被点击带到新窗口的页面、以及主文档加载失败的页面都能观察/脱困 |
+| `apps/extension/src/session-manager/window-routing.ts` | 构造函数新增 `routeUnrelated`（默认 `true` 保住上游用例），background 接线传 `false`：就地接管模式下只登记标签页位置，不再把「无关标签页」搬回用户窗口 |
+| `apps/extension/src/session-manager/task-popups.ts` | 认领点击派生的**跨窗口**弹窗（上游要求同窗口；浏览器里没有别的普通窗口时它只能开会话窗口）；来源页判定改成「本会话是否控制该页」而不是「是否留在任务窗口」，于是**在跨窗口页里再点出的弹窗**也能认领 |
+| `apps/extension/src/tools/tabs.ts` | `BORROW_IN_PLACE`；借用跳过 `tabs.move`；成功后在流程**最后**改锚定；`tab_return` 只放开控制；`tab_create` 默认建在当前锚定窗口；`authoriseAgentTab`（close/select）与 `tab_list` 的 `scope` 同样按控制权判定，跨窗口的受控页不再被标成 `user` |
 | `apps/extension/src/lib/interaction-preferences.ts` | `confirmTabBorrow` 默认 `false`，只有显式 `true` 才确认 |
 | `apps/extension/wxt.config.ts` | manifest 描述改成 fork 语义（不再说 separate Agent Window） |
-| `apps/extension/package.json` | 版本 **0.5.1**：fork 的构建号，用来和上游 `0.5.0` 区分（Host 靠它判断要不要刷新已解压的副本） |
+| `apps/extension/package.json` | 版本 **0.5.6**：fork 的构建号，用来和上游 `0.5.0` 区分（Host 靠它判断要不要刷新已解压的副本；每次改扩展都要 +1，否则已部署的副本不会更新） |
 | `apps/extension/src/tools/__tests__/*`、`entrypoints/popup/App.test.tsx` | 跟随语义改断言（就地接管、默认不确认） |
 
 `apps/extension/src/lib/` 与 `packages/ui/src/lib/` 是上游的手写源码目录（不是构建产物），
@@ -85,7 +87,7 @@ Host 启动时 `deployExtension()` 检查 `packages/browser-use/extension/`（�
 ## 验证过的行为
 
 在**全新 profile** 的独立 Edge 实例（`--user-data-dir` 每次新建、`--load-extension` 指本 fork 的
-构建产物）上实测，扩展 0.5.2 构建、`bsk` 0.5.0：
+构建产物）上实测，扩展 0.5.6 构建、`bsk` 0.5.0：
 
 1. `bsk session start --browser <新实例>` → 返回的 `agent_window_id` 就是用户已有窗口；窗口里
    仍然只有原来那一个用户标签页 → **不建窗口、不建空白页**；
@@ -100,6 +102,12 @@ Host 启动时 `deployExtension()` 检查 `packages/browser-use/extension/`（�
 5. `bsk session stop` → 会话从 `session list` 消失，用户窗口仍然存在（再开会话拿到同一个
    `agent_window_id`），用户标签页还在，agent 建的后台页被清掉 → **不关用户窗口**。
 
+6. 点 `window.open(url, '_blank', 'popup=yes,width=…')` → 浏览器真的开了**新窗口**，里面的页 `scope=agent`；
+   在那个跨窗口页里再点 `target=_blank` → 新页落回锚定窗口、同样 `scope=agent`（控制权门 + 来源页按控制权判定，两处缺一不可）；
+7. 点死链（`http://127.0.0.1:9/dead`）→ 回执 `permission_denied / reason: page_load_failed`、`effect_state: none`；
+   `bsk sync` 仍如实拒绝（"The main page failed to load"），但 `bsk navigate --tab-id <失败页>` 与 `bsk reload`
+   都能放行（`recoverFailedLoad`），会话不再永久卡死。
+
 ### 验证时必须知道的坑
 
 - **必须用全新 `--user-data-dir`**。扩展是按 profile 缓存的：同一个 profile 重启后仍可能跑旧构建
@@ -111,17 +119,19 @@ Host 启动时 `deployExtension()` 检查 `packages/browser-use/extension/`（�
 
 ## 已知问题
 
-- **导致整页跳转的写动作回执不干净**：在共享标签页上点一个普通链接，动作生效、页面跳走，但回执是
-  `permission_denied / reason: control_context_invalid`（`Page interaction coverage changed; wait and synchronize`），
-  且 `effect_state: unknown`（产生点 `cooperation/controller.ts` 在动作期间帧不可用时的分支）。按工具约定
-  **不要重放**：先 `sync` 核对页面再继续。修它要重做 controller 的 action 期间导航语义。
-- **已知失败用例 25 条**：fork 上一轮改成「就地接管」后，上游那些「标签页被 `move` 进 Agent Window」的
+- **导致整页跳转的写动作回执不干净（已修）**：以前在共享标签页上点一个普通链接，动作生效、页面跳走，但回执是
+  `permission_denied / reason: control_context_invalid`，`effect_state: unknown`，读起来像「没做成」。
+  现在 `cooperation/controller.ts` 会比对动作前后的主文档引用：**输入确实派发过（`nativeInputStarted`）
+  且主文档已经换掉**、协作权威未变、也没有被用户中断时，回执按 `effect_state: committed` 报，文案是
+  `The action committed a navigation; synchronize to continue on the new page`。仍然**不要重放**，先 `sync`。
+  故意不把 `evaluate`/`script` 的 timeout、exception 判成 committed：那类动作没有原生输入，「文档变了」
+  不等于「脚本生效了」，维持 `unknown`。
+- **已知失败用例 24 条**：fork 改成「就地接管」后，上游那些「标签页被 `move` 进 Agent Window」的
   断言与语义冲突，没有改（改了等于重写上游用例）。集中在
   `src/session-manager/__tests__/tab-moves.test.ts`、`src/tools/__tests__/tabs.test.ts`（borrow/return/move/group/pinned）、
-  `src/tools/__tests__/dispatcher.test.ts`、`src/cooperation/controller.test.ts`、
-  `src/session-manager/__tests__/task-popups.test.ts`。全量 `pnpm --filter @browser-skill/extension test`
-  的结果是 **25 failed / 4045 passed / 230 skipped**，这 25 条就是它们；另有 `*.browser.test.ts` 两个文件
-  在无 Chromium 的环境里跑不起来，与 fork 无关。
+  `src/tools/__tests__/dispatcher.test.ts`、`src/cooperation/controller.test.ts`。全量
+  `pnpm --filter @browser-skill/extension test` 的结果是 **24 failed / 4048 passed / 230 skipped**，
+  这 24 条就是它们；另有 `*.browser.test.ts` 两个文件在无 Chromium 的环境里跑不起来，与 fork 无关。
 - **两个 MCP 子进程**：插件自己列标签页的、dsh MCP client 给模型工具的各一条，共用同一个 daemon 会话。
   合并它们需要 dsh 侧把 MCP 客户端交给插件复用。
 
@@ -134,4 +144,4 @@ git clone --depth 1 --branch dsh-plugin-v0.5.0 https://github.com/Tencent/Browse
 ```
 
 把上面表格里的 fork 改动重新应用（改动处都写了 `fork` 或原因注释）。同步前先跑
-`pnpm --filter @browser-skill/extension test`，确认失败清单还是那 25 条。
+`pnpm --filter @browser-skill/extension test`，确认失败清单还是那 24 条。

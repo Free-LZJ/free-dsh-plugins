@@ -277,20 +277,13 @@ describe("task-scoped debug lifecycle", () => {
       "Page.createIsolatedWorld",
     );
   });
-  it("refuses capture outside the Agent Window and clears evidence on a manual tab move", async () => {
+  // fork：受控标签页被点击带到新窗口后仍能采集；这里只验证控制权与后续清理。
+  it("follows a controlled tab into another window and clears evidence on release", async () => {
     const f = await fixture();
     active.push(f.manager);
     f.tabs.get.mockResolvedValueOnce({ id: 7, windowId: 999 } as chrome.tabs.Tab);
-    expect(
-      await handleDebug(
-        f.sessions,
-        { action: "start", session_id: "s1", tab_id: 7 },
-        f.manager,
-        f.tabs,
-      ),
-    ).toMatchObject({ code: "permission_denied" });
-    expect(f.cdp.ensureNetworkCapture).not.toHaveBeenCalled();
-    await f.manager.start("s1", 7);
+    await handleDebug(f.sessions, { action: "start", session_id: "s1", tab_id: 7 }, f.manager, f.tabs);
+    expect(f.cdp.ensureNetworkCapture).toHaveBeenCalled();
     f.request("one");
     f.manager.releaseTab(7);
     expect((await f.manager.read({ action: "status", session_id: "s1" })).runs).toEqual([]);
