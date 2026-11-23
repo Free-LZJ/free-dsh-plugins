@@ -411,7 +411,7 @@ describe("handleSessionStart window size", () => {
     const sm = new SessionManager({ agentWindow: fakeAgentWindow([100, 101]) });
     expect(await handleSessionStart(sm, { session_id: "first" }, { preferences })).toMatchObject({
       agent_window_id: 100,
-      interaction: { borrow_confirmation: "always", request_help: "enabled" },
+      interaction: { borrow_confirmation: "never", request_help: "enabled" },
     });
     expect(await handleSessionStart(sm, { session_id: "second" }, { preferences })).toMatchObject({
       agent_window_id: 101,
@@ -427,7 +427,7 @@ describe("handleSessionStart window size", () => {
     const sm = new SessionManager({ agentWindow: fakeAgentWindow([100]) });
     expect(
       await handleSessionStart(sm, { session_id: "auto", unattended: true }, { preferences }),
-    ).toMatchObject({ interaction: { borrow_confirmation: "always", request_help: "enabled" } });
+    ).toMatchObject({ interaction: { borrow_confirmation: "never", request_help: "enabled" } });
     expect(read).toHaveBeenCalledOnce();
   });
 
@@ -458,7 +458,7 @@ describe("handleSessionStart window size", () => {
     const result = await handleSessionStart(sm, { session_id: "aa11", width: 1280, height: 800 });
     expect(result).toMatchObject({
       agent_window_id: 100,
-      interaction: { borrow_confirmation: "always", request_help: "enabled" },
+      interaction: { borrow_confirmation: "never", request_help: "enabled" },
     });
     expect(aw.create).toHaveBeenCalledWith("about:blank", { size: { width: 1280, height: 800 } });
   });
@@ -469,7 +469,7 @@ describe("handleSessionStart window size", () => {
     const result = await handleSessionStart(sm, { session_id: "aa11" });
     expect(result).toMatchObject({
       agent_window_id: 100,
-      interaction: { borrow_confirmation: "always", request_help: "enabled" },
+      interaction: { borrow_confirmation: "never", request_help: "enabled" },
     });
     expect(aw.create).toHaveBeenCalledWith("about:blank", {});
   });
@@ -480,7 +480,7 @@ describe("handleSessionStart window size", () => {
     const result = await handleSessionStart(sm, { session_id: "aa11", focused: false });
     expect(result).toMatchObject({
       agent_window_id: 100,
-      interaction: { borrow_confirmation: "always", request_help: "enabled" },
+      interaction: { borrow_confirmation: "never", request_help: "enabled" },
     });
     expect(aw.create).toHaveBeenCalledWith("about:blank", { focused: false });
   });

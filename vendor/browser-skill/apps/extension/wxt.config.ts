@@ -34,8 +34,10 @@ export default defineConfig({
   modules: ["@wxt-dev/module-react"],
   manifest: {
     name: "BrowserSkill",
+    // fork：普通会话不再另开 Agent Window，页面留在用户自己的窗口里就地接管，
+    // 扩展商店页里的介绍也跟着改，避免用户以为还会弹出一个新窗口。
     description:
-      "Let AI agents use your logged-in browser in a separate Agent Window—without interrupting your work. Powered by the bsk CLI.",
+      "Let AI agents use your logged-in browser in place—your tabs stay in your window. Powered by the bsk CLI.",
     // Flat debugger sessions are required to address out-of-process iframes.
     minimum_chrome_version: "125",
     permissions: [

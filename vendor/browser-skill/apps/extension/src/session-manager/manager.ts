@@ -16,12 +16,6 @@ export interface SessionContext {
    * and a tab reordered inside that window is not a lost task page.
    */
   ownsWindow?: boolean;
-  /**
-   * The window created at start, kept after an in-place adopt so stop can still
-   * close it. It stays minimized and holds nothing while the session works in
-   * the person's own window.
-   */
-  orphanWindowId?: number;
   refStore: RefStore;
   /** Negotiated once per session; omitted clients retain strict observations. */
   controlPolicy?: "strict" | "target";
@@ -41,9 +35,11 @@ export interface SessionContext {
 
 /** Whether this session has explicitly claimed control of `tabId`. */
 export function isAgentControlledTab(ctx: SessionContext, tabId: number): boolean {
+  // 默认目标解析现在每次都要问「这页是不是本会话的」，因此这里对残缺的上下文
+  // 也要稳妥回答：没有登记簿就当未接管，绝不能因为缺字段把工具调用打崩。
   return (
-    ctx.agentCreatedTabs.has(tabId) ||
-    ctx.borrowedTabs.has(tabId) ||
+    (ctx.agentCreatedTabs?.has(tabId) ?? false) ||
+    (ctx.borrowedTabs?.has(tabId) ?? false) ||
     (ctx.observedTabs?.has(tabId) ?? false)
   );
 }
@@ -298,17 +294,51 @@ export class SessionManager {
   }
 
   /**
-   * Spin up a fresh session: open a new Agent Window with an
-   * `about:blank` tab and register the context.
+   * Register a session on the window it will work in.
    *
-   * Returns the created window id so callers can echo it back to the
-   * daemon in the `tool.session_start` reply.
+   * fork 改动：普通会话不再每次新开浏览器窗口。start 只认领用户最近聚焦的
+   * 普通窗口（不建标签页、不动焦点），第一个真正需要页面的动作才在这个窗口
+   * 里补一个标签页。远程任务与无痕会话仍需要独占窗口，浏览器一个普通窗口都
+   * 没有时也只能自建。
    */
   async start(sessionId: string, opts: SessionStartOptions = {}): Promise<SessionContext> {
     if (this.sessions.has(sessionId)) {
       throw new Error(`[bh] session ${sessionId} already exists`);
     }
     throwIfSessionStartAborted(opts.signal);
+    const incognito = opts.incognito === true;
+    if (!incognito && !this.remote() && this.agentWindow.findAnchorWindow) {
+      const anchor = await this.agentWindow.findAnchorWindow(incognito);
+      throwIfSessionStartAborted(opts.signal);
+      if (anchor !== null) {
+        const ctx: SessionContext = {
+          controller: this.controllerFor(sessionId, opts.controller),
+          sessionId,
+          agentWindowId: anchor,
+          // 窗口是用户的：stop 不会关闭它，窗口里的标签页移动也不算任务丢失。
+          ownsWindow: false,
+          refStore: new RefStore(),
+          borrowedTabs: new Map(),
+          agentCreatedTabs: new Set(),
+          createdAtMs: this.now(),
+        };
+        this.sessions.set(sessionId, ctx);
+        // 不写 windowIndex：窗口要等会话真的在里面拿到第一个页面才算任务窗口，
+        // 否则用户自己的窗口会被当成 Agent Window，标签页路由全部失效。
+        return ctx;
+      }
+    }
+    return this.startWithAgentWindow(sessionId, opts);
+  }
+
+  /**
+   * Fallback: create a dedicated window (remote tasks, incognito, or a browser
+   * with no normal window at all).
+   */
+  private async startWithAgentWindow(
+    sessionId: string,
+    opts: SessionStartOptions = {},
+  ): Promise<SessionContext> {
 
     let windowId: number | null = null;
     const agentCreatedTabs = new Set<number>();
@@ -369,6 +399,9 @@ export class SessionManager {
             ...(this.remote() ? { remote: true } : {}),
             sessionId,
             agentWindowId: windowId,
+            // 窗口是 start 自己建的：即使启动失败、会话只剩这个待清理的句柄，
+            // stop 也必须有权再关它一次。
+            ownsWindow: true,
             refStore: new RefStore(),
             borrowedTabs: new Map(),
             agentCreatedTabs,
@@ -399,27 +432,27 @@ export class SessionManager {
   }
 
   /**
-   * Anchor this session on the person's own window and retire the Agent Window.
+   * Move the session onto the window that holds the page it now controls.
    *
-   * The fork borrows a tab in place: the page stays where the person already has
-   * it, so the window created at start has nothing left to hold. Closing it keeps
-   * the screen free of an extra window while every tool keeps resolving the
-   * session's window through `agentWindowId`.
+   * 就地借用可能发生在另一个用户窗口里，会话的锚点要跟着页面走；这里只改
+   * 记账，绝不新建或关闭任何窗口。窗口登记为任务窗口后，重叠层、标签页路由
+   * 与「停任务不关用户窗口」的三条规则才有一致的依据。
    * @param sessionId - the live session adopting the window.
    * @param windowId - the user window that holds the adopted tab.
    */
   async adoptUserWindow(sessionId: string, windowId: number): Promise<void> {
     const ctx = this.sessions.get(sessionId);
-    if (!ctx || ctx.agentWindowId === windowId) return;
+    if (!ctx) return;
     const previous = ctx.agentWindowId;
-    // Keep the window instead of closing it: removing the task window mid-task
-    // invalidates the cooperation controller's control context. It is already
-    // minimized, so it stays out of the way until stop closes it.
-    this.windowIndex.delete(previous);
-    ctx.orphanWindowId = previous;
-    ctx.agentWindowId = windowId;
+    if (previous !== windowId) {
+      // 只回收本会话自己的登记：另一个会话可能正锚定在同一个用户窗口上。
+      if (this.windowIndex.get(previous) === sessionId) this.windowIndex.delete(previous);
+      ctx.agentWindowId = windowId;
+    } else if (this.windowIndex.get(windowId) === sessionId) {
+      return;
+    }
     ctx.ownsWindow = false;
-    this.windowIndex.set(windowId, sessionId);
+    if (!this.windowIndex.has(windowId)) this.windowIndex.set(windowId, sessionId);
   }
 
   /**
@@ -436,12 +469,16 @@ export class SessionManager {
     const ctx = this.sessions.get(sessionId);
     if (!ctx) return null;
     if (!options.dropOnly) {
-      const closing = ctx.ownsWindow !== false ? ctx.agentWindowId : ctx.orphanWindowId;
-      if (closing !== undefined) {
+      // fork 改动：只有会话自己创建的窗口（远程/无痕/兜底/启动失败待清理）才关；
+      // 锚定到用户窗口的会话一定显式登记了 ownsWindow: false，永远不关。
+      if (ctx.ownsWindow !== false) {
         try {
-          await this.agentWindow.remove(closing);
+          await this.agentWindow.remove(ctx.agentWindowId);
         } catch (error) {
+          // 关窗失败不能当成功：窗口还在，会话登记也必须在，daemon 才能重试
+          // stop 把残留的 Agent Window 与标签页收干净。
           console.debug("[bsk] could not close the session window", error);
+          throw error;
         }
       }
     }
@@ -454,7 +491,10 @@ export class SessionManager {
     const ctx = this.sessions.get(sessionId);
     if (!ctx) return null;
     this.sessions.delete(sessionId);
-    this.windowIndex.delete(ctx.agentWindowId);
+    // 只回收本会话的窗口登记：锚定到同一个用户窗口的其他会话还要靠它路由。
+    if (this.windowIndex.get(ctx.agentWindowId) === sessionId) {
+      this.windowIndex.delete(ctx.agentWindowId);
+    }
     for (const [tabId, owner] of this.borrowReservations) {
       if (owner === sessionId) this.borrowReservations.delete(tabId);
     }

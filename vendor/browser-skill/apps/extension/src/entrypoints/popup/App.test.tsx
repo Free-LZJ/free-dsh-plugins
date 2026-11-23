@@ -527,9 +527,10 @@ describe("App", () => {
     const warning = screen.getByText(/已连接到旧版 Daemon/);
     expect(warning.textContent).toContain("协议 v1.0");
     expect(warning.textContent).toContain("部分自动化设置");
+    // fork 默认不再逐次确认借用：开关缺省是关的，显式打开才会弹确认。
     expect(
       screen.getByRole("switch", { name: "借用标签页前确认" }).getAttribute("aria-checked"),
-    ).toBe("true");
+    ).toBe("false");
     expect(
       screen.getByRole("switch", { name: "允许请求人工协助" }).getAttribute("aria-checked"),
     ).toBe("true");

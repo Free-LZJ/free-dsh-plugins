@@ -37,7 +37,15 @@ export async function prepareBackgroundExecution(
   const target = await (policy.background === "accessible"
     ? resolveCdpAccessibleTargetTab(manager, ctx, tabId, tabs, request.method)
     : resolveTargetTab(manager, ctx, tabId, tabs));
-  if (isRpcError(target)) return target;
+  if (isRpcError(target)) {
+    // fork 改动：会话 start 不再预先建标签页，锚定到用户窗口的会话在第一次导航时
+    // 窗口里还没有任何受控页——这不是错误，导航会就地补建一个后台标签页再加载
+    // 目标地址（见 handleNavigate）。其它工具（read/click/fill…）保持报错，绝不把
+    // 动作落到用户自己打开的页面上。
+    if (request.method === "tool.navigate" && params.tab_id === undefined && target.code === "not_found")
+      return;
+    return target;
+  }
   request.params = { ...params, tab_id: target.tabId };
   // Navigation owns preparation: an inaccessible source document must still
   // be able to leave through browser navigation before CDP becomes available.

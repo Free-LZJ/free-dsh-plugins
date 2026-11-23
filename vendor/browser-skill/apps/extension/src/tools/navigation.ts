@@ -45,6 +45,7 @@ import {
   type ChromeTabsApi,
   cdpBlockedUrlReason,
   chromeTabsApi,
+  createControlledTaskTab,
   enforceAgentWindow,
   isRpcError,
   lookupSession,
@@ -1012,6 +1013,33 @@ async function readTabUrl(api: ChromeTabsApi, tabId: number): Promise<string | u
   }
 }
 
+/**
+ * Wait for a task tab that Chrome opened itself to finish loading.
+ *
+ * fork 改动：就地补出来的页面在用户的窗口里，属于共享标签页，CDP 派发输入会被
+ * 控制层拒绝；浏览器已经按 create 时的 url 在加载，这里只观察加载状态。
+ */
+async function waitForOpenedTaskTab(
+  api: ChromeTabsApi,
+  tabId: number,
+  timeoutMs: number,
+): Promise<{ url?: string; complete: boolean }> {
+  const deadline = Date.now() + timeoutMs;
+  let url: string | undefined;
+  for (;;) {
+    let tab: chrome.tabs.Tab;
+    try {
+      tab = await api.get(tabId);
+    } catch {
+      return { url, complete: false };
+    }
+    url = tab.pendingUrl ?? tab.url ?? url;
+    if (tab.status === "complete") return { url: tab.url ?? url, complete: true };
+    if (Date.now() >= deadline) return { url, complete: false };
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 /** Navigation may leave an inaccessible document, so it owns CDP preparation. */
 async function acquireNavigationExecution(
   manager: SessionManager,
@@ -1194,14 +1222,44 @@ export async function handleNavigate(
   const ctxOrErr = lookupSession(manager, params, "navigate");
   if (isRpcError(ctxOrErr)) return ctxOrErr;
   const ctx = ctxOrErr;
-  const target = await resolveTargetTab(manager, ctx, params.tab_id, deps.tabsApi);
-  if (isRpcError(target)) return target;
+  let target: ResolvedTargetTab | RpcError = await resolveTargetTab(
+    manager,
+    ctx,
+    params.tab_id,
+    deps.tabsApi,
+  );
+  let openedTaskTab = false;
+  if (isRpcError(target)) {
+    if (params.tab_id !== undefined || target.code !== "not_found") return target;
+    // fork 改动：会话锚定在用户的窗口里，start 不再预先建标签页。第一个导航动作
+    // 就地补一个后台标签页并直接打开目标地址，用户看不到空白中间页。
+    const created = await createControlledTaskTab(manager, ctx, deps.tabsApi, params.url);
+    if (!created) {
+      return {
+        code: "not_found",
+        message: `could not open a task page in window ${ctx.agentWindowId}; the window may have been closed — borrow a tab or start a new session`,
+      };
+    }
+    target = created;
+    openedTaskTab = true;
+  }
   const denied = enforceAgentWindow(ctx, target, "navigate");
   if (denied) return denied;
-  const dialogCursor = markDialogCursor(deps.cdp, target.tabId);
 
   const waitUntil: WaitUntil = params.wait_until ?? "load";
   const timeoutMs = params.timeout_ms ?? deps.defaultTimeoutMs ?? DEFAULT_NAV_TIMEOUT_MS;
+  if (openedTaskTab) {
+    // 这个页刚在用户窗口里补出来，位于共享窗口，浏览器已经在加载目标地址。再发
+    // 一次 CDP 导航会被控制层当作脚本化输入拒绝，所以只等它自己加载完再回执。
+    const settled = await waitForOpenedTaskTab(deps.tabsApi, target.tabId, timeoutMs);
+    return {
+      url: params.url,
+      final_url: settled.url ?? params.url,
+      tab_id: target.tabId,
+      reached: settled.complete ? waitUntil : "commit",
+    };
+  }
+  const dialogCursor = markDialogCursor(deps.cdp, target.tabId);
 
   try {
     if ((await prepareNavigation(manager, ctx, target, deps)) === "browser") {
