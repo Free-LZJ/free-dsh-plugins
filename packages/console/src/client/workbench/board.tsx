@@ -35,6 +35,7 @@ import type {
 import { FlowCanvas, OVERVIEW_ZOOM } from '../flow-canvas.tsx'
 import type { Translate } from '../locales.ts'
 import type { TriageFlow, TriageNodeType } from '../rules.tsx'
+import { shortSessionId } from '../session-label.ts'
 import { CLS } from '../styles.ts'
 import {
   definitionOf, flatRunGraphOf, markIn, recordsIn, resolveParams, spentBetween, splitFlatId,
@@ -618,6 +619,18 @@ export function BoardView(props: {
       .finally(() => { setBusyKey(undefined) })
   }
 
+  /**
+   * 卡片上直接跳会话：跳不过去就把原因放在同一处报错位，不静默。
+   *
+   * 服务缺失时干脆不给按钮（canOpenSession 为假），所以点下去还失败只可能是
+   * 会话已经不在了或宿主抛错。
+   */
+  const openSessionOf = (sessionId: string): void => {
+    const answer = props.face.openSession?.(sessionId)
+    if (answer !== undefined && !answer.ok) setFailure(answer.message ?? t('linkSessionGone'))
+  }
+  const boardOpenSession = props.face.canOpenSession?.() === true ? openSessionOf : undefined
+
   return (
     <div className={CLS.board}>
       <div className={CLS.statusBar} role="group" aria-label={t('boardTitle')}>
@@ -640,6 +653,7 @@ export function BoardView(props: {
           onRetry={retry}
           onRules={props.face.openRules}
           busyKey={busyKey}
+          {...(boardOpenSession === undefined ? {} : { onOpenSession: boardOpenSession })}
         />
         <Zone
           zone="running"
@@ -653,6 +667,7 @@ export function BoardView(props: {
           onRetry={retry}
           onRules={props.face.openRules}
           busyKey={busyKey}
+          {...(boardOpenSession === undefined ? {} : { onOpenSession: boardOpenSession })}
         />
       </div>
       {archived.length === 0 ? null : (
@@ -690,6 +705,7 @@ export function BoardView(props: {
                   onRetry={retry}
                   onRules={props.face.openRules}
                   archived
+                  {...(boardOpenSession === undefined ? {} : { onOpenSession: boardOpenSession })}
                 />
               )
             }
@@ -755,6 +771,7 @@ function Zone(props: {
   readonly onAck: (task: TaskChain) => void
   readonly onRetry: (task: TaskChain) => void
   readonly onRules: () => void
+  readonly onOpenSession?: (sessionId: string) => void
   readonly busyKey?: string | undefined
 }): ReactNode {
   return (
@@ -779,6 +796,7 @@ function Zone(props: {
             onRules={props.onRules}
             grid
             {...(props.busyKey === undefined ? {} : { busyKey: props.busyKey })}
+            {...(props.onOpenSession === undefined ? {} : { onOpenSession: props.onOpenSession })}
           />
         )}
     </section>
@@ -800,12 +818,22 @@ function TaskList(props: {
   readonly grid?: boolean
   /** 正在等写请求的那一条：它的按钮先锁住。 */
   readonly busyKey?: string
+  /**
+   * 卡片上的「打开会话」：有会话节点、且这个部署能跳时才传。
+   *
+   * 一条链可能建了不止一个会话，卡片只给第一个——卡片底部已经很挤，
+   * 其余的在详情「交给的会话」里看。
+   */
+  readonly onOpenSession?: (sessionId: string) => void
 }): ReactNode {
   return (
     <ul className={props.grid === true ? CLS.cardsGrid : CLS.cardsList}>
       {props.tasks.map((task) => {
         const last = task.steps[task.steps.length - 1]
         const busy = props.busyKey === task.key
+        const sessionStep = props.onOpenSession === undefined
+          ? undefined
+          : task.steps.find(step => step.sessionId !== undefined)
         return (
           <li key={task.key} className={CLS.taskCard}>
             <button
@@ -838,6 +866,15 @@ function TaskList(props: {
               </span>
             </button>
             <span className={CLS.taskCardActions}>
+              {sessionStep === undefined ? null : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => { props.onOpenSession?.(sessionStep.sessionId as string) }}
+                >
+                  {props.t('linkOpenSession')}
+                </Button>
+              )}
               <CopyTaskIdButton id={task.key} t={props.t} />
               {task.failed && (
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => { props.onRetry(task) }}>
@@ -1285,6 +1322,23 @@ function NodeDetail(props: {
   )
 }
 
+/**
+ * 会话记录里的工作区与标题。
+ *
+ * 新记录由 session 动作写进 `data`（`{workspace, title}`）；旧记录只有 id，
+ * 于是返回空，页面自己降级成短 id——**不猜**，猜出来的工作区比没有更糟。
+ * @param step - 链上的一格。
+ * @returns 有的那两个字段。
+ */
+function sessionInfo(step: ChainStep): { readonly title?: string; readonly workspace?: string } {
+  const title = step.data?.['title']
+  const workspace = step.data?.['workspace']
+  return {
+    ...(typeof title === 'string' && title !== '' ? { title } : {}),
+    ...(typeof workspace === 'string' && workspace !== '' ? { workspace } : {}),
+  }
+}
+
 /** The task detail: the full chain, the trigger, and the one action a human owes. */
 function TaskDetail(props: {
   readonly task: TaskChain
@@ -1339,6 +1393,31 @@ function TaskDetail(props: {
             ? <p className={CLS.empty}>{t('flowEmpty')}</p>
             : <ExecutionGraph task={latest} face={props.face} t={t} onFailure={props.onFailure} />}
         </section>
+        {sessions.length === 0 ? null : (
+          <section>
+            <h4 className={CLS.detailSection}>{t('detailSessions')}</h4>
+            <ul className={CLS.nodeList}>
+              {sessions.map((step) => {
+                const info = sessionInfo(step)
+                return (
+                  <li key={step.key} className={CLS.nodeRow}>
+                    <div className={CLS.nodeRowHead}>
+                      <StateDot state={step.ok ? 'done' : 'error'} />
+                      <span className={CLS.nodeDetail}>
+                        {info.title ?? t('sessionUnnamed', { id: shortSessionId(step.sessionId ?? '') })}
+                      </span>
+                    </div>
+                    <span className={CLS.chainDetail}>
+                      {info.workspace === undefined
+                        ? t('sessionWorkspaceUnknown')
+                        : t('sessionWorkspace', { path: info.workspace })}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
         <details className={CLS.flowTimeline}>
           <summary className={CLS.flowTimelineSummary}>{t('detailTimeline')}</summary>
           {task.steps.length === 0
@@ -1353,21 +1432,27 @@ function TaskDetail(props: {
           </p>
         )}
         <div className={CLS.detailActions}>
-          {canOpen && sessions.map(step => (
-            <Button
-              key={step.key}
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                const answer = props.face.openSession?.(step.sessionId as string)
-                if (answer !== undefined && !answer.ok) {
-                  props.onFailure(answer.message ?? t('linkSessionGone'))
-                }
-              }}
-            >
-              {t('linkOpenSession')}
-            </Button>
-          ))}
+          {canOpen && sessions.map((step) => {
+            const info = sessionInfo(step)
+            return (
+              <Button
+                key={step.key}
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const answer = props.face.openSession?.(step.sessionId as string)
+                  if (answer !== undefined && !answer.ok) {
+                    props.onFailure(answer.message ?? t('linkSessionGone'))
+                  }
+                }}
+              >
+                {info.title === undefined ? t('linkOpenSession') : t('linkOpenSessionFor', { title: info.title })}
+              </Button>
+            )
+          })}
+          {canOpen || sessions.length === 0 ? null : (
+            <span className={CLS.chainDetail}>{t('sessionNavMissing')}</span>
+          )}
           {task.remedy === 'fix-config' && (
             <Button size="sm" variant="ghost" onClick={props.face.openRules}>{t('remedyFixConfig')}</Button>
           )}

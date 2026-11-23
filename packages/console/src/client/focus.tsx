@@ -15,6 +15,7 @@ import { Button, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { RunningSession, WorkbenchCard } from '../protocol.ts'
 import type { WorkbenchFace } from './workbench/board.tsx'
 import type { Translate } from './locales.ts'
+import { shortSessionId } from './session-label.ts'
 import { CLS } from './styles.ts'
 
 /** One navigation attempt: succeeded, or why not. */
@@ -32,7 +33,7 @@ interface OpenOutcome {
 export function sessionLabel(session: RunningSession, t: Translate): string {
   const title = session.title.trim()
   if (title !== '') return title
-  return t('unnamedSession', { id: session.sessionId.slice(0, 8) })
+  return t('unnamedSession', { id: shortSessionId(session.sessionId) })
 }
 
 /**
