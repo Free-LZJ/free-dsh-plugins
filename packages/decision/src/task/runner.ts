@@ -37,6 +37,7 @@ import type { EmitAck, TaskEvent, TaskTrigger, TriggerOutcome } from './event.ts
 import type { ActionNode, NodeOutcome } from './node.ts'
 
 import type { NodePatch, Task, TaskNodeRecord, TaskStatus } from './record.ts'
+import { shortSessionId } from './short-id.ts'
 import type { OwnedRegistry, TriggerRegistry } from './registry.ts'
 import type { TaskStore } from './store.ts'
 
@@ -181,7 +182,7 @@ export class TaskRunner {
           kind: 'session',
           at,
           ok: true,
-          detail: `会话 ${outcome.sessionId.slice(0, 8)}`,
+          detail: `会话 ${shortSessionId(outcome.sessionId)}`,
           sessionId: outcome.sessionId,
           data: { scope: 'workspace', mode: 'followup', external: true },
         })
@@ -669,7 +670,7 @@ export class TaskRunner {
         kind: 'session',
         at,
         ok: outcome.ok,
-        detail: `会话 ${outcome.sessionId.slice(0, 8)}`,
+        detail: `会话 ${shortSessionId(outcome.sessionId)}`,
         sessionId: outcome.sessionId,
         data: { ...(outcome.data ?? {}) },
       })

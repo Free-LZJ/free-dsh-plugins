@@ -17,6 +17,7 @@ import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { shortSessionId } from '@free-lzj/dsh-decision'
 import type { ConsoleHost } from './console-host.ts'
 import type { NoticeTone } from './protocol.ts'
 
@@ -146,7 +147,7 @@ export function registerAgentTools(ctx: Context, host: ConsoleHost): () => void 
       if (taskId !== undefined) {
         await host.tasks?.appendNode(taskId, {
           kind: 'session',
-          detail: `会话 ${created.sessionId.slice(0, 8)}`,
+          detail: `会话 ${shortSessionId(created.sessionId)}`,
           sessionId: created.sessionId,
           data: { title: args.title, workspace: args.cwd },
         })
