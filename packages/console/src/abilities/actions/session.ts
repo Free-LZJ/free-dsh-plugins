@@ -15,10 +15,10 @@
  * `ports.createDshSessionPort` 的登记；`internal` 不建宿主会话，由连接器用别的执行体
  * 完成（本连接器不实现，留位）。
  *
- * @module @free-lzj/dsh-connector-dsh/actions/session
+ * @module @free-lzj/dsh-console/abilities/actions/session
  */
 
-import { fillTemplate, runSession } from '@free-lzj/dsh-decision'
+import { fillTemplate, runSession, shortSessionId } from '@free-lzj/dsh-decision'
 import type { ActionNode, ActionOutcome, ActionSpecLike, SuspendSpec, TaskContext, TaskEvent } from '@free-lzj/dsh-decision'
 import { defineAction } from '@free-lzj/dsh-decision'
 import { describe, failure, portsOf } from '../ports.ts'
@@ -152,7 +152,7 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
     if (resumed !== undefined) {
       return {
         ok: true,
-        detail: `会话 ${resumed.slice(0, 8)} 已经跑完`,
+        detail: `会话 ${shortSessionId(resumed)} 已经跑完`,
         sessionId: resumed,
         data: { scope: 'workspace', mode: 'create', resumed: true },
       }
@@ -174,7 +174,7 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
         ...(spec.permissionPreset === undefined ? {} : { permissionPreset: spec.permissionPreset }),
         ...(spec.agentPreset === undefined ? {} : { agentPreset: spec.agentPreset }),
         source: {
-          plugin: 'dsh-connector-dsh',
+          plugin: 'console',
           task: context.task.id,
           ...(context.vars['source'] === undefined ? {} : { form: context.vars['source'] }),
         },
@@ -187,14 +187,16 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
         message: outcome.message,
         failure: 'transient',
         ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }),
-        data: { scope: 'workspace', mode: 'create', workspace: workspace.path },
+        data: { scope: 'workspace', mode: 'create', workspace: workspace.path, title },
       }
     }
     return {
       ok: true,
       detail: outcome.detail,
       sessionId: outcome.sessionId,
-      data: { scope: 'workspace', mode: 'create', workspace: workspace.path },
+      // 工作区与标题一并落进记录：看板详情要显示「这个任务交给了哪条会话」，
+      // 只有 id 的话人得自己去侧边栏逐个点开对。
+      data: { scope: 'workspace', mode: 'create', workspace: workspace.path, title },
       ...(spec.awaitSession === 'none'
         ? {}
         : { wait: waitForSession(outcome.sessionId, spec.timeoutMinutes, context.now) }),
@@ -312,7 +314,7 @@ export const followupAction: ActionNode<FollowupSpec, TaskContext> = defineActio
     }
     try {
       await ports.sessions.followup(sessionId, text, {
-        plugin: 'dsh-connector-dsh',
+        plugin: 'console',
         task: context.task.id,
         followup: true,
       })
@@ -322,7 +324,7 @@ export const followupAction: ActionNode<FollowupSpec, TaskContext> = defineActio
     }
     return {
       ok: true,
-      detail: `已投递到会话 ${sessionId.slice(0, 8)}`,
+      detail: `已投递到会话 ${shortSessionId(sessionId)}`,
       sessionId,
       data: { scope: 'workspace', mode: 'followup', sessionId, external: true },
     }

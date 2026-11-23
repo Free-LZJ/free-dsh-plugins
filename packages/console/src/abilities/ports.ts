@@ -6,7 +6,7 @@
  * 因此这一整个文件都可以在测试里换成假的——这也是「动作不知道宿主长什么样」的
  * 落地方式。
  *
- * @module @free-lzj/dsh-connector-dsh/ports
+ * @module @free-lzj/dsh-console/abilities/ports
  */
 
 import { mkdirSync } from 'node:fs'
@@ -35,6 +35,14 @@ export interface AgentLike {
   /** 等这个 agent 彻底静下来；宿主有就给，探针不阻塞地用它。 */
   whenIdle?(): Promise<void>
   followup(message: unknown): unknown
+  /**
+   * 往最近一步插一句话（宿主 `Agent.steer`）。
+   *
+   * 与 `followup` 的区别就是这个能力存在的理由：`followup` 要等这一轮跑完才轮到它，
+   * 而 `steer` 在当前步之前就把话递进去，正在跑偏的会话能当场改道。
+   * 旧宿主没有这个方法，调用方要退化成 `followup`。
+   */
+  steer?(message: unknown): unknown
 }
 
 /** 工作区表：本插件只用到「按路径取/建」与「挂会话」。 */
@@ -95,6 +103,49 @@ export interface LlmLike {
   }>
 }
 
+/**
+ * 会话读服务（`ctx.sessionQuery`）里本插件用得到的那部分。
+ *
+ * `readSurface` 读的是「当前模型能看到的那层」——它不会激活一个已经结束的会话，
+ * 正是转述需要的语义（`resolveAgent` 会把死会话重新拉起来，那是副作用）。
+ */
+export interface SessionQueryLike {
+  readSurface(sessionId: string): Promise<{ readonly events: readonly SessionSurfaceEventLike[] }>
+}
+
+/** 会话表层事件：只用得到类型判别与载荷。 */
+export interface SessionSurfaceEventLike {
+  readonly type?: string
+  readonly data?: unknown
+}
+
+/** 把消息内容里的文本块拼起来（等价于宿主 `extractTextContent`，不引它的依赖）。 */
+export function blocksText(content: unknown): string {
+  if (!Array.isArray(content)) return ''
+  return content
+    .map(block => (typeof block === 'object' && block !== null && (block as { type?: unknown }).type === 'text'
+      ? (block as { text?: unknown }).text
+      : undefined))
+    .filter((text): text is string => typeof text === 'string')
+    .join('')
+}
+
+/**
+ * 表层事件里最后一条助手回复。
+ * @param events - `readSurface` 给的事件表。
+ * @returns 文本；这一轮还没回复过就是 undefined。
+ */
+export function lastAssistantText(events: readonly SessionSurfaceEventLike[]): string | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'assistant/message') continue
+    const message = (event.data as { message?: { content?: unknown } } | undefined)?.message
+    const text = blocksText(message?.content).trim()
+    if (text !== '') return text
+  }
+  return undefined
+}
+
 /** 端口袋子。 */
 export interface DshPorts {
   readonly sessions: SessionPort
@@ -103,6 +154,8 @@ export interface DshPorts {
   readonly fetch: typeof globalThis.fetch
   readonly console?: ConsoleLike
   readonly llm?: LlmLike
+  /** 会话读服务；转述（session.relay）要它，没有就只能说「这个部署读不了会话」。 */
+  readonly sessionQuery?: SessionQueryLike
   readonly [key: string]: unknown
 }
 
@@ -123,6 +176,12 @@ export interface SessionProbe {
 export interface DshSessionPort extends SessionPort {
   /** 会话是不是这个端口建的；投递到别人的常驻会话时不该去改它的归属。 */
   knows(sessionId: string): boolean
+  /**
+   * 取一只活着的 agent：插话要拿到它本体才有 `steer`。
+   * @param sessionId - 宿主会话 id。
+   * @returns agent；会话不在了就是 undefined。
+   */
+  agent(sessionId: string): Promise<AgentLike | undefined>
   /**
    * 看一眼这个会话干完没有。**不阻塞**：到期扫描每隔几秒就问一遍所有在等的任务。
    * @param sessionId - 宿主会话 id。
@@ -224,6 +283,17 @@ export function createDshSessionPort(ctx: ServiceLookup, log: (line: string) => 
 
     knows: sessionId => created.has(sessionId),
 
+    async agent(sessionId) {
+      const known = agents.get(sessionId)
+      if (known !== undefined) return known
+      const service = controller()
+      if (service === undefined) return undefined
+      const resolved = await service.resolveAgent(sessionId).catch(() => undefined)
+      if (resolved === undefined || 'error' in resolved) return undefined
+      agents.set(sessionId, resolved.agent)
+      return resolved.agent
+    },
+
     async probe(sessionId) {
       const service = controller()
       if (service === undefined) return { ready: false, detail: '这个部署没有会话服务，判不了会话状态' }
@@ -278,6 +348,7 @@ export function createDshPorts(ctx: ServiceLookup, log: (line: string) => void):
     return tools?.call === undefined ? undefined : tools
   })
   lazy('llm', () => ctx.get('llm'))
+  lazy('sessionQuery', () => ctx.get('sessionQuery'))
   lazy('console', () => ctx.get('console'))
   return ports as DshPorts
 }

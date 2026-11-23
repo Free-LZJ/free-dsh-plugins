@@ -184,6 +184,18 @@ ctx.console?.log({
 
 缺 `tools` 时不注册（只记一行日志）；缺会话端口（`sessionController`，旧版宿主）时 `open_session` 报一句能读的原因。
 
+### 8. 内置 DSH 动作连接器与能力总览
+
+工作台不只提供引擎，**DSH 宿主的动作由本包自己提供**（`src/abilities/`，随包一起装进来，不用另装一个插件）。它走的是与第三方连接器**完全相同**的注册通路（`ctx.console.tasks.register`），区别只在「谁写在同一棵树里」：
+
+- 连接器 id `dsh`：`session`（建会话 / 投递 / 等它干完）、`notify`、`script`、`mcp`、`http`、`llm`，外加三个别处没有的动作——`session.interject`（往正在跑的会话里插一句话）、`session.relay`（会话之间转述）、`session.wait`（挂起等某个会话结束）。
+- 等待探针：`session:` 令牌的等待**不只**对这个连接器触发的任务生效。邮件规则里 `session` 之后的等待，即使任务不是 dsh 触发的，也能被它唤醒。
+- **能力总览**（只读）：这个部署现有哪些工具、哪些宿主服务、本包自己加的哪几个自定义能力，按来源分组、可搜索，每条带参数与「本部署有没有」。数据来自 `GET /dsh-console/abilities/catalog`（只答同源请求）。
+
+动作记录里的 `plugin` 是 `console`：看板把「谁派的这一格」记成工作台自己，不是某个外部插件。
+
+装配在 `src/index.ts` 的 `apply` 里：先取 `lookup = { get: name => ctx.get(name) }`，用它建 `createDshPorts(lookup, log)`（会话 / 投递 / 通知等宿主端口），再 `decision.register(createDshConnector(lookup, { log, ports }))` 与 `decision.registerProbe(customWaitProbe(ports))`，两者都套在 `ctx.effect` 里，工作台被禁用时一起撤掉。缺某个宿主服务（例如旧版没有 `sessionController`）不会阻止注册：那个动作在目录里标「本部署没有」，真调用时才报一句能读的原因。
+
 ## 安装
 
 ```sh
@@ -194,7 +206,7 @@ dsh plugin --profile web add @free-lzj/dsh-console
 dsh plugin --profile desktop add @free-lzj/dsh-console
 ```
 
-> 看板的内容来自**连接器**。内置的 `connector-dsh`（会话/投递/通知/脚本/MCP/HTTP/大模型）随本包装好、自动注册；外部来源（例如 `@free-lzj/dsh-mail` 的邮件事件与邮件域动作）另行安装。一个都没有时连接器页会说「还没有连接器接入规则」——这是正常状态，不是装坏了。
+> 看板的内容来自**连接器**。工作台只提供引擎（`ctx.console.tasks`），并**内置**一台 DSH 宿主动作连接器（id `dsh`，见上一节）；邮件事件与邮件域动作由 `@free-lzj/dsh-mail` 提供（另装）。一台连接器都没有时连接器页会说「还没有连接器接入规则」——这是正常状态，不是装坏了。
 
 本包自带 `dsh.bundle`，`dsh plugin add` 已经插入 `console` 这一行，所以 profile 补丁里**不用也不要**再手写同 id 的 `- insert:`（同一个 id 两行 → 插件市场预检报 `duplicate loader entry id` 并回滚安装）；要覆盖配置就写一行同 id 的 override（`- id: console` + `config:`，**不带** `insert`）。
 
@@ -219,7 +231,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 | `channels` | `('desktop' \| 'inapp' \| 'sound')[]` | 全部三个 | 通知走哪些渠道。设置 → 通用 → **通知** 里多选，写回这一行 |
 | `layout` | `'grid' \| 'list' \| 'compact'` | `grid` | 首页布局。首页右上角切换，写回这一行 |
 
-看板**没有**连接器、分类器、执行器之类的配置：它们现在归连接器自己（`ctx.console.tasks`），工作台不再用一行 YAML 去开关别人包里的实现。看板上有哪些连接器、能用哪些动作，取决于装了哪些连接器插件（`@free-lzj/dsh-mail`、`@free-lzj/dsh-connector-dsh` …）。
+看板**没有**连接器、分类器、执行器之类的配置：它们归连接器自己（`ctx.console.tasks`），工作台不用一行 YAML 去开关别人包里的实现。看板上有哪些连接器、能用哪些动作，取决于装了什么：`dsh` 是**内置**的，邮件域动作来自 `@free-lzj/dsh-mail`（另装），第三方包还能再注册自己的。
 
 页面的置顶与「上次停在哪一页」（`$DSH_HOME/dsh-console/prefs.json`）不在这一行里：它们是**用户点击产生**的状态，不是配置。
 
@@ -259,7 +271,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 
 ## 已知限制
 
-- **事件流视图不再依赖某个连接器，但它需要连接器才有内容**：图、命中记录与撤销归工作台自己的 `DecisionEngine`（`@free-lzj/dsh-decision`），页面读 `/dsh-console/rules/*`。没有连接器注册时这页说「还没有连接器」，不画空列表——「没有事件流」与「没有连接器」是两件事；「引擎没响应」又是第三件，文案分开。今天唯一的连接器是 `@free-lzj/dsh-mail`，它把自己的条件与动作注册进这个引擎，并优先使用工作台的实例（没装工作台时自己建同一个类、写同一个目录），所以图永远只有一个读/写者。
+- **事件流视图不再依赖某个连接器，但它需要连接器才有内容**：图、命中记录与撤销归工作台自己的 `DecisionEngine`（`@free-lzj/dsh-decision`），页面读 `/dsh-console/rules/*`。没有连接器注册时这页说「还没有连接器」，不画空列表——「没有事件流」与「没有连接器」是两件事；「引擎没响应」又是第三件，文案分开。今天工作台内置 `dsh` 连接器（DSH 宿主动作 + 等待探针，见「内置 DSH 动作连接器与能力总览」），`@free-lzj/dsh-mail` 另装时再注册邮件自己的条件与动作；它把自己的条件与动作注册进这个引擎，并优先使用工作台的实例（没装工作台时自己建同一个类、写同一个目录），所以图永远只有一个读/写者。
 - **规则视图只读回来了最近 20 条命中**：引擎最多给 100 条，页面画 20 条再报一句「共 N 条」；再往前翻要等搜索/分页，v0 不做。
 - **`dsh` 执行器要显式打开**：`workbenchWorkspace` 填一个目录、且宿主的 `sessionController` 可用，`dsh` 才注册成真实会话（派单就跑一轮真实对话）。留空则该 id **根本不存在**，路由表指着它只会得到「执行器未注册」的 hold，而不是一个假装在跑的壳。真实会话**不支持暂停**（一轮对话没法暂停），`end` 会停掉这一轮，`interrupt` 会把话投进会话。没有第二种 `dsh` 实现：派给 DSH 就是把卡变成一条真实会话。
 - **`codex` 仍是模拟执行器**：只跑固定脚本、不调模型、不改代码；接真实 agent 是以后实现同一执行器接口的事，不是改看板。
@@ -295,6 +307,8 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 ```sh
 pnpm --filter @free-lzj/dsh-console run typecheck
 pnpm --filter @free-lzj/dsh-console run build
+
+# 重新扫描 DSH 源码里的宿主服务，生成 src/abilities/catalog/services.generated.ts
 
 # vitest 的 include 是仓库根相对路径，测试要从仓库根跑
 pnpm exec vitest run packages/console

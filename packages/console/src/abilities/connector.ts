@@ -1,25 +1,32 @@
 /**
  * DSH 连接器：内置，但**不是特例**。
  *
- * 它注册的东西与第三方连接器完全同一套接口：一个触发器（工作台工具调用）、七个
- * 动作（会话、投递、通知、脚本、MCP、HTTP、大模型）、一组端口。工作台核心不认识
- * 「DSH」这个词，就像它不认识「邮件」。
+ * 它注册的东西与第三方连接器完全同一套接口：一个触发器（工作台工具调用）、十个
+ * 动作（七个旧名：会话、投递、通知、脚本、MCP、HTTP、大模型；三个本插件造的：
+ * 插话、转述、等会话）、一组端口。工作台核心不认识「DSH」这个词，就像它不认识「邮件」。
  *
- * 动作 kind 沿用旧名（`session` / `notify` / …），所以规则文件不用改——变的只是
- * 这些动作现在由谁提供。这也正是「核心不该含实现」的检验：搬走之后 core 一行没动。
+ * 动作 kind 沿用旧名，所以已有规则文件不用改——变的只是这些动作现在由谁提供。
+ * 三个新 kind 用点号命名（`session.interject`），因为它们属于「会话」这一族，
+ * 和旧的 `session` 排在一起看才知道是一套。
  *
- * @module @free-lzj/dsh-connector-dsh/connector
+ * **这个连接器由工作台自己注册**（见 `../index.ts` 的 `apply`），但它与第三方连接器
+ * 走同一条注册通路——内置说的是「随包一起装进来」，不是「有特权」。
+ *
+ * @module @free-lzj/dsh-console/abilities/connector
  */
 
 import { clamped, stringList } from '@free-lzj/dsh-decision'
 import type { ActionNode, ActionSpecLike, TaskConnector, TaskContext, TaskTrigger } from '@free-lzj/dsh-decision'
-import { capabilityActions } from './actions/capabilities.ts'
+import { capabilityActions } from './actions/generic.ts'
 import { followupAction, sessionAction } from './actions/session.ts'
-import { SESSION_WAIT_PREFIX } from './actions/session.ts'
-import { createDshPorts, type DshSessionPort, type ServiceLookup } from './ports.ts'
+import { CUSTOM_ABILITY_IDS, customActions, customAbilityOf, sessionWaitProbe, type CustomAbility } from './custom/index.ts'
+import { createDshPorts, type DshPorts, type ServiceLookup } from './ports.ts'
 
-/** 本连接器提供的动作 kind。 */
-export const DSH_ACTIONS = ['session', 'followup', 'notify', 'script', 'mcp', 'http', 'llm'] as const
+/** 历史上就有的七个动作 kind；规则文件里已经写了它们，改不得。 */
+const LEGACY_ACTIONS = ['session', 'followup', 'notify', 'script', 'mcp', 'http', 'llm'] as const
+
+/** 本连接器提供的动作 kind：七个旧名加三个自定义能力。 */
+export const DSH_ACTIONS = [...LEGACY_ACTIONS, ...CUSTOM_ABILITY_IDS] as const
 
 /** 一个 kind 是不是本连接器的。 */
 export function isDshAction(kind: string): boolean {
@@ -42,7 +49,7 @@ function orchestration(record: Readonly<Record<string, unknown>>): Partial<Actio
 /**
  * 把规则文件里的一段 `then` 收成 DSH 连接器的动作配置。
  *
- * 只认自己的七个 kind；别人的返回 undefined——这是多连接器共用一份规则文件的前提。
+ * 只认自己的十个 kind；别人的返回 undefined——这是多连接器共用一份规则文件的前提。
  * @param input - 规则文件里的原始值。
  * @returns 动作配置，或 undefined（不是本连接器的动作 / 写歪了）。
  */
@@ -52,6 +59,10 @@ export function normalizeDshAction(input: unknown): ActionSpecLike | undefined {
   const kind = field(record, 'kind', 40)
   if (kind === undefined || !isDshAction(kind)) return undefined
   const base = { kind, ...orchestration(record) }
+  // 三条自定义能力用点号 id 直接当 kind：字段按它们自己声明的参数收，
+  // 以后再加能力只需要往登记表里加一条，不用回到这里补 case。
+  const ability = customAbilityOf(kind)
+  if (ability !== undefined) return { ...base, ...customFields(ability, record) }
   switch (kind) {
     case 'session':
       return {
@@ -124,6 +135,32 @@ export function normalizeDshAction(input: unknown): ActionSpecLike | undefined {
   }
 }
 
+/**
+ * 按能力声明收一条自定义能力的配置。
+ *
+ * 只收它自己声明过的参数名：规则文件里多写的字段一律丢掉，免得拼错一个名字
+ * 之后动作拿到一个不属于它的字段、又不报错。
+ * @param ability - 那条能力。
+ * @param record - 规则文件里的原始值。
+ * @returns 收好的字段。
+ */
+function customFields(ability: CustomAbility, record: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const spec: Record<string, unknown> = {}
+  for (const param of ability.params) {
+    const raw = record[param.name]
+    if (raw === undefined) continue
+    if (param.type === 'number') {
+      const value = typeof raw === 'number' ? raw : Number(raw)
+      if (Number.isInteger(value) && value >= 0) spec[param.name] = value
+      continue
+    }
+    // 一段话（text 类型、或名字就叫 text 的）留 8000 字，标识与枚举留 1000。
+    const value = clamped(raw, param.type === 'text' || param.name === 'text' ? 8000 : 1000)
+    if (value !== undefined) spec[param.name] = value
+  }
+  return spec
+}
+
 /** 省略 undefined 字段，配合 `exactOptionalPropertyTypes`。 */
 function optional<K extends string>(key: K, value: string | undefined): Record<K, string> | Record<string, never> {
   return value === undefined ? {} : { [key]: value } as Record<K, string>
@@ -172,6 +209,13 @@ export const toolTrigger: TaskTrigger = {
 export interface DshConnectorOptions {
   /** 一句日志出口。 */
   readonly log?: (line: string) => void
+  /**
+   * 复用别人已经造好的端口袋子。
+   *
+   * 等待探针和连接器要共用同一份「这个会话跑过没有」的观察缓存，否则两边各记一份，
+   * 探针会因为没看见会话跑起来而多等一个宽限期。插件装配时传同一份进来。
+   */
+  readonly ports?: DshPorts
 }
 
 /**
@@ -185,38 +229,25 @@ export interface DshConnectorOptions {
  */
 export function createDshConnector(ctx: ServiceLookup, options: DshConnectorOptions = {}): TaskConnector {
   const log = options.log ?? (() => undefined)
-  const ports = createDshPorts(ctx, log)
+  const ports = options.ports ?? createDshPorts(ctx, log)
   const actions: ActionNode<ActionSpecLike, TaskContext>[] = [
     sessionAction as ActionNode<ActionSpecLike, TaskContext>,
     followupAction as ActionNode<ActionSpecLike, TaskContext>,
     ...capabilityActions(),
+    ...customActions(),
   ]
   return {
     id: 'dsh',
     label: 'DSH 宿主能力',
     directions: ['out'],
     implemented: true,
-    note: '会话、投递、通知、脚本、MCP、HTTP、大模型；会话按工作区登记，所以它出现在侧边栏对应目录下。',
+    note: '会话、投递、通知、脚本、MCP、HTTP、大模型，以及插话、会话间转述、等会话干完；会话按工作区登记，所以它出现在侧边栏对应目录下。',
     triggers: [toolTrigger],
     actions,
     ports,
-    async probeWait(wait) {
-      // 只认自己那类等待：别的令牌（工单回信、邮件回信）让提供方回答。
-      if (!wait.token.startsWith(SESSION_WAIT_PREFIX)) return undefined
-      const sessions = ports.sessions as DshSessionPort
-      const verdict = await sessions.probe(wait.token.slice(SESSION_WAIT_PREFIX.length))
-      return {
-        ready: verdict.ready,
-        ...(verdict.ready
-          ? {
-              payload: {
-                sessionId: wait.token.slice(SESSION_WAIT_PREFIX.length),
-                ...(verdict.status === undefined ? {} : { status: verdict.status }),
-              },
-            }
-          : {}),
-      }
-    },
+    // 只认自己那类等待：别的令牌（工单回信、邮件回信）让提供方回答。
+    // 实现与引擎级探针同一份（见 `custom/session.ts`），两处不会跑偏。
+    probeWait: sessionWaitProbe(ports).probe,
     vocabulary: {
       // 本连接器不提供条件：它的规则只能靠空 when 匹配，动作才是它的事。
       normalizeCondition: () => undefined,

@@ -31,8 +31,8 @@ const CONDITION_KINDS = new Set<string>([
 /**
  * 动作种类名：**只有邮件域的那四个**。
  *
- * `session` / `followup` / `notify` / `script` / `mcp` / `http` 现在归 DSH 连接器
- * （`@free-lzj/dsh-connector-dsh`），它们不认邮件头，只认事件投影。词表只收自己认的
+ * `session` / `followup` / `notify` / `script` / `mcp` / `http` 现在归工作台内置的
+ * `dsh` 连接器（`@free-lzj/dsh-console` 的 `src/abilities/`），它们不认邮件头，只认事件投影。词表只收自己认的
  * kind，是「多个连接器共用一份规则文件」的前提：另一个连接器问到这里时必须拿到
  * undefined，否则一条 `session` 会被收成邮件形状、再由 DSH 的动作去跑。
  */

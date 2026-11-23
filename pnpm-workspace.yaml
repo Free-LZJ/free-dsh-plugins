@@ -1,4 +1,8 @@
 packages:
   - packages/*
+allowBuilds:
+  # esbuild 的安装脚本只做「确认平台二进制能用」，不跑它就只是少了这层校验；
+  # tsx / tsdown 都靠它，所以放行。
+  esbuild: true
 minimumReleaseAgeExclude:
   - imapflow@2.5.0
