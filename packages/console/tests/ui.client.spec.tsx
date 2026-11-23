@@ -475,7 +475,8 @@ describe('the workbench on screen', () => {
     const session: RunningSession = { sessionId: '12345678-aaaa-bbbb-cccc-000000000000', title: '' }
     const { face } = shellFace([row('mail', '邮件')], [], [session], [], { view: 'notify' })
     render(<ConsoleShell {...face} />)
-    expect(screen.getByText(t('unnamedSession', { id: '12345678' }))).toBeTruthy()
+    // 短 id 越过 `session-` 前缀取 16 位，所以裸 uuid 的头 16 位都在。
+    expect(screen.getByText(t('unnamedSession', { id: '12345678-aaaa-bb' }))).toBeTruthy()
     expect(screen.queryByText('12345678-aaaa-bbbb-cccc-000000000000')).toBeNull()
   })
 

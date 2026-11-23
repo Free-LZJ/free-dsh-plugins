@@ -288,6 +288,41 @@ describe('看板画出来', () => {
     await waitFor(() => { expect(reloaded).toBeGreaterThan(0) })
   })
 
+  it('卡片上有会话时就地给一个「打开会话」，点了交给 face.openSession', async () => {
+    const now = Date.now()
+    const at = new Date(now).toISOString()
+    const opened: string[] = []
+    const one = task({
+      id: 't1',
+      at,
+      updatedAt: at,
+      actions: [{ kind: 'session', ok: true, detail: '开了会话', sessionId: 'session-abc' }],
+    })
+    const board = face({
+      tasks: () => [one],
+      rhythmMs: () => 60_000,
+      canOpenSession: () => true,
+      openSession: (id) => { opened.push(id); return { ok: true } },
+    })
+    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], new Set(), 60_000, now, t), loaded: true, error: '' }} />)
+    fireEvent.click(await screen.findByRole('button', { name: '打开会话' }))
+    expect(opened).toEqual(['session-abc'])
+  })
+
+  it('部署跳不了会话时卡片上不给这个按钮', () => {
+    const now = Date.now()
+    const at = new Date(now).toISOString()
+    const one = task({
+      id: 't1',
+      at,
+      updatedAt: at,
+      actions: [{ kind: 'session', ok: true, detail: '开了会话', sessionId: 'session-abc' }],
+    })
+    const board = face({ tasks: () => [one], rhythmMs: () => 60_000, canOpenSession: () => false })
+    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], new Set(), 60_000, now, t), loaded: true, error: '' }} />)
+    expect(screen.queryByRole('button', { name: '打开会话' })).toBeNull()
+  })
+
 
   it('跑到哪一格就点亮哪一格，下一步也标出来', async () => {
     const now = Date.now()
