@@ -2,73 +2,128 @@
 
 本仓库 `vendor/browser-skill` 是 [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill)
 在 `dsh-plugin-v0.5.0`（提交 `361da1d`，protocol **1.9**）上的 fork。它服务于
-[`packages/browser-use`](../packages/browser-use/README.md)：上游的 `borrow` 会把用户的标签页
-搬进独立的 Agent Window，这个 fork 改成**就地接管**。
+[`packages/browser-use`](../packages/browser-use/README.md)。
 
 ## 为什么改
 
-上游的模型是「一个会话一个 Agent Window」：`bsk_session start` 新建窗口，`tab borrow`
-把用户标签页 `chrome.tabs.move` 进那个窗口。用户看到的是：`@` 一下多一个窗口，
-再操作时页面从自己窗口里消失、跑到另一个窗口去。
+上游的模型是「一个会话一个 Agent Window」：`bsk session start` 新建窗口（默认最小化），
+真正要页面时在**那个窗口**里建标签页，`tab borrow` 用 `chrome.tabs.move` 把用户标签页
+搬进去。对「操作你已经开着的浏览器」这个用途，用户看到的是两个症状：
 
-这个 fork 把两件事拆开：
+1. `@` 一下多一个窗口、任务栏多一个空壳；
+2. 页面从自己窗口里消失，跑到另一个窗口去；新建会话还会先冒一个 `about:blank`。
+
+fork 把会话和窗口解耦：**会话不再拥有窗口**，它锚定用户最近聚焦的那个普通窗口，需要页面时
+就地建后台标签页。
 
 | 行为 | 上游 | 本 fork |
 |---|---|---|
-| 借用用户标签页 | `chrome.tabs.move` 进 Agent Window | 不动页面，会话改锚定到用户窗口 |
-| 会话的 Agent Window | 任务页面的容器 | 创建后最小化，只作空壳，`stop` 时关闭 |
-| 借用确认弹窗 | 默认每次确认 | 默认关闭（页面不再被搬走，没有可确认的破坏） |
+| `session start` | 新建 Agent Window，最小化，里面放 `about:blank` | 只登记会话，锚定用户最近的普通窗口；不建窗口、不建标签页、不改焦点 |
+| 首个需要页面的动作（`navigate`） | 在 Agent Window 里导航 | 在用户窗口里建**后台**标签页，创建时就带上目标地址（不经过 `about:blank`） |
+| `tab borrow` | `chrome.tabs.move` 搬进 Agent Window | 就地接管：页面留在原窗口、原位置，只把 `scope` 从 `user` 改成 `agent` |
+| `tab return` | 搬回用户窗口原位置 | 只放开控制，页面本来就在原地 |
+| `session stop` | 关闭 Agent Window（连着里面的页面） | 关掉自己建的**后台标签页**，用户窗口和用户标签页一动不动 |
+| 借用确认弹窗 | 默认每次确认 | 默认关闭（页面不再被搬走，没有可确认的破坏）；需要确认的人可在扩展弹窗里打开 |
+| 无痕 / remote 会话 | 建 Agent Window | 仍然建 Agent Window（无痕窗口不允许被就地接管） |
+
+「用户窗口里没有受控页」时，读/写类工具会明确失败并说「先 navigate 或 borrow」，**绝不**把
+动作落到用户随手开的页面上。
 
 ## 改了哪些文件
 
 | 文件 | 改动 |
 |---|---|
-| `apps/extension/src/session-manager/manager.ts` | `SessionContext.ownsWindow` / `orphanWindowId`；`start()` 后最小化窗口；`adoptUserWindow()`；`stop()` 只关自己的窗口 |
-| `apps/extension/src/session-manager/agent-window.ts` | `AgentWindowApi.minimize()` |
+| `apps/extension/src/session-manager/manager.ts` | `start()` 锚定用户窗口（`findAnchorWindow`），只在无痕/remote/找不到窗口时才走 `startWithAgentWindow()`；`adoptUserWindow()` 只记账、绝不建/关窗口；`stop()` 只关 `ownsWindow` 的窗口，关窗失败照样抛出（保留会话，daemon 可重试）；`release()` 只在登记确实属于本会话时清 `windowIndex` |
+| `apps/extension/src/session-manager/agent-window.ts` | `AgentWindowApi.findAnchorWindow()`：取最近聚焦的普通窗口并校验 `incognito`，拿不到窗口列表时返回 `null`（退化成自建窗口） |
 | `apps/extension/src/session-manager/event-handler.ts` | 就地接管后，标签页在用户窗口内移动只解绑该页，不结束会话 |
-| `apps/extension/src/tools/tabs.ts` | `BORROW_IN_PLACE`；借用跳过 `tabs.move`；成功后在流程**最后**改锚定；`tab_return` 只放开控制；`tab_list` 的 scope 判定区分「已接管窗口里的任务页」和「用户自己的页」 |
-| `apps/extension/src/lib/interaction-preferences.ts` | `confirmTabBorrow` 默认 `false` |
+| `apps/extension/src/tools/shared.ts` | `ChromeTabsApi.create()`；`resolveVisibleTargetTab` 在「锚定用户窗口」时只回落到受控页、否则报 `not_found`（上游语义保持不变）；新增 `findControlledTaskTab` / `createControlledTaskTab` |
+| `apps/extension/src/tools/navigation.ts` | 首个 `navigate` 发现没有任务页时自己建一个后台标签页（`waitForOpenedTaskTab` 只观察加载结果，不再发 `Page.navigate`——共享标签页不允许 agent 发起导航） |
+| `apps/extension/src/tools/background-execution.ts` | 预解析阶段不为「首次导航」提前判死：`tool.navigate` 且未指定 `tab_id` 时放行，其余工具照旧报「没有受控页」 |
+| `apps/extension/src/cooperation/controller.ts` | guarded_action 阶段同上放行（`session.ownsWindow === false` + `tool.navigate` + 无 `tab_id`/`bound`），让补建页面的逻辑真正跑到 handler |
+| `apps/extension/src/tools/tabs.ts` | `BORROW_IN_PLACE`；借用跳过 `tabs.move`；成功后在流程**最后**改锚定；`tab_return` 只放开控制；`tab_create` 默认建在当前锚定窗口 |
+| `apps/extension/src/lib/interaction-preferences.ts` | `confirmTabBorrow` 默认 `false`，只有显式 `true` 才确认 |
+| `apps/extension/wxt.config.ts` | manifest 描述改成 fork 语义（不再说 separate Agent Window） |
+| `apps/extension/package.json` | 版本 **0.5.1**：fork 的构建号，用来和上游 `0.5.0` 区分（Host 靠它判断要不要刷新已解压的副本） |
+| `apps/extension/src/tools/__tests__/*`、`entrypoints/popup/App.test.tsx` | 跟随语义改断言（就地接管、默认不确认） |
+
+`apps/extension/src/lib/` 与 `packages/ui/src/lib/` 是上游的手写源码目录（不是构建产物），
+根 `.gitignore` 的 `lib/` 规则会误挡，已经在 `.gitignore` 里用 `!` 开洞。
 
 `crates/`（CLI、daemon、protocol）一行未改：fork 只动扩展，因此不需要 Rust 工具链，
 也不需要替换用户机器上的 `bsk.exe`。
 
-## 构建与加载
+## 构建、随包分发与加载
+
+扩展**随 npm 包分发**，不是用户自己去编译：
 
 ```sh
 cd vendor/browser-skill
-pnpm install --frozen-lockfile
-pnpm --filter @browser-skill/extension compile   # tsc --noEmit
-pnpm --filter @browser-skill/extension build     # → apps/extension/dist/chrome-mv3
+pnpm install --frozen-lockfile                     # 只有第一次需要
+
+cd ../..                                           # 回到仓库根
+pnpm --filter @free-lzj/dsh-browser-use build:extension
+# 内部：pnpm --filter @browser-skill/extension build → 复制 dist/chrome-mv3 到
+#       packages/browser-use/extension/（gitignore，prepublishOnly 每次发布会重做）
 ```
 
-在 Edge 打开 `edge://extensions`，开启「开发人员模式」，**移除或停用商店版 BrowserSkill**，
-再「加载解压缩的扩展」指向 `apps/extension/dist/chrome-mv3`。
+Host 启动时 `deployExtension()` 检查 `packages/browser-use/extension/`（发布后在包里叫
+`extension/`）：目标目录缺失、或 `manifest.json` 版本不一致才整棵替换，版本相同则一个字节都不动
+（`~/.bsk/extension-fork`，可用 `DSH_BROWSER_USE_EXTENSION_DIR` 覆盖）。目标目录里若是**别的扩展**，
+一概不碰。
 
-扩展必须和已安装的 `bsk` CLI 协议对齐：daemon 1.9 会踢掉 2.0 的扩展
-（`daemon.log` 里是 `kicked: protocol major mismatch`）。上游 `main` 已经是 2.0，
-所以这里锁在 `dsh-plugin-v0.5.0`；升级 `bsk` 时两者要一起升。
+浏览器侧仍然要手动加载一次（浏览器不允许程序替你装解压扩展）：
+
+1. `edge://extensions`（Chrome 用 `chrome://extensions`）→ 打开「开发人员模式」；
+2. 「加载解压缩的扩展」→ 选 `~/.bsk/extension-fork`；
+3. **移除或停用商店版 BrowserSkill**：两个同时启用会抢同一个连接；
+4. 换新构建后在扩展列表点「重新加载」。
+
+扩展必须和已安装的 `bsk` CLI 协议对齐：daemon 1.9 会踢掉 2.0 的扩展（`daemon.log` 里是
+`kicked: protocol major mismatch`）。上游 `main` 已经是 2.0，所以这里锁在 `dsh-plugin-v0.5.0`；
+升级 `bsk` 时两者要一起升。
 
 ## 验证过的行为
 
-在独立 Edge 实例（临时 profile、加载本 fork）上实测：
+在**全新 profile** 的独立 Edge 实例（`--user-data-dir` 每次新建、`--load-extension` 指本 fork 的
+构建产物）上实测，扩展 0.5.2 构建、`bsk` 0.5.0：
 
-1. `bsk session start` → 窗口创建后最小化；
-2. `bsk tab borrow <用户 tab>` → 返回的 `agent_window_id` 变成用户窗口，标签页的
-   `window_id` 不变、`scope` 从 `user` 变 `agent`；
-3. `bsk sync` → 读到了用户窗口里那个页面的 VOM；
-4. `bsk click` → 页面原地跳转（`example.com` → `iana.org`），标签页没有换窗口。
+1. `bsk session start --browser <新实例>` → 返回的 `agent_window_id` 就是用户已有窗口；窗口里
+   仍然只有原来那一个用户标签页 → **不建窗口、不建空白页**；
+2. `bsk navigate --session <sid> '<url>'` → 输出 `reached=load`；`bsk tab list` 显示新标签页
+   `window_id` 是用户窗口、`active=false`、`scope=agent`、`url` 直接是目标地址 → **首个导航就地
+   建后台页，没有 `about:blank` 中间页**；
+3. `bsk sync` 正常返回 VOM 与 `context_id`，`bsk step --action wheel`（带 `--context`/`--observation`）
+   返回 `ok: true`、`settle.outcome: synchronized` → 写动作在共享标签页上可用；
+4. `bsk tab borrow --session <sid> <tab>` → `original_window_id == agent_window_id`，之后该页
+   `scope` 从 `user` 变 `agent`、`window_id` 不变 → **就地接管**；`bsk tab return` 回到 `scope=user`、
+   原 index；
+5. `bsk session stop` → 会话从 `session list` 消失，用户窗口仍然存在（再开会话拿到同一个
+   `agent_window_id`），用户标签页还在，agent 建的后台页被清掉 → **不关用户窗口**。
+
+### 验证时必须知道的坑
+
+- **必须用全新 `--user-data-dir`**。扩展是按 profile 缓存的：同一个 profile 重启后仍可能跑旧构建
+  （`bsk browsers` 的 `EXT` 列会露馅，或者去 `Default\Service Worker\ScriptCache\` 里搜新构建才有的字符串）。
+- CDP 不可靠：`--remote-debugging-port` 起来后 `/json/version` 可能 404，用 `bsk tab list` 比对
+  `window_id` 更省事。
+- CLI 的位置参数：`bsk tab borrow --session <sid> <TAB_ID>`、`bsk tab return ...`、`bsk navigate ... <URL>`、
+  `bsk session stop <SESSION>` 都是位置参数，写成 `--tab-id`/`--session` 会报 unexpected argument。
 
 ## 已知问题
 
-- **写操作回执不干净**：借来的页面在第一次写操作时会返回
-  `permission_denied / reason: control_context_invalid`，但 `effect_state: unknown` 且动作已经生效。
-  协作控制器（`cooperation/controller.ts`）在窗口锚定变化后仍按旧 epoch 校验。
-  按工具约定，`effect_state: unknown` 时**不要重放**，先 `sync` 核对页面再决定下一步。
-  修它需要继续梳理 controller 的窗口/epoch 语义。
-- **Agent Window 会留一个最小化空壳**：adopt 时不关闭窗口，否则协作控制上下文会失效；
-  `stop` 时才真正关掉。任务栏可能短暂出现一个最小化的空窗口。
-- **两个 MCP 子进程**：插件自己的（列标签页）和 dsh MCP client 的（给模型工具）各一条，
-  共用同一个 daemon 会话。合并它们需要 dsh 侧把 MCP 客户端交给插件复用。
+- **导致整页跳转的写动作回执不干净**：在共享标签页上点一个普通链接，动作生效、页面跳走，但回执是
+  `permission_denied / reason: control_context_invalid`（`Page interaction coverage changed; wait and synchronize`），
+  且 `effect_state: unknown`（产生点 `cooperation/controller.ts` 在动作期间帧不可用时的分支）。按工具约定
+  **不要重放**：先 `sync` 核对页面再继续。修它要重做 controller 的 action 期间导航语义。
+- **已知失败用例 25 条**：fork 上一轮改成「就地接管」后，上游那些「标签页被 `move` 进 Agent Window」的
+  断言与语义冲突，没有改（改了等于重写上游用例）。集中在
+  `src/session-manager/__tests__/tab-moves.test.ts`、`src/tools/__tests__/tabs.test.ts`（borrow/return/move/group/pinned）、
+  `src/tools/__tests__/dispatcher.test.ts`、`src/cooperation/controller.test.ts`、
+  `src/session-manager/__tests__/task-popups.test.ts`。全量 `pnpm --filter @browser-skill/extension test`
+  的结果是 **25 failed / 4045 passed / 230 skipped**，这 25 条就是它们；另有 `*.browser.test.ts` 两个文件
+  在无 Chromium 的环境里跑不起来，与 fork 无关。
+- **两个 MCP 子进程**：插件自己列标签页的、dsh MCP client 给模型工具的各一条，共用同一个 daemon 会话。
+  合并它们需要 dsh 侧把 MCP 客户端交给插件复用。
 
 ## 上游同步
 
@@ -78,4 +133,5 @@ pnpm --filter @browser-skill/extension build     # → apps/extension/dist/chrom
 git clone --depth 1 --branch dsh-plugin-v0.5.0 https://github.com/Tencent/BrowserSkill.git /tmp/bsk
 ```
 
-把上面 5 个文件里的 fork 改动重新应用即可；改动都用注释标了 `fork` 或写明原因。
+把上面表格里的 fork 改动重新应用（改动处都写了 `fork` 或原因注释）。同步前先跑
+`pnpm --filter @browser-skill/extension test`，确认失败清单还是那 25 条。
