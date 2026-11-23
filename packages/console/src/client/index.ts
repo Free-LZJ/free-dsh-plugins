@@ -29,11 +29,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 // Type-only: the sidebar's `sidebar.panellist` declaration.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import { createElement } from 'react'
+import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   ARCHIVE_RHYTHM_MS, CONSOLE_FOCUS_PANEL_ID, CONSOLE_PANEL_ID, type ArchiveRhythm, type ConsoleLayout,
   type ConsoleNoticeRecord, type ConsoleView, type WorkbenchState,
 } from '../protocol.ts'
-import type { ConsoleClientService } from './contract.ts'
+import type { ConsoleClientService, ConsolePanelDescriptor } from './contract.ts'
 import { bindSelector, link } from './link.ts'
 import { WorkbenchLink } from './workbench/link.ts'
 import type { BoardFace, WorkbenchFace } from './workbench/board.tsx'
@@ -45,6 +47,9 @@ import { ConsoleSettingsRow } from './settings-row.tsx'
 import { createPageFace, desktopBlockedReason } from './surfaces.ts'
 import { installConsoleStyles } from './styles.ts'
 import { en, zh, type ConsoleLocaleKey } from './locales.ts'
+import { AbilitiesPanel } from './abilities/AbilitiesPanel.tsx'
+import { en as abilitiesEn, zh as abilitiesZh, type AbilitiesLocaleKey } from './abilities/locales.ts'
+import { installStyles as installAbilitiesStyles } from './abilities/styles.ts'
 
 /** The workbench's two main panels, as the seat that speaks. */
 type ConsoleSeat = 'console' | 'console-focus'
@@ -61,11 +66,19 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
     /** Workbench copy. */
     console: ConsoleLocaleKey
+    /** 内置能力目录页的文案。 */
+    'panel.abilities': AbilitiesLocaleKey
   }
 }
 
 /** Dictionary namespace owned by this plugin. */
 export const NS = 'console'
+
+/** 内置能力目录页的词典命名空间：页面文案自成一套，不混进工作台主词典。 */
+const ABILITIES_NS = 'panel.abilities'
+
+/** 内置能力目录页的面板 id（`main` 槽的 key，也是首页那一行的 id）。 */
+const ABILITIES_PANEL_ID = 'abilities'
 
 /** Required services (cordis fiber inject). */
 export const inject = ['slots', 'locale', 'layout']
@@ -84,6 +97,10 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'console: dictionaries')
   ctx.effect(() => installConsoleStyles(), 'console: styles')
+  // 内置能力目录页有自己的词典命名空间与样式表：它长得像一块面板，不借工作台主词典。
+  const at = ctx.locale.bind(ABILITIES_NS)
+  ctx.effect(() => ctx.locale.register(ABILITIES_NS, { zh: abilitiesZh, en: abilitiesEn }), 'console: abilities dictionaries')
+  ctx.effect(() => installAbilitiesStyles(), 'console: abilities styles')
 
   const registry = new PanelRegistry()
   // 规则视图的数据源：引擎由本包的 Host 半边持有，页面读 `/dsh-console/rules/*`。
@@ -390,6 +407,25 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     inject: () => seatProps('console-focus'),
   }, withPanelBoundary(FocusShell))), 'console: focus page')
+
+  // 内置能力目录页：与外部插件注册的面板走同一个 `main` 槽与同一份描述符表，只是它不需要
+  // 侧栏行——从首页卡片进入。`priority` 取负数是为了盖住 HMR 留下的同键僵尸条目。
+  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: ABILITIES_PANEL_ID,
+    locale: ABILITIES_NS,
+    priority: -50,
+  }, AbilitiesPanel as never)), 'console: abilities page')
+
+  ctx.effect(() => registry.register({
+    id: ABILITIES_PANEL_ID,
+    title: () => at('panel'),
+    description: () => at('description'),
+    keywords: () => [at('panel'), 'abilities', 'capability', 'capabilities', 'catalog', 'tools', 'services'],
+    order: 30,
+    render: AbilitiesPanel as unknown as ConsolePanelDescriptor['render'],
+    icon: createElement(IconSparkleRegular, { size: 16 }),
+  }), 'console: abilities panel')
 
   ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',

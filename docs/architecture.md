@@ -81,7 +81,7 @@ tasks.json：一个 Task，nodes 就是那条链
 | `tasks.json`、迁移、撤销、到期、裁剪 | 「哪个连接器该处理这个事件」的判断 |
 | 路由与前端协议 | — |
 
-**内置连接器不是特例**：`@free-lzj/dsh-connector-dsh` 走同一套 `ctx.console.tasks` API，与第三方连接器无差别。这条是边界是否真的成立的检验：搬走它之后，核心一行不用改。
+**内置连接器不是特例**：原来是独立的 `@free-lzj/dsh-connector-dsh` 包，后来变成独立的 `@free-lzj/dsh-abilities` 包，再后来按「能力归工作台」并回 [`@free-lzj/dsh-console`](../packages/console) 的 `src/abilities/`（`abilities` 包已删除）。它仍然走同一套 `ctx.console.tasks` API，与第三方连接器无差别——引擎一行都不认识它，`register` 与 `registerProbe` 都是工作台启动时调的。这条是边界是否真的成立的检验：这一路搬了两次，核心一行没改过。
 
 ### 两类会话
 

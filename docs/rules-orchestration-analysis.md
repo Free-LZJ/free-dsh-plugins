@@ -207,7 +207,7 @@ tasks.json 持久化 → 看板与规则页读同一份 → 画布叠加运行�
 - 删除 `rule-tree.tsx`（被画布取代）。
 - 新增依赖 `@xyflow/react`、`@dagrejs/dagre`，CSS 内联注入（照 bpmn-js 那次的验证方式）。
 
-### mail / connector-dsh
+### mail / connector-dsh（现为工作台内置的 `src/abilities/`）
 
 - 无需改动。动作与条件仍在各自包里注册；`vocabulary` 增加一个可选 `nodeMeta`（字段说明、默认值），供属性面板渲染。缺失时面板退化为 JSON 编辑。
 

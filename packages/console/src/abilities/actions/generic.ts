@@ -8,7 +8,7 @@
  * 每个动作只做两件事：把投影交给内核的实现，把结果折成 {@link ActionOutcome}。
  * 真正的行为（模板填充、退出码、非 2xx、工具名）都在内核里，这里不复制一份。
  *
- * @module @free-lzj/dsh-connector-dsh/actions/capabilities
+ * @module @free-lzj/dsh-console/abilities/actions/capabilities
  */
 
 import {

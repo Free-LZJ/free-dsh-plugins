@@ -16,12 +16,13 @@ packages/
     tsdown.config.ts   #   两半的打包形态（平台模块表在这）
   decision/            # @free-lzj/dsh-decision      工作台核心（库，不是插件：没有 Loader 行、没有浏览器半边）：TaskNode/触发器/连接器契约、任务链执行器（触发→分类→规则→动作）、tasks.json、撤销窗口与到期执行
   mail/                # @free-lzj/dsh-mail          邮箱面板（接入工作台后从工作台进入）+ 邮件 I/O 服务 + 规则分诊（作为连接器：发货默认规则、邮件自己的条件/动作实现、试跑；规则状态与界面都在工作台）
-  console/             # @free-lzj/dsh-console       工作台首页（注意力队列 + 正在跑的会话 + 自动化日志）+ 通知/条目接口 + 任务核心宿主（ctx.console.tasks）+ 任务看板与规则页；对外导出 panel 契约
-    src/index.ts       #   Host 半边：ctx.console 服务（notify 通知 / raise 条目 / log 自动化日志）、通知渠道注册表
+  console/             # @free-lzj/dsh-console       工作台首页（注意力队列 + 正在跑的会话 + 自动化日志）+ 通知/条目接口 + 任务核心宿主（ctx.console.tasks）+ 任务看板与规则页 + **内置**的 DSH 宿主动作连接器与只读「能力总览」页；对外导出 panel 契约
+    src/index.ts       #   Host 半边：ctx.console 服务（notify 通知 / raise 条目 / log 自动化日志）、通知渠道注册表、内置连接器与等待探针的注册（src/abilities/）
+    src/abilities/     #   内置 DSH 连接器（id 'dsh'：会话/投递/通知/脚本/MCP/HTTP/大模型 + 插话/会话间转述/等会话）+ 等待探针（session: 令牌，含非本连接器触发的任务）+ 能力目录路由
     src/client/        #   浏览器半边：注意力队列、插件列表、正在跑的会话、自动化日志、通知中心、设置行
+    src/client/abilities/  # 只读「能力总览」面板（工具 / 宿主服务 / 自定义能力）
     src/client/contract.ts  # 跨插件契约（消费方 import 的是它）
     src/protocol.ts    #   两半共用的类型（Host 与浏览器都 import）
-  connector-dsh/       # @free-lzj/dsh-connector-dsh 内置 DSH 连接器（库，不是插件：没有 Loader 行）：会话/投递/通知/脚本/MCP/HTTP/大模型七个动作 + console:tool 触发器，由 console 直接注册，走同一套连接器 API
   worktree/            # @free-lzj/dsh-worktree         新会话时从当前仓库建 Git 工作树、在其中打开会话
   browser-use/         # @free-lzj/dsh-browser-use     @ 提及已打开的浏览器标签页 + 内嵌 BrowserSkill 全套 MCP 工具与技能
     src/index.ts       #   Host 半边：git worktree 创建 + 一条 HTTP 路由

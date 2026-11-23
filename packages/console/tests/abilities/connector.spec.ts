@@ -4,7 +4,7 @@
  * 用假的宿主服务驱动——这一侧唯一的领域知识就是「宿主有哪些服务」，把这部分假掉，
  * 剩下的全是可断言的逻辑。
  *
- * @module @free-lzj/dsh-connector-dsh/tests
+ * @module @free-lzj/dsh-console/tests/abilities
  */
 
 import { mkdtempSync } from 'node:fs'
@@ -12,9 +12,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { TaskContext } from '@free-lzj/dsh-decision'
-import { followupAction, sessionAction } from '../src/actions/session.ts'
-import { createDshConnector, normalizeDshAction, toolTrigger } from '../src/connector.ts'
-import { createDshSessionPort } from '../src/ports.ts'
+import { followupAction, sessionAction } from '../../src/abilities/actions/session.ts'
+import { createDshConnector, normalizeDshAction, toolTrigger } from '../../src/abilities/connector.ts'
+import { interjectAction, relayAction, sessionWaitProbe, waitAction } from '../../src/abilities/custom/session.ts'
+import { createDshSessionPort } from '../../src/abilities/ports.ts'
 
 /** 一个只认 `get` 的上下文。 */
 function contextOf(services: Map<string, unknown>): never {
@@ -382,7 +383,7 @@ describe('console:tool 触发器与词表', () => {
     expect(outcome.seed?.title).toBe('Jira 派单')
   })
 
-  it('词表只认自己的七个动作，动作开关不再透传', () => {
+  it('词表只认自己的十个动作，动作开关不再透传', () => {
     expect(normalizeDshAction({ kind: 'session', workspace: '/tmp/x', mode: 'suggest' }))
       .toMatchObject({ kind: 'session', workspace: '/tmp/x' })
     expect(normalizeDshAction({ kind: 'markRead' })).toBeUndefined()
@@ -401,13 +402,164 @@ describe('console:tool 触发器与词表', () => {
     expect(sloppy).not.toHaveProperty('timeoutMinutes')
   })
 
-  it('装配出来的连接器带着七个动作与一个触发器', () => {
+  it('装配出来的连接器带着十个动作与一个触发器', () => {
     const connector = createDshConnector(contextOf(new Map()))
     expect(connector.id).toBe('dsh')
     expect(connector.triggers.map(trigger => trigger.id)).toEqual(['console:tool'])
     expect(connector.actions.map(action => action.kind).sort())
-      .toEqual(['followup', 'http', 'llm', 'mcp', 'notify', 'script', 'session'])
+      .toEqual([
+        'followup', 'http', 'llm', 'mcp', 'notify', 'script', 'session',
+        'session.interject', 'session.relay', 'session.wait',
+      ])
     // 端口是惰性的：服务还没挂载时属性存在但值是 undefined，取的时候才解析。
     expect('llm' in connector.ports!).toBe(true)
+  })
+
+  it('自定义能力的配置按自己声明的参数收，不认识的字段丢掉', () => {
+    expect(normalizeDshAction({ kind: 'session.wait', sessionId: 'session-1', minutes: 30, 拼错: 'x' }))
+      .toMatchObject({ kind: 'session.wait', sessionId: 'session-1', minutes: 30 })
+    expect(normalizeDshAction({ kind: 'session.wait', sessionId: 'session-1', minutes: 30, 拼错: 'x' }))
+      .not.toHaveProperty('拼错')
+    // 分钟数写歪当没写（默认 240 由动作兜）；迟到字段照样透传。
+    const sloppy = normalizeDshAction({ kind: 'session.wait', sessionId: 'session-1', minutes: -3, delaySeconds: 5 })
+    expect(sloppy).not.toHaveProperty('minutes')
+    expect(sloppy).toMatchObject({ delaySeconds: 5 })
+  })
+})
+
+describe('自定义能力：插话 / 转述 / 等会话', () => {
+  /** 一个记账的会话端口。 */
+  function sessionsOf(calls: string[], options: { steer: boolean; ready?: boolean; status?: 'idle' | 'running' }): Record<string, unknown> {
+    return {
+      async agent(sessionId: string) {
+        calls.push(`agent:${sessionId}`)
+        const followup = (message: unknown): void => { calls.push(`followup:${JSON.stringify(message)}`) }
+        return options.steer
+          ? { followup, steer: (message: unknown): void => { calls.push(`steer:${JSON.stringify(message)}`) } }
+          : { followup }
+      },
+      async followup(sessionId: string, text: string) {
+        calls.push(`followup-port:${sessionId}:${text}`)
+      },
+      async probe(sessionId: string) {
+        calls.push(`probe:${sessionId}`)
+        return { ready: options.ready ?? false, ...(options.status === undefined ? {} : { status: options.status }) }
+      },
+    }
+  }
+
+  it('插话走 steer，而不是排队', async () => {
+    const calls: string[] = []
+    const outcome = await interjectAction.run(
+      { kind: 'session.interject', sessionId: 'session-7', text: '先别动登录' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: true }) } }),
+    )
+    expect(outcome).toMatchObject({ ok: true, detail: '已插话到会话 session-7' })
+    expect(calls).toContain('agent:session-7')
+    expect(calls.some(call => call.startsWith('steer:'))).toBe(true)
+    expect(calls.some(call => call.startsWith('followup-port:'))).toBe(false)
+  })
+
+  it('宿主没有 steer 就退化成排队投递，而不是报失败', async () => {
+    const calls: string[] = []
+    const outcome = await interjectAction.run(
+      { kind: 'session.interject', sessionId: 'session-7', text: '先别动登录' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: false }) } }),
+    )
+    expect(outcome).toMatchObject({ ok: true })
+    expect(outcome.ok && outcome.detail).toContain('退化成排队')
+    expect(calls.some(call => call.startsWith('followup:{"role":"user"'))).toBe(true)
+  })
+
+  it('没写话就不插：配置错，且不碰会话', async () => {
+    const calls: string[] = []
+    const outcome = await interjectAction.run(
+      { kind: 'session.interject', sessionId: 'session-7' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: true }) } }),
+    )
+    expect(outcome).toMatchObject({ ok: false, failure: 'config' })
+    expect(calls).toEqual([])
+  })
+
+  it('转述取源会话最后一条回复，交给目标会话', async () => {
+    const calls: string[] = []
+    const sessionQuery = {
+      async readSurface(sessionId: string) {
+        calls.push(`surface:${sessionId}`)
+        return {
+          events: [
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '上一轮' }] } } },
+            { type: 'user/message', data: { message: { content: [{ type: 'text', text: '再说一遍' }] } } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '结论是 A' }] } } },
+          ],
+        }
+      },
+    }
+    const outcome = await relayAction.run(
+      { kind: 'session.relay', from: 'session-aaa', to: 'session-bbb' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: false }), sessionQuery } }),
+    )
+    expect(outcome).toMatchObject({ ok: true, sessionId: 'session-bbb' })
+    expect(calls).toContain('surface:session-aaa')
+    expect(calls).toContain('followup-port:session-bbb:来自会话 session-aaa：结论是 A')
+  })
+
+  it('源会话还没回复就如实说，不转一句空的', async () => {
+    const calls: string[] = []
+    const sessionQuery = { async readSurface() { return { events: [] } } }
+    const outcome = await relayAction.run(
+      { kind: 'session.relay', from: 'session-aaa', to: 'session-bbb' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: false }), sessionQuery } }),
+    )
+    expect(outcome).toMatchObject({ ok: false, failure: 'transient' })
+    expect(calls.some(call => call.startsWith('followup-port:'))).toBe(false)
+  })
+
+  it('等会话没跑完就挂起：令牌、恢复载荷、到期时间都带上', async () => {
+    const calls: string[] = []
+    const outcome = await waitAction.run(
+      { kind: 'session.wait', sessionId: 'session-7' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: false, status: 'running' }) } }),
+    )
+    expect(outcome.ok).toBe(true)
+    expect(outcome.ok && outcome.wait).toMatchObject({
+      on: 'event',
+      token: 'session:session-7',
+      dueAt: '2026-11-10T04:00:00.000Z',
+      detail: '等会话 session-7 干完',
+      resume: { sessionId: 'session-7' },
+    })
+  })
+
+  it('这次唤醒就是它跑完，就不再挂一次', async () => {
+    const calls: string[] = []
+    const outcome = await waitAction.run(
+      { kind: 'session.wait', sessionId: 'session-7' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: false }) }, signal: { sessionId: 'session-7' } }),
+    )
+    expect(outcome).toMatchObject({ ok: true, detail: '会话 session-7 已经跑完' })
+    expect(outcome.ok && outcome.wait).toBeUndefined()
+    expect(calls).toEqual([])
+  })
+
+  it('会话本来就干完了，不用挂起空等一轮', async () => {
+    const calls: string[] = []
+    const outcome = await waitAction.run(
+      { kind: 'session.wait', sessionId: 'session-7' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: false, ready: true, status: 'idle' }) } }),
+    )
+    expect(outcome).toMatchObject({ ok: true, detail: '会话 session-7 本来就干完了' })
+    expect(outcome.ok && outcome.wait).toBeUndefined()
+  })
+
+  it('探针只认 session: 令牌，别的等待留给提供方', async () => {
+    const calls: string[] = []
+    const probe = sessionWaitProbe({ sessions: sessionsOf(calls, { steer: false, ready: true, status: 'idle' }) } as never).probe
+    const foreign = await probe({ token: 'ticket:42', detail: '等工单', on: 'event', nodeId: 'node-1' } as never, {} as never)
+    expect(foreign).toBeUndefined()
+    expect(calls).toEqual([])
+    const mine = await probe({ token: 'session:session-7', detail: '等会话', on: 'event', nodeId: 'node-1' } as never, {} as never)
+    expect(mine).toEqual({ ready: true, status: 'idle', payload: { sessionId: 'session-7', status: 'idle' } })
+    expect(calls).toEqual(['probe:session-7'])
   })
 })

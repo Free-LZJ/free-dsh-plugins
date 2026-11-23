@@ -27,8 +27,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 // Type-only: the `ctx.webServer` service merge the routes register on.
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { createDshConnector } from '@free-lzj/dsh-connector-dsh'
 import { TaskEngine } from '@free-lzj/dsh-decision'
+import { createDshConnector } from './abilities/connector.ts'
+import { customWaitProbe } from './abilities/custom/index.ts'
+import { createDshPorts } from './abilities/ports.ts'
+import { registerRoutes as registerAbilitiesRoutes } from './abilities/routes.ts'
 import { HANDED_TO_PAGE, registerBuiltinChannels } from './builtin-channels.ts'
 import { STATE_DIR } from './store.ts'
 import { ConsoleHost } from './console-host.ts'
@@ -141,12 +144,18 @@ export function apply(ctx: Context, config: Config): void {
   // 看板的真相是任务链：连接器通过 `ctx.console.tasks` 把事件喂进来，规则与编排在
   // 引擎里。装配只做两件事——把会话能力挂给工具，把任务读写给页面。
   host.attachSessions(createWorkbenchSessionPort(ctx, (line) => { ctx.logger.warn(line) }))
-  // 内置连接器：和工作台同生命周期，装工作台就有，不需要单独安装一个包。
-  // 它走的是同一套 ctx.console.tasks API——这条是边界的检验，不是特权。
-  ctx.effect(
-    () => decision.register(createDshConnector(ctx, { log: (line) => { ctx.logger.warn(line) } })),
-    'console: the built-in DSH connector',
-  )
+
+  // 内置的 DSH 连接器：建会话 / 投递 / 通知 / 脚本 / MCP / HTTP / 大模型，外加三条会话能力。
+  // 它与第三方连接器注册的是同一套接口（`ctx.console.tasks`），工作台核心不认识「DSH」
+  // 这个词——内置只是「随工作台一起装进来」，不是特例。
+  const lookup = { get: (name: string): unknown => ctx.get(name as never) }
+  const log = (line: string): void => { ctx.logger.warn(line) }
+  const ports = createDshPorts(lookup, log)
+  ctx.effect(() => decision.register(createDshConnector(lookup, { log, ports })), 'console: the built-in DSH connector')
+  // 等会话能不能醒，靠的是引擎级探针：它同时是连接器那侧「会话跑完了」与判活超时之间的桥梁。
+  ctx.effect(() => decision.registerProbe(customWaitProbe(ports)), 'console: the built-in wait probe')
+  // 能力目录的只读路由；页面（`AbilitiesPanel`）读的就是这条。
+  registerAbilitiesRoutes(ctx, lookup.get)
   registerTasksRoutes(ctx, {
     view: () => {
       const state = decision.view()
