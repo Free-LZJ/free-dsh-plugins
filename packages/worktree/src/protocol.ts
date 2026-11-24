@@ -135,6 +135,15 @@ export interface RemoveWorktreeRequest {
   /** Whether to drop the checkout's branch too. */
   readonly deleteBranch?: boolean
   /**
+   * The branch the page listed for this checkout.
+   *
+   * A removal without `force` that meets an unmerged branch drops the checkout
+   * but keeps the branch, and the row is gone afterwards — so a forced retry from
+   * the same dialog has no entry left to read the name from. Sending the name
+   * along lets that retry finish the branch half instead of stranding it.
+   */
+  readonly branch?: string
+  /**
    * Discard the checkout's uncommitted changes instead of letting Git refuse it.
    * Only ever set from the confirmation that named what would be lost; an
    * unflagged removal stays the safe one.

@@ -47,7 +47,7 @@ export interface WorktreesPanelInjected {
    * Remove one checkout, and its branch, through the Host.
    * @param force - discard uncommitted changes instead of letting Git refuse.
    */
-  removeWorktree: (dir: string, path: string, force?: boolean) => Promise<{ removed: string; branch?: string }>
+  removeWorktree: (dir: string, path: string, force?: boolean, branch?: string) => Promise<{ removed: string; branch?: string }>
   /** Register the checkout as a Workspace; resolves the Workspace id. */
   registerWorkspace: (path: string) => Promise<string>
   /** Drop the Workspace registration that names a path, if any. */
@@ -216,7 +216,7 @@ export function WorktreesPanel({
     const { repo, entry } = pending
     setRemoving(true)
     setRemoveError(undefined)
-    void removeWorktree(repo, entry.path, force)
+    void removeWorktree(repo, entry.path, force, entry.branch)
       // The registration naming the removed checkout would otherwise be a
       // sidebar row pointing at nothing, so it goes too.
       .then(() => forgetWorkspace(entry.path))

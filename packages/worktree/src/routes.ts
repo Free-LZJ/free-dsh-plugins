@@ -220,6 +220,7 @@ async function handleRemove(ctx: Context, req: IncomingMessage, res: ServerRespo
       request.value.path,
       request.value.deleteBranch === true,
       request.value.force === true,
+      request.value.branch,
     ))
   } catch (error: unknown) {
     // A removal can fail after the checkout is already gone (the branch was
@@ -320,6 +321,9 @@ function readRemoveRequest(value: unknown): RemoveCommand {
   if (body.force !== undefined && typeof body.force !== 'boolean') {
     return { ok: false, error: 'force must be a boolean when present' }
   }
+  if (body.branch !== undefined && (typeof body.branch !== 'string' || body.branch.trim() === '')) {
+    return { ok: false, error: 'branch must be a non-empty string when present' }
+  }
   return {
     ok: true,
     value: {
@@ -327,6 +331,7 @@ function readRemoveRequest(value: unknown): RemoveCommand {
       path: body.path,
       ...body.deleteBranch === undefined ? {} : { deleteBranch: body.deleteBranch },
       ...body.force === undefined ? {} : { force: body.force },
+      ...body.branch === undefined ? {} : { branch: body.branch },
     },
   }
 }
