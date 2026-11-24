@@ -41,6 +41,15 @@ dsh web --patch examples/agent-import.cordis.yml
 
 **两个包都想提供同一个搜索 provider / 面板 id。** 先查 `docs/troubleshooting.md` 的重复 id 一节，再决定是否真的需要。
 
+## 规则改动怎么验
+
+工作台里的邮件分诊规则（`~/.dsh/dsh-console/rules/` 下的 `events/`、`workflows/`、`flows/*.yml`）在仓库里有一份脱敏副本 `packages/mail/tests/fixtures/rules/`，两个 spec 守着它：
+
+- `packages/mail/tests/rules-golden.spec.ts` 用真引擎、真 mail 连接器、真规则解析跑主要路径（订阅、营销、GitHub 两种、Jira 两种、模型五类、兜底、挂起后唤醒），并检查四张图的**每条出边都至少被一个用例走到**——加分支却不加用例会红（当前 42 条边）。
+- `packages/mail/tests/rules-drift.spec.ts` 拿本机生产目录和 fixture 比图骨架（节点、出边、条件的 kind、`enabled`）。生产目录只存在于装过工作台的机器上，CI 和新机器整组 skip，所以它是**本地防线**，不是 CI 门禁。
+
+改规则时的顺序：先改 `~/.dsh/dsh-console/rules/` 里的 yml，再同步 `packages/mail/tests/fixtures/rules/`（取值可以脱敏，骨架必须一致），最后跑一遍这两个 spec。只改 fixture 里的文案或收件人不会被漂移检测判红——它只比结构，不比取值。
+
 ## 依赖策略
 
 dsh 自家包一律走 peerDependencies（带范围）+ devDependencies（本地构建用）。新增第三方依赖前先看 `rules/build.md` 的取舍顺序：`node:*` 标准库 → 仓库内已有实现 → 已装的包 → 才新增。
