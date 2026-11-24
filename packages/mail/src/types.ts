@@ -318,11 +318,36 @@ export interface DraftAccount {
   readonly password: string
 }
 
+/**
+ * Where one message ended up after a move.
+ *
+ * A move is the one operation whose result the caller cannot work out for
+ * itself: the message leaves the folder in `folder`, and the server hands it a
+ * **new** UID in the destination — measured on a real account, so "move it back
+ * with the old UID" is an operation that silently finds nothing. When the server
+ * supports UIDPLUS, the move's answer carries the old→new mapping and this is
+ * where it is reported; a server without UIDPLUS leaves it out, and the caller
+ * is expected to say so rather than pretend the undo worked.
+ */
+export interface MovedMessage {
+  /** The folder the message is in now. */
+  readonly folder: string
+  /** Its UID in that folder — not the UID it had before the move. */
+  readonly uid: number
+}
+
 /** The answer every mutating route gives. */
 export type RouteResult =
   | {
       readonly ok: true
       readonly applied?: number
+      /**
+       * Where the messages landed, for a `move` that the server could map.
+       *
+       * Absent for every other operation, and absent for a move whose server
+       * did not answer with a UID mapping.
+       */
+      readonly moved?: readonly MovedMessage[]
       readonly mailboxes?: number
       /** Rows a "load more" page added to the window. */
       readonly added?: number
