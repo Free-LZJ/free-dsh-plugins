@@ -123,6 +123,9 @@ export interface RunningSession {
 /** Per-user layout preference for the plugin directory. */
 export type ConsoleLayout = 'grid' | 'list' | 'compact'
 
+/** The three layouts, in the order the segmented control shows them. */
+export const CONSOLE_LAYOUTS: readonly ConsoleLayout[] = ['grid', 'list', 'compact']
+
 /**
  * One of the six views the workbench navigation switches between.
  *

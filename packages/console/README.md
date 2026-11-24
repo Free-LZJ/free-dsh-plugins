@@ -59,6 +59,8 @@ await ctx.console?.notify({
 
 工作台决定「怎么告诉用户」：渠道是一组**策略**，注册在内核里、由配置多选启用。
 
+还有一条是工作台自己发的：**一条任务这一轮失败时**，Host 半边会投一条 `tone: 'error'` 的通知——标题是「任务失败：<任务标题>」，正文是断点那一步的原话（链停在那里，后面的动作没有执行），带会话的顺手挂上 `sessionId`。同一轮只喊一次，重跑再失败会再喊；**重启前就失败的不补发**，把旧账从头上再喊一遍只会让人把通知关掉。它走的就是上面这套渠道，所以关掉桌面与声音，就只剩通知中心里的一条记录。
+
 ### 3. 任务看板
 
 看板是工作台的第一个视图：一行状态条（待处理 / 进行中 / 已处理 / 异常）+ **待处理 / 进行中 / 已处理**三列，每列有名称、计数、一句说明与空态。**一件事一张卡**：同一件事派生出来的卡（邮件派单 → 子会话 → 会话里的子派单）共用 `rootId`，看板按它收成一张链路卡，卡面标「N 步」，列的计数与状态条数的也是链路数而不是卡数——一步在跑就算进行中，一步在等就算待处理。卡片按五行解剖：来源与单号与优先级、标题、描述、类型与置信度、执行器与状态与最后活动（规则版本与路由 id 收进详情，卡面不印版本号）；置信度低于 0.6 的卡上直接写明「低于阈值，未自动派单」。操作条（派单 / 详情 / 移到…）常显——隐藏过一版，card 底部空出一条按钮高的白带，比少几个按钮更难看。空看板只说一次，不叠状态条与三列空框。
@@ -228,12 +230,12 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `channels` | `('desktop' \| 'inapp' \| 'sound')[]` | 全部三个 | 通知走哪些渠道。设置 → 通用 → **通知** 里多选，写回这一行 |
-| `layout` | `'grid' \| 'list' \| 'compact'` | `grid` | 首页布局。首页右上角切换，写回这一行 |
+| `channels` | `('desktop' \| 'inapp' \| 'sound')[]` | 全部三个 | 通知走哪些渠道。设置 → 通用 → **通知** 里多选；选中的结果记在偏好里，这一行只是**新装的默认值** |
+| `layout` | `'grid' \| 'list' \| 'compact'` | `grid` | 首页布局。首页右上角切换；同上，这一行是默认值 |
 
 看板**没有**连接器、分类器、执行器之类的配置：它们归连接器自己（`ctx.console.tasks`），工作台不用一行 YAML 去开关别人包里的实现。看板上有哪些连接器、能用哪些动作，取决于装了什么：`dsh` 是**内置**的，邮件域动作来自 `@free-lzj/dsh-mail`（另装），第三方包还能再注册自己的。
 
-页面的置顶与「上次停在哪一页」（`$DSH_HOME/dsh-console/prefs.json`）不在这一行里：它们是**用户点击产生**的状态，不是配置。
+页面的置顶、「上次停在哪一页」、以及**布局与通知渠道的选择**（`$DSH_HOME/dsh-console/prefs.json`）不在这一行里：它们是**用户点击产生**的状态，不是配置。上面的 `layout` / `channels` 只是没有点击时的默认值——手改这一行会作废之前的选择；想回到默认值，删掉 `prefs.json` 里对应的 `layout` / `channels` 即可。
 
 ## 工作台里的界面
 
@@ -264,7 +266,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 ## 数据边界
 
 - **路由**：`/dsh-console/state`（读快照）、`/dsh-console/events`（SSE：状态与通知）、`/dsh-console/config`（写配置）。读路由只回答同源请求；写路由额外要求 `x-dsh-console: 1` 与 JSON content-type——跨站表单发不出这个自定义头。看板另有三条：`/dsh-console/workbench/state`（读看板）、`/dsh-console/workbench/ingest`（投递事件）、`/dsh-console/workbench/action`（派单 / 移卡 / 插话 / 暂停 / 继续 / 结束），同一套守卫；其中 ingest 目前只接受同源请求，外部 webhook 接入要先补签名校验。事件流引擎另有七条（路由名沿用 `rules`，改的是文件不是路径）：`/dsh-console/rules/state`、`/rules/runs`、`/rules/enable`、`/rules/condition`、`/rules/priority`、`/rules/undo`、`/rules/test`，同一套守卫。
-- **状态**：`$DSH_HOME/dsh-console/prefs.json`（置顶 id 列表 + 当前视图），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。当前视图只有四个值住在 `main:console` 里，`focus` 对应第二个 `main` 面板 `console-focus`——切到它是 `ctx.layout.selectPanel`，而布局不持久化，所以刷新后靠这个字段恢复。看板另有 `$DSH_HOME/dsh-console/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）。
+- **状态**：`$DSH_HOME/dsh-console/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。当前视图只有四个值住在 `main:console` 里，`focus` 对应第二个 `main` 面板 `console-focus`——切到它是 `ctx.layout.selectPanel`，而布局不持久化，所以刷新后靠这个字段恢复。看板另有 `$DSH_HOME/dsh-console/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）。
 - **事件流状态**：`$DSH_HOME/dsh-console/rules/` 下的 `events/*.yml`（事件流：触发器 + 判定图）、`workflows/*.yml`（子工作流）、`runs.json`（命中记录）、`pending.json`（待确认队列：撤销窗口里的动作与等人批准的建议）。都是 `0600`、原子写；坏 JSON 回落成空，图解析失败时**保留上一份可用的图**并报错。目录被监听，改完下一件事就用新图，不用重启。旧格式的 `rules.yml` 仍读得懂（只在没有事件流时生效），首次启动时上一版的 `$DSH_HOME/mail/triage/` 或更早的 `$DSH_HOME/mailflow/` 里的状态文件也会被搬过来（**只搬不删**，旧目录留着）。
 - **通知**：条目与自动化日志落在 `records.json`（最多 50 条条目、100 条日志，旧的被挤出），重启后原样读回；不对外发送。
 - **卡片审计**：每张卡存着路由决策（动作、执行器、路由 id、路由表版本、分类与理由），路由改了可以拿同一批事件重放对照。

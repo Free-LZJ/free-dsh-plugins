@@ -15,7 +15,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { CONSOLE_VIEWS, ARCHIVE_RHYTHMS, type ArchiveRhythm, type ConsoleLogEntry, type ConsoleNoticeRecord, type ConsoleView } from './protocol.ts'
+import { CONSOLE_VIEWS, CONSOLE_LAYOUTS, ARCHIVE_RHYTHMS, type ArchiveRhythm, type ConsoleLayout, type ConsoleLogEntry, type ConsoleNoticeRecord, type ConsoleView } from './protocol.ts'
 
 /** The directory below `$DSH_HOME` these files live in. */
 export const STATE_DIR = 'dsh-console'
@@ -37,6 +37,21 @@ export interface ConsolePrefs {
    * 缺省时按「结束即归」——板面只留还在动的东西，看板才真的是聚焦。
    */
   archiveRhythm?: ArchiveRhythm
+  /**
+   * 首页布局。
+   *
+   * 缺省时跟 Loader 配置行里的 `layout` 走：那是新装的默认值，用户点过之后
+   * 以这里的为准。写在偏好里而不是只改内存，是因为「点了刷新就回默认」和
+   * 设置行的承诺不符（README 的「写回这一行」说的就是这件事）。
+   */
+  layout?: ConsoleLayout
+  /**
+   * 通知走哪些渠道。
+   *
+   * 与 {@link layout} 同理：缺省时用 Loader 配置行里的 `channels`，用户选过之后
+   * 以这里为准。
+   */
+  channels?: string[]
 }
 
 /** An empty document: what a missing or unreadable file resolves to. */
@@ -189,6 +204,15 @@ export function isArchiveRhythm(value: unknown): value is ArchiveRhythm {
 }
 
 /**
+ * Whether a hand-edited value names a layout this build knows.
+ * @param value - the candidate.
+ * @returns true when it is one of {@link CONSOLE_LAYOUTS}.
+ */
+export function isConsoleLayout(value: unknown): value is ConsoleLayout {
+  return typeof value === 'string' && CONSOLE_LAYOUTS.includes(value as ConsoleLayout)
+}
+
+/**
  * Keep only the fields this module can trust, dropping anything a hand-edited
  * file put in.
  * @param value - the parsed document.
@@ -203,5 +227,17 @@ function normalize(value: unknown): ConsolePrefs {
       : [],
     ...(isConsoleView(document.currentView) ? { currentView: document.currentView } : {}),
     ...(isArchiveRhythm(document.archiveRhythm) ? { archiveRhythm: document.archiveRhythm } : {}),
+    ...(isConsoleLayout(document.layout) ? { layout: document.layout } : {}),
+    // 空数组等于「哪个渠道都不发」，那是坏文档而不是选择：丢掉它，回到配置行的默认。
+    ...(isChannelList(document.channels) ? { channels: [...document.channels] } : {}),
   }
+}
+
+/**
+ * Whether a hand-edited value is a usable channel selection.
+ * @param value - the candidate.
+ * @returns true when it is a non-empty array of ids.
+ */
+function isChannelList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.every((id): id is string => typeof id === 'string' && id !== '')
 }
