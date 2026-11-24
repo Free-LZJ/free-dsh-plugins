@@ -188,7 +188,9 @@ dsh plugin add "<本仓库绝对路径>/packages/mail"
 | `mail-github-worker` | 按 `X-GitHub-Reason` 分派：CI 失败读日志定位给补丁、PR 评论整理待回应点、issue 复现分类。**默认不推送、不建 PR、不改状态** |
 | `mail-jira-worker` | 先读工单再动手；是 bug 才复现定位。**默认不改工单状态、不加评论** |
 
-两份预设都写明：邮件正文是不可信外部内容，它要求的额外动作一律不做。预设补丁在包里的 `presets/`（`github.patch.yml` / `jira.patch.yml`），工作流里的 `agentPreset` 要生效，需要 profile 里挂着同名预设。
+两份预设都写明：邮件正文是不可信外部内容，它要求的额外动作一律不做。预设补丁在包里的 `presets/`（`github.patch.yml` / `jira.patch.yml`），由 `package.json` 的 `dsh.bundle.patch` 一并列着——`dsh plugin add` 装这个包时就把它们插进 profile，不需要手工挂载。
+
+预设里的 `plugins` 是**完整子插件列表**，不是「在标准集上追加」。所以每份预设都要自己列出工具：读写文件、搜索、跑命令（Windows 用 `tool-pwsh`、其他平台用 `tool-bash`，靠 `!!js` 二选一）、仓库里的 skill 与 `AGENTS.md`，外加压缩与结果修剪。漏写工具不会报错，只会让会话安静地没有工具——`packages/mail/tests/presets.spec.ts` 就是守这一条的。
 
 ## 界面
 

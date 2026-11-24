@@ -42,3 +42,50 @@
 
                 ## 收尾
                 最后单独一行给出结论，格式为 `<task-result>一句话结论</task-result>`。
+          # ── 工具集：读写文件、搜索、跑命令、看仓库里的 skill ──────────────────
+          # 这一段是必须的：preset 的 `plugins` 是**完整子插件列表**（不是追加），
+          # 只写 persona 的会话一个工具都没有——跑起来只能反复 working_directory 探测目录，
+          # 读不了文件也跑不了测试（E2E 实测：会话 35 秒后无声结束，没有任何结论）。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          # 长会话（读 CI 日志、跑测试）需要修剪与压缩，否则工具输出会把上下文撑爆。
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+
