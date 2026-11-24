@@ -39,6 +39,14 @@ export interface MatchPlan<TSpec extends ConditionSpecLike, TContext, TKind exte
   readonly readBody: () => Promise<string>
   /** One line when a rule cannot be evaluated at all. */
   readonly log: (line: string) => void
+  /**
+   * 某条条件判为不成立时的回调（可以不给）。
+   *
+   * 匹配结果本身不变：这个钩子只服务「要解释为什么」的调用方——试跑要给用户看是哪
+   * 一条条件、哪种 kind 挡住的，而不是一句笼统的「有条件的判为不成立」。
+   * @param info - 没通过的那条条件、它的下标，以及它的 kind 在本部署是否存在。
+   */
+  readonly onMiss?: (info: { readonly spec: TSpec; readonly index: number; readonly unknown: boolean }) => void
 }
 
 /**
@@ -55,10 +63,11 @@ export async function ruleMatches<TSpec extends ConditionSpecLike, TContext, TKi
   plan: MatchPlan<TSpec, TContext, TKind>,
 ): Promise<boolean> {
   const state: MatchState = {}
-  for (const spec of rule.when) {
+  for (const [index, spec] of rule.when.entries()) {
     const condition = plan.conditions.get(spec.kind)
     if (condition === undefined) {
       plan.log(`规则「${rule.name}」用了本部署没有的条件 ${String(spec.kind)}，判为不命中`)
+      plan.onMiss?.({ spec, index, unknown: true })
       return false
     }
     // 正文只在该条件**真的**用得上时才取：`needsBody` 是「总是要」，
@@ -67,7 +76,10 @@ export async function ruleMatches<TSpec extends ConditionSpecLike, TContext, TKi
       state.body = await plan.readBody()
     }
     const matched = await condition.test(spec, plan.context(state))
-    if (!matched) return false
+    if (!matched) {
+      plan.onMiss?.({ spec, index, unknown: false })
+      return false
+    }
   }
   return true
 }

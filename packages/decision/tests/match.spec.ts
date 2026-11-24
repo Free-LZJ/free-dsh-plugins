@@ -91,4 +91,26 @@ describe('ruleMatches', () => {
     const { plan } = bench([])
     expect(await ruleMatches({ name: 'r', when: [] }, plan)).toBe(true)
   })
+
+  it('tells the caller which condition missed, and where', async () => {
+    // The trial run's whole value is saying *why* a rule did not match: "有条件的判为
+    // 不成立" hid whether a header was unread or a model was not consulted.
+    const { plan } = bench([condition('a', true), condition('b', false), condition('c', true)])
+    const misses: { kind: string; index: number; unknown: boolean }[] = []
+    await ruleMatches(
+      { name: 'r', when: [{ kind: 'a' }, { kind: 'b' }, { kind: 'c' }] },
+      { ...plan, onMiss: info => misses.push({ kind: info.spec.kind, index: info.index, unknown: info.unknown }) },
+    )
+    expect(misses).toEqual([{ kind: 'b', index: 1, unknown: false }])
+  })
+
+  it('marks a missing condition kind as unknown in the miss report', async () => {
+    const { plan } = bench([condition('a', true)])
+    const misses: { kind: string; unknown: boolean }[] = []
+    await ruleMatches(
+      { name: 'r', when: [{ kind: 'a' }, { kind: 'missing' }] },
+      { ...plan, onMiss: info => misses.push({ kind: info.spec.kind, unknown: info.unknown }) },
+    )
+    expect(misses).toEqual([{ kind: 'missing', unknown: true }])
+  })
 })
