@@ -154,6 +154,14 @@ export class ConsoleHost extends Service {
   /** Browsers currently streaming events; the channels that need a page consult it. */
   readonly presence = new PresenceGate()
   private prefs: ConsolePrefs = emptyPrefs()
+  /**
+   * Loader 配置行给的布局默认值。
+   *
+   * 与 {@link layout} 分开：这一份只在用户没点过布局时起作用，配置行改了就跟着变
+   * （见 {@link applyConfig}），而用户点过之后以偏好为准。
+   */
+  private configLayout: ConsoleLayout
+  /** 当前生效的布局：偏好里有就用偏好，没有就用配置行的默认值。 */
   private layout: ConsoleLayout
   private revision = 0
   /**
@@ -208,12 +216,15 @@ export class ConsoleHost extends Service {
    */
   constructor(ctx: Context, private readonly options: ConsoleHostOptions) {
     super(ctx, 'console')
-    this.layout = options.layout()
+    this.configLayout = options.layout()
+    this.layout = this.configLayout
     this.tasks = options.tasks
     // 偏好与记录一起读：重启后的第一次 `state()` 就该是完整的那一屏，而不是先
     // 显示空队列、再被异步读回来的条目替换一次。
     this.ready = Promise.all([readPrefs(options.homeDir), readRecords(options.homeDir)]).then(([saved, records]) => {
       this.prefs = saved
+      // 布局可能在读盘之前就点过：那时用的还是配置行的默认值，读回来才是用户的。
+      this.layout = saved.layout ?? this.configLayout
       this.restore(records)
       this.bump()
     })
@@ -306,7 +317,7 @@ export class ConsoleHost extends Service {
       createdAt: Date.now(),
     }
     const delivered: string[] = []
-    for (const id of this.options.channels()) {
+    for (const id of this.selectedChannels()) {
       const channel = this.registry.get(id)
       if (channel === undefined || !channel.plan(envelope)) continue
       try {
@@ -630,11 +641,50 @@ export class ConsoleHost extends Service {
 
   /**
    * Follow a live configuration change (the Loader row is re-applied).
+   *
+   * 配置行是**默认值**，不是覆盖：用户手动改 YAML 时应该当场看到效果，所以这一
+   * 次把「点过的布局」作废，之后仍以配置行为准（下次点击再写回偏好）。
    * @param layout - the new saved layout.
    */
   applyConfig(layout: ConsoleLayout): void {
+    this.configLayout = layout
+    if (this.prefs.layout !== undefined) {
+      const { layout: _dropped, ...rest } = this.prefs
+      this.prefs = rest
+      // 清掉的偏好也要落盘，否则重启后那份作废的点击又回来了。
+      void writePrefs(this.options.homeDir, rest).catch((error: unknown) => {
+        this.ctx.logger.warn(`console: saving preferences failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+    }
     this.layout = layout
     this.bump()
+  }
+
+  /**
+   * Remember the layout the user picked.
+   * @param layout - the chosen layout.
+   */
+  async setLayout(layout: ConsoleLayout): Promise<void> {
+    if (this.layout === layout) return
+    this.layout = layout
+    await this.save({ ...this.prefs, layout })
+  }
+
+  /**
+   * Remember the channels the user switched on.
+   * @param channels - the channel ids to deliver through, at least one.
+   */
+  async setChannels(channels: readonly string[]): Promise<void> {
+    if (channels.length === 0) throw new Error('at least one notification channel must stay enabled')
+    await this.save({ ...this.prefs, channels: [...channels] })
+  }
+
+  /**
+   * The channel selection in force: the user's choice, else the Loader row's default.
+   * @returns the channel ids to deliver through.
+   */
+  private selectedChannels(): readonly string[] {
+    return this.prefs.channels ?? this.options.channels()
   }
 
   /**
@@ -642,7 +692,7 @@ export class ConsoleHost extends Service {
    * @returns every registered channel with its configured state.
    */
   private channelInfos(): ChannelInfo[] {
-    const enabled = this.options.channels()
+    const enabled = this.selectedChannels()
     return this.registry.list().map((channel) => ({
       id: channel.id,
       enabled: enabled.includes(channel.id),

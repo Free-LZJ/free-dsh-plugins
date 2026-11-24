@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConsoleHost } from '../src/console-host.ts'
+import type { ConsoleLayout } from '../src/protocol.ts'
 import { STATE_DIR } from '../src/store.ts'
 
 /** Homes created by one test, removed afterwards. */
@@ -36,13 +37,14 @@ afterEach(async () => {
 /**
  * Build a host over a temporary home.
  * @param root - the directory the preferences live below.
+ * @param config - the Loader row's defaults, when a test needs more than one.
  * @returns the host.
  */
-function bench(root: string): ConsoleHost {
+function bench(root: string, config: { channels?: () => string[]; layout?: () => ConsoleLayout } = {}): ConsoleHost {
   return new ConsoleHost(new Context(), {
     homeDir: root,
-    channels: () => ['inapp'],
-    layout: () => 'grid',
+    channels: config.channels ?? (() => ['inapp']),
+    layout: config.layout ?? (() => 'grid'),
   })
 }
 
@@ -164,6 +166,81 @@ describe('preferences on disk', () => {
     const second = bench(root)
     await second.ready
     expect(second.state().currentView).toBe('focus')
+  })
+
+  it('remembers the layout across a restart', async () => {
+    // 点了刷新就回默认值，和设置行的承诺不符：用户点过的布局要活过重启。
+    const root = await home()
+    await bench(root).setLayout('list')
+
+    const second = bench(root)
+    await second.ready
+    expect(second.state().layout).toBe('list')
+  })
+
+  it('falls back to the configured layout when the saved one is unusable', async () => {
+    const root = await home()
+    await mkdir(join(root, STATE_DIR), { recursive: true })
+    await writeFile(join(root, STATE_DIR, 'prefs.json'), JSON.stringify({ pinned: [], layout: 'timeline' }), 'utf8')
+    const host = bench(root, { layout: () => 'compact' })
+    await host.ready
+    expect(host.state().layout).toBe('compact')
+  })
+
+  it('remembers the channel selection and delivers through it', async () => {
+    // 选中的渠道只改内存的话，重启后该走的渠道又全回来了——而且发不受影响才叫真的记住。
+    const root = await home()
+    const delivered: string[] = []
+    const first = bench(root, { channels: () => ['inapp', 'sound'] })
+    for (const id of ['inapp', 'sound']) {
+      first.channels.register({ id, plan: () => true, deliver: () => Promise.resolve(true) })
+    }
+    await first.setChannels(['sound'])
+
+    const second = bench(root, { channels: () => ['inapp', 'sound'] })
+    for (const id of ['inapp', 'sound']) {
+      second.channels.register({
+        id,
+        plan: () => true,
+        deliver: () => {
+          delivered.push(id)
+          return Promise.resolve(true)
+        },
+      })
+    }
+    await second.ready
+    expect(second.state().availableChannels).toEqual([
+      { id: 'inapp', enabled: false },
+      { id: 'sound', enabled: true },
+    ])
+    await second.notify({ title: '只走声音' })
+    expect(delivered).toEqual(['sound'])
+  })
+
+  it('refuses a selection that would switch every channel off', async () => {
+    const host = bench(await home())
+    await expect(host.setChannels([])).rejects.toThrow('at least one notification channel must stay enabled')
+  })
+
+  it('lets a live config change drop the click it replaces', async () => {
+    // 配置行是默认值：手改 YAML 应该当场生效，那份过时的点击不能留在盘上。
+    const root = await home()
+    await bench(root).setLayout('list')
+
+    const second = bench(root)
+    await second.ready
+    expect(second.state().layout).toBe('list')
+    second.applyConfig('compact')
+    expect(second.state().layout).toBe('compact')
+
+    await vi.waitFor(async () => {
+      const raw = JSON.parse(await readFile(join(root, STATE_DIR, 'prefs.json'), 'utf8')) as { layout?: string }
+      expect(raw.layout).toBeUndefined()
+    })
+    // 重启后仍读配置行（已经改成 compact），而不是那份被作废的点击。
+    const third = bench(root, { layout: () => 'compact' })
+    await third.ready
+    expect(third.state().layout).toBe('compact')
   })
 
   it('drops a view a newer build wrote, instead of showing no page at all', async () => {
