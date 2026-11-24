@@ -541,12 +541,10 @@ async function executeFlow(flow, deps, progress?: FlowProgress): Promise<FlowRes
 
 | `failure` | 行为 |
 |---|---|
-| `config` | 该节点失败，**中止整条图**（配置错了，继续跑只会更乱） |
-| `transient` | 该节点失败，其余分支继续；`retry` 节点可包住它重试 |
-| `fatal` | 中止 |
+| `config` / `fatal` / `transient` | 该节点失败，**失败即停**：这一轮不再派发任何节点，整轮 `failed`；性质经 `FlowResult.failure` 交给父图（子工作流失败时父图看到的是真实原因，不再一律记成 `config`） |
 | 无 failure | 按 `transient` |
 
-失败节点仍落记录；汇总状态 `partial`。
+`retry` 节点包住会失败的节点时，重试在它内部进行，用尽后这次失败才算到链上。失败节点仍落记录（`ok:false` + `failure` + `detail`），看板据此标红并指出断在哪一格。`partial` 不进任务状态，只留在旧记录与 `runs[].status` 里（到期动作批次中「有动作没成」）。
 
 ### 9. 与延迟/撤销/建议的关系
 

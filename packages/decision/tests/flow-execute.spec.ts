@@ -326,19 +326,48 @@ describe('executeFlow：循环', () => {
     }
     const result = await executeFlow(flow, { taskId: 't', runId: 'r', event: {} }, deps)
     expect(result.status).toBe('failed')
+    // 失败即停之后没有后续节点补说明：循环体里为什么挂必须由 failureDetail 带出来，
+    // 否则看板只剩「第 1 轮失败：failed」。
+    expect(result.failureDetail).toBe('第 1 轮失败：炸了')
   })
 })
 
 describe('executeFlow：失败', () => {
-  it('transient 失败仍走后续节点，整轮记 partial', async () => {
+  it('transient 失败也停在这一格：后续节点不跑，整轮记 failed', async () => {
     const { deps, records } = harness([
       fakeNode('boom', async () => ({ ok: false, detail: '炸了', failure: 'transient' })),
-      fakeNode('after', async () => ({ ok: true, detail: '照跑' })),
+      fakeNode('after', async () => ({ ok: true, detail: '不该跑' })),
     ])
     const result = await executeFlow(chain('boom', 'after'), { taskId: 't', runId: 'r', event: {} }, deps)
-    expect(result.status).toBe('partial')
-    expect(records.map(r => r.nodeId)).toEqual(['n0', 'n1'])
+    expect(result.status).toBe('failed')
+    // 失败的性质要原样上报：它决定看板给什么补救建议。
+    expect(result.failure).toBe('transient')
+    // 原话也要上报：父图（子工作流/循环体）只能靠它说清为什么挂。
+    expect(result.failureDetail).toBe('炸了')
+    // 只跑到失败那一格，等于整条链停在那儿等人看——而不是「跑完了但有一行红的」。
+    expect(records.map(r => r.nodeId)).toEqual(['n0'])
     expect(records[0]?.failure).toBe('transient')
+  })
+
+  it('失败即停：串行链上中间失败，后面的节点一个都不跑', async () => {
+    const { deps, records } = harness([
+      fakeNode('one', async () => ({ ok: true, detail: '一步' })),
+      fakeNode('boom', async () => ({ ok: false, detail: '二步炸了', failure: 'transient' })),
+      fakeNode('three', async () => ({ ok: true, detail: '不该跑' })),
+    ])
+    const result = await executeFlow(chain('one', 'boom', 'three'), { taskId: 't', runId: 'r', event: {} }, deps)
+    expect(result.status).toBe('failed')
+    expect(records.map(r => r.nodeId)).toEqual(['n0', 'n1'])
+  })
+
+  it('失败即停也适用于子工作流：子图失败，父图停在调用那一格', async () => {
+    const { deps, records } = harness([
+      fakeNode('call', async () => ({ ok: false, detail: '子流程没跑通', failure: 'transient' })),
+      fakeNode('after', async () => ({ ok: true, detail: '不该跑' })),
+    ])
+    const result = await executeFlow(chain('call', 'after'), { taskId: 't', runId: 'r', event: {} }, deps)
+    expect(result.status).toBe('failed')
+    expect(records.map(r => r.nodeId)).toEqual(['n0'])
   })
 
   it('config 失败中止整轮，后续节点不跑', async () => {
@@ -349,6 +378,7 @@ describe('executeFlow：失败', () => {
     const result = await executeFlow(chain('bad', 'after'), { taskId: 't', runId: 'r', event: {} }, deps)
     expect(result.status).toBe('failed')
     expect(records.map(r => r.nodeId)).toEqual(['n0'])
+    expect(result.failureDetail).toBe('配置错了')
   })
 
   it('未注册的节点类型记 config 失败', async () => {
@@ -356,6 +386,7 @@ describe('executeFlow：失败', () => {
     const result = await executeFlow(chain('nope'), { taskId: 't', runId: 'r', event: {} }, deps)
     expect(result.status).toBe('failed')
     expect(records[0]?.detail).toContain('没有注册')
+    expect(result.failureDetail).toContain('没有注册')
   })
 
   it('禁用的节点被跳过，但它的出边照走', async () => {

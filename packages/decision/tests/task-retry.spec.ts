@@ -92,7 +92,7 @@ describe('重跑失败的任务（引擎层）', () => {
     await engine.emit({ type: 'fake.a', source: 'fake', payload: {} } as never)
     await engine.flush()
     const first = engine.view().tasks[0]
-    expect(first?.status).toBe('partial')
+    // 失败即停：这条链以 failed 收场，不是「部分成功」。
     expect(first?.nodes.some(node => node.detail === '网络抽风')).toBe(true)
 
     state.ok = true
