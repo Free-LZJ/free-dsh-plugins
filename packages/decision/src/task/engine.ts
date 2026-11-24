@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
-import { parseDocument as parseYaml } from 'yaml'
+import { isMap, isSeq, parseDocument as parseYaml, type Document, type YAMLMap, type YAMLSeq } from 'yaml'
 import type { DecisionConfigBase, RuleVocabulary } from '../config.ts'
 import { DEFAULT_DECISION_CONFIG, isRecord } from '../config.ts'
 import type { ActionSpecLike, ConditionSpecLike } from '../registry.ts'
@@ -1123,7 +1123,17 @@ export class TaskEngine {
   }): Promise<TaskEdit> {
     // 一规则一文件：写到**这个节点所在的那个文件**去。
     const located = this.locateFlow(input.nodeId, input.flowId)
-    const path = located?.path ?? this.rulesPath
+    // 定位不到就直说，别退回 `rules.yml`：那份文件里若正好有同 id 的节点，
+    // 「保存」会写进另一份文件，看起来是改好了、其实改的是别人的图。
+    if (located === undefined) {
+      return {
+        ok: false,
+        message: input.flowId === undefined
+          ? `找不到节点「${input.nodeId}」所属的图`
+          : `「${input.flowId}」里找不到节点「${input.nodeId}」`,
+      }
+    }
+    const path = located.path
     let raw = ''
     try { raw = readFileSync(path, 'utf8') } catch { raw = '' }
     if (raw === '') return { ok: false, message: `读不到规则文件：${path}` }
@@ -1167,7 +1177,7 @@ export class TaskEngine {
 
     // 保存前把「改完的这张图」完整解析一遍：声明对不上就不落盘，别让坏图进文件。
     const text = doc.toString()
-    const checked = this.checkFlowText(text, input.flowId ?? located?.flow.id)
+    const checked = this.checkFlowText(text, input.flowId ?? located.flow.id)
     if (!checked.ok) return { ok: false, message: checked.message }
 
     await writeTextFile(path, text)
@@ -1361,6 +1371,8 @@ export class TaskEngine {
     const nodeId = this.freeNodeId(doc, flowIndex, input.type)
     // 新节点继承 after 原来的出路；after 随后只指向新节点。
     const inherited = after === undefined ? [] : (plainNodes[afterIndex]?.out ?? [])
+    const afterItem = after === undefined ? undefined : items[afterIndex]
+    const afterOut = afterItem !== undefined && isMap(afterItem) ? afterItem.get('out', true) : undefined
     const spec: Record<string, unknown> = {
       id: nodeId,
       type: input.type,
@@ -1369,13 +1381,20 @@ export class TaskEngine {
       ...(input.config === undefined || Object.keys(input.config).length === 0 ? {} : { config: input.config }),
       ...(inherited.length === 0 ? {} : { out: inherited }),
     }
-    items.splice(afterIndex + 1, 0, spec)
-    if (after !== undefined) {
-      // 两种形状的路径不一样：一图一文件时节点在根上，没有 `flows` 这一层。
-      const outAt = flowIndex < 0
-        ? ['nodes', afterIndex, 'out']
-        : ['flows', flowIndex, 'nodes', afterIndex, 'out']
-      doc.setIn(outAt, [{ to: nodeId }])
+    const inserted = doc.createNode(spec) as unknown as YAMLMap
+    // 出路是**整条 YAML 边搬到新节点上**，不是复制成普通对象再序列化。
+    // 边是可以有注释的（「第一条：给甲方看」），复制出来注释就留在原地，
+    // 被新插的那条边顶掉，等于替人删了注释。
+    if (isSeq(afterOut) && afterOut.items.length > 0) {
+      const moved = doc.createNode([]) as unknown as YAMLSeq
+      moved.items.push(...afterOut.items)
+      inserted.set('out', moved)
+      afterOut.items.splice(0, afterOut.items.length, doc.createNode({ to: nodeId }) as unknown as never)
+    }
+    items.splice(afterIndex + 1, 0, inserted)
+    // after 原本没有出路：补一条指向新节点的。
+    if (after !== undefined && afterItem !== undefined && isMap(afterItem) && !isSeq(afterOut)) {
+      afterItem.set('out', doc.createNode([{ to: nodeId }]))
     }
 
     // **写回它所在的那个文件**。写死 `rules.yml` 的话，一图一文件模式下新节点会落进
@@ -1655,11 +1674,15 @@ export class TaskEngine {
 
   /**
    * 删掉一个节点，并把它的入边接到它的出边——删掉一步不该让流程断在这里。
+   *
+   * `flowId` 要带上：`start` / `end` 这类 id 每张图都有，只按 id 找会命中**第一张**
+   * 有这样的节点的图，于是点 A 图的删除，改掉的是 B 图的文件。
    * @param nodeId - 要删的节点。
+   * @param flowId - 它属于哪张图；不给时按 id 找第一张（旧行为）。
    * @returns 成功，或为什么没删成。
    */
-  async removeFlowNode(nodeId: string): Promise<TaskEdit> {
-    const loaded = this.loadFlowDoc(nodeId)
+  async removeFlowNode(nodeId: string, flowId?: string): Promise<TaskEdit> {
+    const loaded = this.loadFlowDoc(nodeId, flowId)
     if (!loaded.ok) return loaded
     const { doc, flowIndex, nodes, path } = loaded
 
@@ -2030,19 +2053,26 @@ export class TaskEngine {
 
     const fromFound = locateNode(doc, input.from)
     if (fromFound === undefined) return abort(`文件里找不到节点「${input.from}」`)
-    const plain = doc.toJS() as {
-      nodes?: { id?: string; type?: string; config?: Record<string, unknown>; out?: Record<string, unknown>[] }[]
-      flows?: { nodes?: { id?: string; type?: string; config?: Record<string, unknown>; out?: Record<string, unknown>[] }[] }[]
-    }
-    const single = fromFound.flowIndex < 0
-    const nodes = single ? (plain.nodes ?? []) : (plain.flows?.[fromFound.flowIndex]?.nodes ?? [])
+    // **只动下面这两个 YAML 节点**：把整段 `nodes` 换成 `doc.toJS()` 出来的普通对象
+    // 会把文件里所有的注释、锚点和键序一起抹平——而这些文件是给人读的，界面上每建一条
+    // 规则就丢一批注释，等于把人写的文档吃掉。
+    const nodesSeqRaw = fromFound.flowIndex < 0
+      ? doc.get('nodes')
+      : doc.getIn(['flows', fromFound.flowIndex, 'nodes'])
+    if (!isSeq(nodesSeqRaw)) return abort('这张图的 nodes 不是一个列表')
+    const nodesSeq = nodesSeqRaw as YAMLSeq
+    /** 读语义用普通对象：YAML 节点上读不到字段。 */
+    const nodes = (nodesSeq.toJS(doc) as unknown[]).map(item => (typeof item === 'object' && item !== null ? item : {}) as {
+      id?: string
+      type?: string
+      out?: Record<string, unknown>[]
+    })
     const fromIndex = nodes.findIndex(item => item.id === input.from)
     if (fromIndex < 0) return abort(`文件里找不到节点「${input.from}」`)
 
     // 新节点排在最末的 `end` 之前，读起来比塞在末尾自然。
     const endIndex = nodes.findIndex(item => item.type === 'end')
     const insertAt = endIndex < 0 ? nodes.length : endIndex
-    nodes.splice(insertAt, 0, { id: nodeId, type: 'workflow', config: { workflow: ruleId }, out: [{ to: 'end' }] })
 
     const edges = [...(nodes[fromIndex]?.out ?? [])]
     /**
@@ -2054,14 +2084,25 @@ export class TaskEngine {
      */
     const firstCatchAll = edges.findIndex(edge => (Array.isArray(edge['when']) ? edge['when'] : []).length === 0)
     const edgeIndex = firstCatchAll < 0 ? edges.length : firstCatchAll
-    edges.splice(edgeIndex, 0, {
+    const edge = {
       to: nodeId,
       ...(input.when === undefined || input.when.length === 0 ? {} : { when: input.when }),
-    })
-    nodes[fromIndex] = { ...nodes[fromIndex], out: edges }
+    }
 
-    const nodesAt = (): (string | number)[] => (single ? ['nodes'] : ['flows', fromFound.flowIndex, 'nodes'])
-    doc.setIn(nodesAt(), nodes)
+    // 1) 插入新节点：`splice` 进 YAML 的 items，别的节点连注释一起原样留着。
+    nodesSeq.items.splice(
+      insertAt,
+      0,
+      doc.createNode({ id: nodeId, type: 'workflow', config: { workflow: ruleId }, out: [{ to: 'end' }] }) as unknown as YAMLMap,
+    )
+    // 新节点插在 `from` 前面时，它的下标要往后挪一格。
+    const fromItemIndex = insertAt <= fromIndex ? fromIndex + 1 : fromIndex
+    const fromItem = nodesSeq.items[fromItemIndex]
+    if (!isMap(fromItem)) return abort(`节点「${input.from}」在文件里不是一个映射`)
+    // 2) 只往 `from` 的 `out` 里插这一条边：整段换掉会连同它的注释一起丢。
+    const outSeq = fromItem.get('out', true)
+    if (isSeq(outSeq)) outSeq.items.splice(edgeIndex, 0, doc.createNode(edge) as unknown as never)
+    else fromItem.set('out', doc.createNode([edge]))
     await writeTextFile(located.path, doc.toString())
     await this.reloadRules()
     return { ok: true, nodeId, edgeIndex }
@@ -2116,6 +2157,15 @@ export class TaskEngine {
     readonly path: string
   } | { readonly ok: false; readonly message: string } {
     const located = this.locateFlow(nodeId, flowId)
+    // 点名了节点/图却哪儿都找不到时**不能退回 rules.yml**：那份文件里通常没有这张图，
+    // 于是要么报一句「没有流程图」把真正的原因（名字写错了）盖掉，要么更糟——真在
+    // rules.yml 里改了一张同名的图。宁可在这里说清楚。
+    if (located === undefined) {
+      if (flowId !== undefined) {
+        return { ok: false, message: nodeId === undefined ? '没有这张图：' + flowId : '「' + flowId + '」里找不到节点「' + nodeId + '」' }
+      }
+      if (nodeId !== undefined) return { ok: false, message: '找不到节点「' + nodeId + '」所属的图' }
+    }
     const path = located?.path ?? this.rulesPath
     let raw = ''
     try {
@@ -2227,14 +2277,8 @@ export class TaskEngine {
   }
 }
 
-/** yaml 的文档对象，只取这里用到的形状。 */
-type YamlDoc = {
-  readonly errors: readonly { readonly message?: string }[]
-  getIn: (path: (string | number)[]) => unknown
-  setIn: (path: (string | number)[], value: unknown) => unknown
-  toJS: () => unknown
-  toString: () => string
-}
+/** yaml 的文档对象。取真类型而不是手写子集：`toJS()` 这类方法要文档参数，子集写不对。 */
+type YamlDoc = Document
 
 /** yaml 的序列节点。 */
 type YamlSeq = { readonly items: readonly unknown[] }

@@ -3046,7 +3046,9 @@ export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn
                               onChange={(event) => {
                                 const to = event.target.value
                                 if (to === edge.to) return
-                                void triage.relinkFlowEdge({ from: node.id, index, to }).then((result) => {
+                                void triage
+                                  .relinkFlowEdge({ from: node.id, index, to, ...(flow === undefined ? {} : { flowId: flow.id }) })
+                                  .then((result) => {
                                   if (!result.ok) {
                                     setFailure(result.message ?? '没有改成功')
                                     return
@@ -3120,7 +3122,9 @@ export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn
                               type='button'
                               title='删掉这条出边'
                               onClick={() => {
-                                void triage.relinkFlowEdge({ from: node.id, index }).then((result) => {
+                                void triage
+                                  .relinkFlowEdge({ from: node.id, index, ...(flow === undefined ? {} : { flowId: flow.id }) })
+                                  .then((result) => {
                                   if (!result.ok) {
                                     setFailure(result.message ?? '没有删掉')
                                     return
@@ -3256,7 +3260,7 @@ export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn
                       type='button'
                       onClick={() => {
                         setConfirmingDelete(undefined)
-                        void triage.removeFlowNode(node.id).then((result) => {
+                        void triage.removeFlowNode(node.id, flow?.id).then((result) => {
                           if (!result.ok) {
                             setFailure(result.message ?? '没有删掉')
                             return

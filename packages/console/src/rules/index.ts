@@ -351,19 +351,23 @@ export function registerRulesRoutes(ctx: Context, host: RulesRouteHost): void {
           return { ok: false, error: 'from and index are required' }
         }
         const to = textOf(body, 'to')
+        const flowId = textOf(body, 'flowId')
         return {
           ok: true,
           command: engine => engine.relinkFlowEdge({
             from,
             index,
             ...(to === undefined ? {} : { to }),
+            ...(flowId === undefined ? {} : { flowId }),
           }),
         }
       }
       if (record['action'] === 'remove') {
         const nodeId = textOf(body, 'nodeId')
         if (nodeId === undefined) return { ok: false, error: 'nodeId must not be empty' }
-        return { ok: true, command: engine => engine.removeFlowNode(nodeId) }
+        // 同上：`start` / `end` 每张图都有，不带 flowId 会删到另一张图里去。
+        const flowId = textOf(body, 'flowId')
+        return { ok: true, command: engine => engine.removeFlowNode(nodeId, flowId) }
       }
       if (record['action'] !== 'add') return { ok: false, error: 'action must be add or remove' }
       const type = textOf(body, 'type')
