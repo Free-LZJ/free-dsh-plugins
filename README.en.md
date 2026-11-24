@@ -25,6 +25,7 @@
 | [`@free-lzj/dsh-decision`](packages/decision/README.md) | `0.2.0` | **A library, not a plugin** (no `dsh plugin add`): the source-agnostic decision core — `DecisionEngine` owns the rule file, the condition/action registries, hit records and the undo window. Connectors depend on it; the workbench holds its instance. |
 | [`@free-lzj/dsh-mail`](packages/mail/README.md) | `0.4.0` | A mail panel: read / search / flag / move / delete (**no sending**). It is also the **mail I/O provider** (`ctx.mail`). It brings **rule-based triage**: each new message is routed by headers / regex / attachments / model judgement into mark read, move, open a session, run a script, call MCP or send HTTP, with a **run history and undo** — the rule state and the page live in the workbench; this package is a connector that registers its own conditions and actions. With the workbench installed it lists there instead of taking a sidebar row of its own |
 | [`@free-lzj/dsh-worktree`](packages/worktree/README.md) | `0.5.0` | **Worktree manager**: every checkout, grouped **by repository**, with the checkout directory configurable (default `<repo>/.agents/worktrees`) and a "fetch upstream before creating" switch; a control in the Session title bar and the New Session row opens a session inside a fresh checkout, and existing ones can be entered or removed (**any** checkout Git has registered, not only the ones this plugin made). The original checkout stays untouched; the layout matches the official "Git Worktrees" bundle |
+| [`@free-lzj/dsh-browser-use`](packages/browser-use/README.md) | `0.1.2` | @-mention a **tab you already have open in your own browser**, then let the agent read it, click it, fill it, upload/download, and watch its console and network — not a fresh clean window: BrowserSkill's extension carries your existing login. The package embeds the full BrowserSkill toolset (`bsk_session` / `bsk_page` / `bsk_inspect` / `bsk_interact` / `bsk_tabs` / `bsk_assist`, exposed as `mcp__browser-skill__*`) and a `browser-use` skill, so you do not also need the `browser-skill` skill; "add a new kind of @-mentionable thing" is just another provider on the Host side |
 
 Each package's install steps, configuration fields, panel details and known limitations live in its own README (linked above). What follows is what the packages share, and how this repository itself is developed.
 
@@ -126,12 +127,13 @@ A pnpm monorepo: one directory under `packages/*` is one package.
 | [`packages/console`](packages/console) | `@free-lzj/dsh-console` (workbench home + notification hub + built-in DSH connector and capability catalog) |
 | [`packages/mail`](packages/mail) | `@free-lzj/dsh-mail` (mail panel, the mail I/O service, and rule-based triage) |
 | [`packages/worktree`](packages/worktree) | `@free-lzj/dsh-worktree` (worktree manager: settings, per-repository groups, create, enter, remove) |
+| [`packages/browser-use`](packages/browser-use) | `@free-lzj/dsh-browser-use` (@-mention an open tab + the embedded BrowserSkill toolset and skill) |
 
 ```sh
 pnpm install
 pnpm run typecheck   # every package, both halves
 pnpm run build       # tsc for types, tsdown for lib/index.js (Node half) and lib/client.js (browser half)
-pnpm run test        # vitest: 105 spec files / 1266 tests (one skipped on Windows)
+pnpm run test        # vitest: 131 spec files / 1529 tests (one skipped on Windows)
 ```
 
 Build before testing: the artifacts have contract specs of their own (registration id, the `dsh.client` declaration, `exports["./client"]`, that nothing in the browser entry takes a value from the Host half, and that `console`'s contract artifact stays an inlinable plain module), and one of them reports as skipped without `lib/`.
