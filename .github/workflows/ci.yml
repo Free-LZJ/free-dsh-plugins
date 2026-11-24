@@ -21,6 +21,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # 发版脚本与两份根 README 的版本表必须对得上；失败信息会直接指出哪个包不一致。
+      - run: node scripts/versions.mjs check
       - run: pnpm run typecheck
       - run: pnpm run build
       - run: pnpm run test
