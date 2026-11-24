@@ -285,10 +285,10 @@ export interface TriageSource {
   addFlowScaffold(flowId: string): Promise<TriageResult>
   /** 把所有缺端点的子工作流一次补齐（逐张先备份）。 */
   scaffoldFlows(): Promise<TriageResult>
-  /** 删一个节点，入边接到它的出边。 */
-  removeFlowNode(nodeId: string): Promise<TriageResult>
+  /** 删一个节点，入边接到它的出边。`flowId` 要带上：`start` / `end` 每张图都有，只按 id 找会删到别的图。 */
+  removeFlowNode(nodeId: string, flowId?: string): Promise<TriageResult>
   /** 改一条出边指向谁；to 省略就是删掉这条边。 */
-  relinkFlowEdge(input: { from: string; index: number; to?: string }): Promise<TriageResult>
+  relinkFlowEdge(input: { from: string; index: number; to?: string; flowId?: string }): Promise<TriageResult>
   /** 挪一条出边：分支按顺序判定，顺序即优先级。 */
   moveFlowEdge(input: { from: string; index: number; direction: 'up' | 'down'; flowId?: string }): Promise<TriageResult>
   /** 新增一条出边：从 A 连到 B，可选带条件。 */
@@ -397,7 +397,8 @@ export function createTriageSource(): TriageSource {
       await write('/flow/node', { action: 'newFlow', name, ...(connector === undefined ? {} : { connector }) }),
     addFlowScaffold: async (flowId) => await write('/flow/node', { action: 'scaffold', flowId }),
     scaffoldFlows: async () => await write('/flow/node', { action: 'scaffold' }),
-    removeFlowNode: async (nodeId) => await write('/flow/node', { action: 'remove', nodeId }),
+    removeFlowNode: async (nodeId, flowId) =>
+      await write('/flow/node', { action: 'remove', nodeId, ...(flowId === undefined ? {} : { flowId }) }),
     relinkFlowEdge: async (input) => await write('/flow/node', { action: 'link', ...input }),
     moveFlowEdge: async (input) => await write('/flow/node', { action: 'order', ...input }),
     addFlowEdge: async (input) => await write('/flow/node', { action: 'connect', ...input }),

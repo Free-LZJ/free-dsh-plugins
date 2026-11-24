@@ -84,6 +84,8 @@ interface Engaged {
   readonly flowParams: { flowId: string; params: readonly { name: string }[] }[]
   readonly addedNodes: { type: string; after?: string; flowId?: string }[]
   readonly addedRules: { flowId: string; from: string; name: string; when?: readonly Readonly<Record<string, unknown>>[] }[]
+  readonly removedNodes: { nodeId: string; flowId?: string }[]
+  readonly relinkedEdges: { from: string; index: number; to?: string; flowId?: string }[]
   readonly tests: { accountId: string; folder: string; uid: number }[]
   readonly since: (string | undefined)[]
 }
@@ -134,7 +136,7 @@ function taskFixture(): Task {
 function bench(overrides: Partial<RulesEngine> = {}): Bench {
   const routes = new Map<string, Handler>()
   const written: string[] = []
-  const engaged: Engaged = { enabled: [], conditions: [], priority: [], undo: [], acked: [], tests: [], since: [], flowSaves: [], flowParams: [], addedNodes: [], addedRules: [] }
+  const engaged: Engaged = { enabled: [], conditions: [], priority: [], undo: [], acked: [], tests: [], since: [], flowSaves: [], flowParams: [], addedNodes: [], addedRules: [], removedNodes: [], relinkedEdges: [] }
   const engine: RulesEngine = {
     rules: () => VIEW,
     setEnabled: (ruleId, enabled) => {
@@ -175,8 +177,8 @@ function bench(overrides: Partial<RulesEngine> = {}): Bench {
       return Promise.resolve({ ok: true })
     },
     addFlowNode: (input) => { engaged.addedNodes.push(input); return Promise.resolve({ ok: true }) },
-    removeFlowNode: () => Promise.resolve({ ok: true }),
-    relinkFlowEdge: () => Promise.resolve({ ok: true }),
+    removeFlowNode: (nodeId, flowId) => { engaged.removedNodes.push({ nodeId, ...(flowId === undefined ? {} : { flowId }) }); return Promise.resolve({ ok: true }) },
+    relinkFlowEdge: (input) => { engaged.relinkedEdges.push(input); return Promise.resolve({ ok: true }) },
     moveFlowEdge: () => Promise.resolve({ ok: true }),
     addFlowEdge: () => Promise.resolve({ ok: true }),
     saveFlowEdge: () => Promise.resolve({ ok: true }),
@@ -306,6 +308,22 @@ describe('the rule engine’s routes', () => {
     const res = await write(route, RULES_FLOW_NODE_PATH, { action: 'add', type: 'llm', flowId: 'mail-new' })
     expect(res.status).toBe(200)
     expect(route.engaged.addedNodes).toEqual([{ type: 'llm', flowId: 'mail-new' }])
+  })
+
+  it('passes the flow id along when deleting a node', async () => {
+    // 同上的另一面：`end` / `start` 这类 id 每张图都有，只按 nodeId 删会命中第一张。
+    const route = bench()
+    const res = await write(route, RULES_FLOW_NODE_PATH, { action: 'remove', nodeId: 'end', flowId: 'mail-new' })
+    expect(res.status).toBe(200)
+    expect(route.engaged.removedNodes).toEqual([{ nodeId: 'end', flowId: 'mail-new' }])
+  })
+
+  it('passes the flow id along when relinking an edge', async () => {
+    // 改边目标同样按 from 找图：`route` 在两张图里都叫这个名字。
+    const route = bench()
+    const res = await write(route, RULES_FLOW_NODE_PATH, { action: 'link', from: 'route', index: 0, to: 'end', flowId: 'mail-new' })
+    expect(res.status).toBe(200)
+    expect(route.engaged.relinkedEdges).toEqual([{ from: 'route', index: 0, to: 'end', flowId: 'mail-new' }])
   })
 
   it('carries the conditions when creating a rule', async () => {
