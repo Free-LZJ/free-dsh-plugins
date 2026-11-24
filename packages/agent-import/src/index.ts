@@ -393,6 +393,8 @@ async function buildGeneration(ctx: Context, spec: ImportSpec, importSkills: boo
       servers = mounted.fibers
       serverReports = mounted.servers
       notes.push(...mounted.notes)
+    } else {
+      notes.push('mcp import is disabled by the mcp setting')
     }
     const skillRoots = spec.skills ? readSkillRoots(spec, context) : []
     if (spec.skills && spec.skillAutoImport && importSkills) {
