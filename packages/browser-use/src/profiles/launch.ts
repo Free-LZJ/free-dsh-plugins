@@ -232,7 +232,13 @@ export class BrowserProfileHost {
     throw new Error(
       `浏览器已启动（pid ${pid}，profile ${profileDir}），但扩展在 ${Math.round(this.waitMs / 1000)}s 内没连上 daemon。` +
         `常见原因：扩展目录 ${this.extensionDir} 不是可加载的解压扩展，或被浏览器策略禁止加载。` +
-        `可以用 browser_profile_close 传 pid 关掉它。`,
+        `可以用 browser_profile_close 传 pid 关掉它。` +
+        // Chrome 137 起 `--load-extension` 被移除，品牌版 Chrome 会直接忽略它：
+        // 用户照着「重新装一遍扩展目录」折腾也没用，得先把这条通道换掉。
+        (channel.id === 'chrome'
+          ? `另外：Chrome 137 起不再支持 --load-extension 加载解压扩展，这条路径在新版 Chrome 上必然连不上；` +
+            `请改用 Edge 通道（默认首选），或换用仍支持该开关的 Chrome for Testing。`
+          : ''),
     )
   }
 
@@ -336,7 +342,11 @@ export class BrowserProfileHost {
     const candidates = channel.candidates(this.platform)
     const found = candidates.find(candidate => this.exists(candidate))
     if (!found) {
-      throw new Error(`${channel.label} 没装：找过 ${candidates.join('、') || '（该平台无候选路径）'}`)
+      // 空候选不是「找过但没找到」，而是这个平台本来就没有已知位置（如 Windows 上的 Chromium）：
+      // 拼成「找过 （该平台无候选路径）」会读成一句病句。
+      throw new Error(candidates.length === 0
+        ? `${channel.label} 没装：这个平台没有已知的安装位置`
+        : `${channel.label} 没装：找过 ${candidates.join('、')}`)
     }
     return found
   }

@@ -117,6 +117,8 @@ agent 和自己的会话共享这个标签页，你能同时看见和操作。�
 
 拉起时用的扩展就是本插件自带那份（`--load-extension` 指过去），所以**不需要在新 profile 里再装一次**。
 
+**Chrome 137 起这条路径走不通**：品牌版 Chrome 已移除 `--load-extension`（实测 Chrome 157 会静默忽略它，扩展永远不会连上 daemon，30 秒后报超时），所以 `channel: "chrome"` 只对 Chrome ≤136 或 Chrome for Testing 有效；本机要用请走默认的 Edge 通道。
+
 ## 为什么不用官方的 browser-use provider
 
 dsh 有一套 `ctx.browserUse` 单槽 provider 机制，官方两个实现（Chrome DevTools MCP、Playwright MCP）都走 `@deepseek-ai/dsh-experimental-browser-use-runtime` 的 `mountSessionMcp`。
