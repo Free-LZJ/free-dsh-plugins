@@ -19,7 +19,7 @@ import { defineAction, shortSessionId } from '@free-lzj/dsh-decision'
 import type { ActionNode, ActionOutcome, ActionSpecLike, SuspendSpec, TaskContext, WaitProbe } from '@free-lzj/dsh-decision'
 import { SESSION_WAIT_PREFIX } from '../actions/session.ts'
 import {
-  describe, failure, lastAssistantText, portsOf,
+  describe, failure, lastAssistantText, portsOf, userMessage,
   type DshPorts, type DshSessionPort, type SessionQueryLike,
 } from '../ports.ts'
 
@@ -48,6 +48,8 @@ const shortId = shortSessionId
  */
 async function deliver(context: TaskContext, target: string, text: string, mode: DeliverMode): Promise<DeliverMode> {
   const sessions = portsOf(context).sessions as DshSessionPort
+  // 插话那条直接交给 agent（不经过会话端口），消息得在这里造全：宿主只认带
+  // `id` 与 `source.kind` 的消息，缺了它写进日志后整条会话读不出来。
   const source = {
     plugin: 'console',
     task: context.task.id,
@@ -59,7 +61,7 @@ async function deliver(context: TaskContext, target: string, text: string, mode:
   }
   const agent = await sessions.agent(target)
   if (agent === undefined) throw new Error('会话已经不在了')
-  const message = { role: 'user', content: [{ type: 'text', text }], source }
+  const message = userMessage(text, source)
   if (agent.steer !== undefined) {
     agent.steer(message)
     return 'steer'

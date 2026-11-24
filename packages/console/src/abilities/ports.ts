@@ -9,7 +9,9 @@
  * @module @free-lzj/dsh-console/abilities/ports
  */
 
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import type { ActionOutcome, ActionSpecLike, SessionPort, TaskConnector, TaskContext } from '@free-lzj/dsh-decision'
 
 /** 会话服务里本插件用得到的那部分。 */
@@ -72,6 +74,63 @@ export interface ToolsLike {
 }
 
 /**
+ * 宿主 `ctx.subprocess` 的真实形状。
+ *
+ * 与动作层的 `SubprocessLike` 刻意不同：宿主吃的是 `argv` + `stdio` + `graceMs`
+ * 的完整启动描述（还会先校验一遍），所以中间必须有一层适配（`subprocessPortOf`）。
+ */
+export interface HostSubprocessLike {
+  spawn(spec: {
+    readonly argv: readonly string[]
+    readonly cwd: string
+    readonly stdio: {
+      readonly stdin: 'ignore'
+      readonly stdout: { readonly maxBytes: number }
+      readonly stderr: { readonly maxBytes: number }
+    }
+    readonly graceMs: number
+  }): HostProcessHandle | Promise<HostProcessHandle>
+}
+
+/** 宿主 `spawn` 返回的句柄：本插件只用到「等结束」与「把输出读回来」。 */
+export interface HostProcessHandle {
+  readonly collected?: {
+    readonly stdout?: { readFrom(fromByte: number): { readonly text: string } }
+    readonly stderr?: { readFrom(fromByte: number): { readonly text: string } }
+  }
+  readonly done: Promise<{ readonly exitCode: number | null }>
+}
+
+/**
+ * 宿主 `ctx.tools` 的真实形状。
+ *
+ * 它没有 `call(name, input)`：要凑一个 `ToolBatchInput`（`arguments` 是**JSON 字符串**）
+ * 交给 `execute`，再从批量结果里挑出这一条。适配见 `toolsPortOf`。
+ */
+export interface HostToolsLike {
+  execute?(input: {
+    readonly calls: readonly {
+      readonly type: 'tool-call'
+      readonly id: string
+      readonly name: string
+      readonly arguments: string
+    }[]
+    readonly signal: AbortSignal
+  }): Promise<{ readonly results: readonly HostToolCallResult[] }>
+}
+
+/** 批量结果里的一条。 */
+export interface HostToolCallResult {
+  readonly callId?: string
+  readonly result?: {
+    readonly isError?: boolean
+    readonly value?: unknown
+    readonly content?: unknown
+    readonly error?: { readonly name?: string; readonly reason?: string }
+  }
+}
+
+/**
  * 连接器用到的宿主能力，只有一个动词：取一个服务。
  *
  * 结构声明而不是 import cordis 的 `Context`：本包是**库**，两个包各自解析到的
@@ -117,6 +176,55 @@ export interface SessionQueryLike {
 export interface SessionSurfaceEventLike {
   readonly type?: string
   readonly data?: unknown
+}
+
+/**
+ * 补上会话消息的来源判别 `kind`。
+ *
+ * 宿主对每条消息的 `source.kind` 有硬校验（`assertMessageEventShape`）：缺了就抛
+ * `message has invalid source`，**这条会话从此读不出来**——转述动作只是读一下别人的
+ * 会话，就被我们自己投进去的那条非法消息炸掉了（`session event at seq 9 message has
+ * invalid source`）。所以投递与插话都从这里过一遍，别各自拼 source。
+ *
+ * 我们自己的出处（哪个任务投的、是 followup 还是 steer）作为附加字段一起带上：宿主
+ * 自己的 `user-rpc` 也是 `{ kind: 'user', ... }` 这个形状。调用方显式写了 `kind`
+ * 就照它说的办（例如以后要投成 `agent-message`）。
+ * @param source - 调用方想记的出处；可以什么都不写。
+ * @returns 一定能通过宿主校验的来源对象。
+ */
+export function messageSource(source?: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const copy: Record<string, unknown> = { ...(source ?? {}) }
+  const declared = copy['kind']
+  delete copy['kind']
+  return { kind: typeof declared === 'string' && declared !== '' ? declared : 'user', ...copy }
+}
+
+/** 一条投给会话的用户消息（宿主认的形状）。 */
+export interface UserMessageLike {
+  readonly id: string
+  readonly role: 'user'
+  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+  readonly source: Readonly<Record<string, unknown>>
+}
+
+/**
+ * 造一条宿主认得的用户消息。
+ *
+ * 宿主对日志里的每条 `user/message` 都做「已识别消息」校验：`data` 本身就是消息，
+ * 必有非空字符串 `id`（`assertMessageEventShape`：`lacks an identified message`）。
+ * 少了 id 投递当场不报错，但那条会话从此读不出来——转述只是读一下就炸。所以这里
+ * 镜像宿主的 `createUserMessage`：id 用 `randomUUID`。
+ * @param text - 要说的话。
+ * @param source - 出处；经 {@link messageSource} 补 `kind`。
+ * @returns 可以直接交给 `agent.followup` / `agent.steer` 的消息。
+ */
+export function userMessage(text: string, source?: Readonly<Record<string, unknown>>): UserMessageLike {
+  return {
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: messageSource(source),
+  }
 }
 
 /** 把消息内容里的文本块拼起来（等价于宿主 `extractTextContent`，不引它的依赖）。 */
@@ -270,15 +378,18 @@ export function createDshSessionPort(ctx: ServiceLookup, log: (line: string) => 
     async followup(sessionId, text, source) {
       const service = controller()
       if (service === undefined) throw new Error('这个部署没有会话服务（sessionController）')
+      // 消息要带 id 与 source.kind：少任何一个，宿主记下的都是它读不回来的日志
+      // （`lacks an identified message` / `has invalid source`），投递当场却不报错。
+      const message = userMessage(text, source)
       const known = agents.get(sessionId)
       if (known !== undefined) {
-        known.followup({ role: 'user', content: [{ type: 'text', text }], source })
+        known.followup(message)
         return
       }
       const resolved = await service.resolveAgent(sessionId)
       if ('error' in resolved) throw new Error(`会话 ${sessionId} 不可用：${describe(resolved.error)}`)
       agents.set(sessionId, resolved.agent)
-      resolved.agent.followup({ role: 'user', content: [{ type: 'text', text }], source })
+      resolved.agent.followup(message)
     },
 
     knows: sessionId => created.has(sessionId),
@@ -325,6 +436,90 @@ export function createDshSessionPort(ctx: ServiceLookup, log: (line: string) => 
   }
 }
 
+/** 脚本动作最多收这么多字符的输出（超出部分动作层自己还会再截）。 */
+const SCRIPT_OUTPUT_BYTES = 64 * 1024
+/** 子进程退出宽限：宿主要求正数，3 秒足够管道读完。 */
+const SCRIPT_GRACE_MS = 3_000
+/** 一次 MCP 工具调用的超时。 */
+const TOOL_CALL_TIMEOUT_MS = 120_000
+
+/**
+ * 宿主 `subprocess` → 动作层 `SubprocessLike`。
+ *
+ * 动作层要的是「跑一条命令，拿退出码与输出」，宿主给的是完整的启动描述 + 句柄；
+ * 这层把两者对上，并负责把输出读完（不读，管道写满就会把子进程卡住）。
+ * @param service - 宿主服务；没挂或形状不对就是 undefined（动作层会说「未挂载」）。
+ * @returns 端口；不可用就是 undefined。
+ */
+export function subprocessPortOf(service: unknown): SubprocessLike | undefined {
+  const host = service as Partial<HostSubprocessLike> | undefined
+  if (typeof host?.spawn !== 'function') return undefined
+  return {
+    async spawn(request) {
+      const handle = await host.spawn!({
+        argv: [request.command, ...request.args],
+        // 规则里没写工作目录时落在用户家目录：宿主要一个绝对路径，而进程 cwd
+        // 是应用安装目录（写文件会落到那里）。
+        cwd: request.cwd ?? homedir(),
+        stdio: {
+          stdin: 'ignore',
+          stdout: { maxBytes: SCRIPT_OUTPUT_BYTES },
+          stderr: { maxBytes: SCRIPT_OUTPUT_BYTES },
+        },
+        graceMs: SCRIPT_GRACE_MS,
+      })
+      const outcome = await handle.done
+      return {
+        code: outcome.exitCode,
+        stdout: handle.collected?.stdout?.readFrom(0).text ?? '',
+        stderr: handle.collected?.stderr?.readFrom(0).text ?? '',
+      }
+    },
+  }
+}
+
+/**
+ * 宿主 `tools` → 动作层 `ToolsLike`。
+ *
+ * 宿主走的是「批量工具调用」：一次 execute 带若干 tool-call，`arguments` 必须是
+ * JSON 字符串。这里只发一条、只取第一条结果；工具自己报错（`isError`）就抛出，
+ * 由动作层记成失败——吞掉错误会让「调了但没生效」看起来像成功。
+ * @param service - 宿主服务；没挂或没有 `execute` 就是 undefined。
+ * @returns 端口；不可用就是 undefined。
+ */
+export function toolsPortOf(service: unknown): ToolsLike | undefined {
+  const host = service as Partial<HostToolsLike> | undefined
+  if (typeof host?.execute !== 'function') return undefined
+  return {
+    async call(name, input) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(new Error('工具调用超时')), TOOL_CALL_TIMEOUT_MS)
+      try {
+        const batch = await host.execute!({
+          calls: [{
+            type: 'tool-call',
+            id: `console-${randomUUID()}`,
+            name,
+            arguments: JSON.stringify(input ?? {}),
+          }],
+          signal: controller.signal,
+        })
+        const settled = batch.results[0]?.result
+        if (settled === undefined) throw new Error(`工具 ${name} 没有返回结果`)
+        if (settled.isError === true) {
+          // 失败结果有时只有 content（一句人话），没有 error 结构；两种都要翻出来，
+          // 否则记录里只剩「调用失败」，排查时无从下手。
+          const said = blocksText(settled.content).trim()
+          throw new Error(settled.error?.reason ?? settled.error?.name ?? (said === '' ? `工具 ${name} 调用失败` : said))
+        }
+        return settled.value !== undefined ? settled.value : settled.content
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+  }
+}
+
 /**
  * 把端口收成 `TaskConnector.ports` 的形状。
  *
@@ -342,11 +537,8 @@ export function createDshPorts(ctx: ServiceLookup, log: (line: string) => void):
   const lazy = (name: string, read: () => unknown): void => {
     Object.defineProperty(ports, name, { enumerable: true, get: read })
   }
-  lazy('subprocess', () => ctx.get('subprocess'))
-  lazy('tools', () => {
-    const tools = ctx.get('tools') as ToolsLike | undefined
-    return tools?.call === undefined ? undefined : tools
-  })
+  lazy('subprocess', () => subprocessPortOf(ctx.get('subprocess')))
+  lazy('tools', () => toolsPortOf(ctx.get('tools')))
   lazy('llm', () => ctx.get('llm'))
   lazy('sessionQuery', () => ctx.get('sessionQuery'))
   lazy('console', () => ctx.get('console'))

@@ -460,6 +460,19 @@ describe('自定义能力：插话 / 转述 / 等会话', () => {
     expect(calls.some(call => call.startsWith('followup-port:'))).toBe(false)
   })
 
+  it('插话带上的来源有 kind：少了它宿主把这条消息判成非法，整条会话读不出来', async () => {
+    const calls: string[] = []
+    await interjectAction.run(
+      { kind: 'session.interject', sessionId: 'session-7', text: '先别动登录' },
+      taskContext({ ports: { sessions: sessionsOf(calls, { steer: true }) } }),
+    )
+    const steer = calls.find(call => call.startsWith('steer:'))!
+    const message = JSON.parse(steer.slice('steer:'.length)) as { id?: string; source?: { kind?: string } }
+    expect(message.source?.kind).toBe('user')
+    expect(typeof message.id).toBe('string')
+    expect(message.id).not.toBe('')
+  })
+
   it('宿主没有 steer 就退化成排队投递，而不是报失败', async () => {
     const calls: string[] = []
     const outcome = await interjectAction.run(
@@ -468,7 +481,9 @@ describe('自定义能力：插话 / 转述 / 等会话', () => {
     )
     expect(outcome).toMatchObject({ ok: true })
     expect(outcome.ok && outcome.detail).toContain('退化成排队')
-    expect(calls.some(call => call.startsWith('followup:{"role":"user"'))).toBe(true)
+    const delivered = calls.find(call => call.startsWith('followup:{"id"'))
+    expect(delivered).toBeDefined()
+    expect(JSON.parse(delivered!.slice('followup:'.length)) as { role?: string }).toMatchObject({ role: 'user' })
   })
 
   it('没写话就不插：配置错，且不碰会话', async () => {
