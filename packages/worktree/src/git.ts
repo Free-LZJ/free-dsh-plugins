@@ -133,7 +133,11 @@ export async function createWorktree(
   }
   if (!info.isDirectory()) throw new Error(`工作目录不是文件夹：${dir}`)
 
-  const repo = resolve(await git(['rev-parse', '--show-toplevel'], dir))
+  // `repositoryRoot` refuses a directory whose Git answer is a filesystem root:
+  // a stray `.git` at the top of a drive makes every directory below it answer
+  // with that root, and branching from "this drive is my repository" fails later
+  // with Git's own "invalid reference: HEAD" instead of saying what is wrong.
+  const repo = await repositoryRoot(dir)
   const name = worktreeName(requested)
   const parent = managedParent(repo, options.parent)
   const path = join(parent, name)
@@ -232,6 +236,21 @@ async function repositoryRoot(dir: string): Promise<string> {
   const root = resolve(await git(['rev-parse', '--show-toplevel'], dir))
   if (dirname(root) === root) throw new Error(`不在 Git 仓库内：${dir}`)
   return root
+}
+
+/**
+ * Whether the repository holds one branch by that exact name.
+ * @param repo - repository top level.
+ * @param branch - branch name, without `refs/heads/`.
+ * @returns true when the ref exists.
+ */
+async function branchExists(repo: string, branch: string): Promise<boolean> {
+  try {
+    await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], repo)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -358,6 +377,7 @@ export async function removeWorktree(
   target: string,
   deleteBranch: boolean,
   force = false,
+  branch?: string,
 ): Promise<{ removed: string; branch?: string; alreadyGone?: boolean }> {
   const repo = await repositoryRoot(dir)
   const { worktrees } = await listWorktrees(repo)
@@ -370,8 +390,19 @@ export async function removeWorktree(
     // still holds files is a different case — the user may have picked the
     // wrong repository — and keeps the guard.
     const gone = await stat(target).then(() => false).catch(() => true)
-    if (gone) return { removed: target, alreadyGone: true }
-    throw new Error(`不是这个仓库的工作树：${target}`)
+    if (!gone) throw new Error(`不是这个仓库的工作树：${target}`)
+    // A refused branch left behind by an earlier attempt is still removable: the
+    // retry names it in the request, because Git has no entry left to read it
+    // from. Without the name the answer stays the plain "already gone".
+    if (deleteBranch && branch !== undefined && await branchExists(repo, branch)) {
+      try {
+        await git(['branch', force ? '-D' : '-d', branch], repo)
+      } catch (error: unknown) {
+        throw new Error(`工作树已不在，但分支 ${branch} 未删除（未合并）：${gitFailure(error, '')}`)
+      }
+      return { removed: target, alreadyGone: true, branch }
+    }
+    return { removed: target, alreadyGone: true }
   }
   if (entry.main) throw new Error('不能删除仓库自己的主检出')
   if (entry.locked) throw new Error(`该工作树被 Git 锁定：${entry.path}`)

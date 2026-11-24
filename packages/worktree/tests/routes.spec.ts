@@ -23,7 +23,7 @@ import {
   type CreateWorktreeResult, type OverviewResult, type WorktreeSettings,
 } from '../src/protocol.ts'
 import { settingsFile } from '../src/store.ts'
-import { cleanupRepositories, createManaged, repository, scratch } from './support/git-repository.ts'
+import { cleanupRepositories, createManaged, git, repository, scratch } from './support/git-repository.ts'
 
 /** One route the plugin registered. */
 interface Registered {
@@ -413,6 +413,42 @@ describe('remove', () => {
 
     expect(answer.status).toBe(200)
     expect(JSON.parse(answer.body)).toMatchObject({ removed: missing, alreadyGone: true })
+  })
+
+  // The dialog that meets an unmerged branch stays open with the row it came
+  // from, so the forced retry can name the branch the row carried.
+  it('finishes a branch the retry names after the checkout is gone', async () => {
+    const repo = repository()
+    const created = createManaged(repo, 'route-retry')
+    writeFileSync(join(created, 'work.txt'), 'branch work\n', 'utf8')
+    git(created, ['add', 'work.txt'])
+    git(created, ['commit', '-m', 'branch work'])
+    const routes = await mount()
+
+    const refused = await call(route(routes, REMOVE_PATH), {
+      headers: MUTATION,
+      body: { dir: repo, path: created, deleteBranch: true },
+    })
+    expect(refused.status).toBe(400)
+
+    const answer = await call(route(routes, REMOVE_PATH), {
+      headers: MUTATION,
+      body: { dir: repo, path: created, deleteBranch: true, force: true, branch: 'route-retry' },
+    })
+
+    expect(answer.status).toBe(200)
+    expect(JSON.parse(answer.body)).toMatchObject({ removed: created, alreadyGone: true, branch: 'route-retry' })
+    expect(git(repo, ['branch', '--list', 'route-retry']).trim()).toBe('')
+  })
+
+  it('rejects a branch that is not a non-empty string', async () => {
+    const routes = await mount()
+    const answer = await call(route(routes, REMOVE_PATH), {
+      headers: MUTATION,
+      body: { dir: 'C:\\whatever', path: 'C:\\whatever', branch: 5 },
+    })
+    expect(answer.status).toBe(400)
+    expect(JSON.parse(answer.body)).toMatchObject({ error: expect.stringContaining('branch') })
   })
 
   it('rejects a force that is not a boolean', async () => {

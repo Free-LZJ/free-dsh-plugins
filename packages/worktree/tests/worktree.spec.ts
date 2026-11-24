@@ -10,7 +10,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
-import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, parse } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createWorktree, listWorktrees, removeWorktree, worktreeName } from '../src/git.ts'
 import { WORKTREE_PARENT } from '../src/protocol.ts'
@@ -61,6 +62,19 @@ describe('createWorktree', () => {
     expect(() => worktreeName('has space')).toThrow()
     await expect(createWorktree(repo, 'a/b')).rejects.toThrow()
   })
+
+  // A stray `.git` at the top of a drive makes Git answer "this drive is a
+  // repository" for every directory below it; branching from there used to fail
+  // later with Git's "invalid reference: HEAD", which names neither cause nor
+  // cure. The guard the list and remove paths already had now answers here too.
+  it.skipIf(process.platform !== 'win32' || !existsSync(join(parse(tmpdir()).root, '.git')))(
+    'refuses a directory whose only repository is the drive root',
+    async () => {
+      const plain = scratch()
+
+      await expect(createWorktree(plain, 'no-repo')).rejects.toThrow(/不在 Git 仓库内/)
+    },
+  )
 
   it('refuses a name already taken', async () => {
     const repo = repository()
@@ -213,6 +227,24 @@ describe('removeWorktree', () => {
     await expect(removeWorktree(repo, created.path, true)).rejects.toThrow(/分支/)
     expect(existsSync(created.path)).toBe(false)
     expect(git(repo, ['branch', '--list', 'unmerged'])).toContain('unmerged')
+  })
+
+  // The row disappears once the checkout does, so the dialog that met an
+  // unmerged branch had nothing left to read the branch from and the branch was
+  // stranded with no way back. The retry names it in the request instead.
+  it('finishes the branch when a retry names it after the checkout is gone', async () => {
+    const repo = repository()
+    const created = await createWorktree(repo, 'unmerged-retry')
+    writeFileSync(join(created.path, 'work.txt'), 'branch work\n', 'utf8')
+    git(created.path, ['add', 'work.txt'])
+    git(created.path, ['commit', '-m', 'branch work'])
+
+    await expect(removeWorktree(repo, created.path, true)).rejects.toThrow(/分支/)
+
+    const answer = await removeWorktree(repo, created.path, true, true, 'unmerged-retry')
+
+    expect(answer).toMatchObject({ removed: created.path, alreadyGone: true, branch: 'unmerged-retry' })
+    expect(git(repo, ['branch', '--list', 'unmerged-retry']).trim()).toBe('')
   })
 
   it('refuses a checkout Git holds a lock on', async () => {

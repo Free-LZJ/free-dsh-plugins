@@ -92,13 +92,14 @@ function overviewOnHost(): Promise<OverviewResult> {
  * @param dir - directory whose repository owns the checkout.
  * @param path - checkout to remove.
  * @param force - discard uncommitted changes instead of letting Git refuse them.
+ * @param branch - branch the row named, for a retry after the checkout is gone.
  * @returns what was removed.
  */
-function removeOnHost(dir: string, path: string, force = false): Promise<RemoveWorktreeResult> {
+function removeOnHost(dir: string, path: string, force = false, branch?: string): Promise<RemoveWorktreeResult> {
   return fetch(REMOVE_PATH, {
     method: 'POST',
     headers: { 'content-type': 'application/json', [MUTATION_HEADER]: '1' },
-    body: JSON.stringify({ dir, path, deleteBranch: true, force }),
+    body: JSON.stringify({ dir, path, deleteBranch: true, force, ...branch === undefined ? {} : { branch } }),
   }).then(response => readAnswer<RemoveWorktreeResult>(response, '删除失败'))
 }
 
@@ -162,7 +163,7 @@ export function apply(ctx: Context): void {
     overview: () => overviewOnHost(),
     saveSettings: patch => saveSettingsOnHost(patch),
     createWorktree: (dir, name) => createOnHost(dir, name),
-    removeWorktree: (dir, path, force) => removeOnHost(dir, path, force),
+    removeWorktree: (dir, path, force, branch) => removeOnHost(dir, path, force, branch),
     registerWorkspace: async (path) => (await ctx.workspaces.create({ path })).workspaceId,
     forgetWorkspace: path => forget(path),
     openWorkspace: async (workspaceId) => {
