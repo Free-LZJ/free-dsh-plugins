@@ -34,7 +34,7 @@ import type { TaskConnector, WaitProbe, WaitVerdict } from './connector.ts'
 import type { TaskContext } from './context.ts'
 import type { DeferredRecord, DeferredStore } from './deferred.ts'
 import type { EmitAck, TaskEvent, TaskTrigger, TriggerOutcome } from './event.ts'
-import type { ActionNode, NodeOutcome } from './node.ts'
+import type { ActionNode, FailureKind, NodeOutcome } from './node.ts'
 
 import type { NodePatch, Task, TaskNodeRecord, TaskStatus } from './record.ts'
 import { shortSessionId } from './short-id.ts'
@@ -81,6 +81,8 @@ export interface ActionRun {
   readonly detail: string
   readonly sessionId?: string
   readonly wait?: SuspendSpec
+  /** 失败的性质：透传给图，让它知道该不该中止这一轮。 */
+  readonly failure?: FailureKind
 }
 
 /** 唤醒一条挂起的任务。 */
@@ -111,6 +113,30 @@ const WAIT_CEILING_MS = 24 * 60 * 60_000
 function clearWait(progress: FlowProgress): FlowProgress {
   const { suspendedAt: _suspendedAt, pending: _pending, ...rest } = progress
   return { ...rest, ready: [] }
+}
+
+/**
+ * 续期：把「在等什么」的到期时间往后推，连子工作流里停着的那一格一起推。
+ *
+ * 只推外层会留下两份说法：外层说「还有一小时」，子工作流里那一格还说「早就到期」。
+ * 恢复时不读那一层、功能上无害，但看板与排查读的是同一条记录——两处不一致，人只能猜。
+ * @param wait - 在等什么。
+ * @param dueAt - 新的到期时间（ISO）。
+ * @returns 换过到期时间的副本（子工作流那层递归处理）。
+ */
+function renewWait(wait: PendingWait, dueAt: string): PendingWait {
+  const nested = wait.nested
+  return {
+    ...wait,
+    dueAt,
+    ...(nested === undefined ? {} : { nested: { ...nested, progress: renewProgress(nested.progress, dueAt) } }),
+  }
+}
+
+/** {@link renewWait} 的进度一侧：没有挂起就原样返回。 */
+function renewProgress(progress: FlowProgress, dueAt: string): FlowProgress {
+  const pending = progress.pending
+  return pending === undefined ? progress : { ...progress, pending: renewWait(pending, dueAt) }
 }
 
 /** 执行器。 */
@@ -476,6 +502,8 @@ export class TaskRunner {
         // 旧式动作交给 runner 跑：于是撤销窗口、延迟排队、试运行在图上也照旧生效。
         executeAction: async (kind: string, spec: FlowNodeSpec, context: FlowContext) => {
           const index = context.vars['__actionIndex']
+          // 把「这一格属于图上的哪个方块、哪张图」交给记账的那一方：动作的一格由它写，
+          // 于是画布能点亮、点开能看到产出，而不只是链上一行没有归属的日志。
           const outcome = await this.runAction(
             task.id,
             connector,
@@ -483,12 +511,13 @@ export class TaskRunner {
             typeof index === 'number' ? index : 0,
             ports,
             context.signal,
+            { nodeId: spec.id, flowId: context.flowId },
           )
           // `wait` 必须原样上去：它是「派发成功但要等回信」，丢在这一层就变成假完成了。
           const sessionId = outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }
           return outcome.ok
             ? { ok: true, detail: outcome.detail, ...sessionId, ...(outcome.wait === undefined ? {} : { wait: outcome.wait }) }
-            : { ok: false, detail: outcome.detail, failure: 'transient' as const, ...sessionId }
+            : { ok: false, detail: outcome.detail, failure: outcome.failure ?? ('transient' as const), ...sessionId }
         },
         // 子工作流：从 `workflows/` 找图，用同一个执行器跑，进度独立。
         runWorkflow: async (workflowId, vars, outer) => {
@@ -508,6 +537,9 @@ export class TaskRunner {
             ...(outer.task === undefined ? {} : { task: outer.task }),
             ...(outer.ports === undefined ? {} : { ports: outer.ports }),
             ...(outer.evaluate === undefined ? {} : { evaluate: outer.evaluate }),
+            // 动作通道必须跟着进子图：少了这一行，子图里的动作会退回「就地拼上下文」的
+            // 老路——拿不到 signal、时钟与撤销窗口，每唤醒一次就重做一遍。
+            ...(outer.executeAction === undefined ? {} : { executeAction: outer.executeAction }),
             ...(outer.signal === undefined ? {} : { signal: outer.signal }),
             ...(outer.runWorkflow === undefined ? {} : { runWorkflow: outer.runWorkflow }),
             ...(carry === undefined ? {} : { progress: carry.progress }),
@@ -553,7 +585,9 @@ export class TaskRunner {
           }
           return nested.status === 'done' || nested.status === 'skipped'
             ? { ok: true, detail: sub.name }
-            : { ok: false, detail: nested.error ?? nested.matched ?? nested.status, failure: 'transient' as const }
+            // 子图失败的原话一路带上来：只写 'failed' 的话，看板上「工作流 github：failed」
+            // 后面就没有下一格了（失败即停），真正的原因永远查不到。
+            : { ok: false, detail: nested.failureDetail ?? nested.error ?? nested.matched ?? nested.status, failure: 'transient' as const }
         },
         ...(resuming && task.progress !== undefined ? { progress: task.progress } : {}),
         ...(signal === undefined ? {} : { signal }),
@@ -622,7 +656,7 @@ export class TaskRunner {
 
   /**
    * L3：一个动作，五分支。
-   * @returns `false` 表示这个动作失败了（任务记 partial）。
+   * @returns `false` 表示这个动作失败了（这一轮随即以 failed 收场）。
    */
   private async runAction(
     taskId: string,
@@ -631,16 +665,22 @@ export class TaskRunner {
     actionIndex: number,
     ports: Readonly<Record<string, unknown>>,
     signal?: Readonly<Record<string, unknown>>,
+    origin?: { readonly nodeId: string; readonly flowId?: string },
   ): Promise<ActionRun> {
     const task = this.deps.store.get(taskId)
     if (task === undefined) return { ok: true, detail: '任务已经不在了' }
     const config = this.deps.config()
     const nodeId = `node-${randomUUID()}`
     const at = this.deps.now().toISOString()
+    // 动作的一格由这里记，而且**只有这里**记：延迟路径要先落一格「已排队」、到期再
+    // 回填同一格，只有排队的这一方拿得到那个 id。图的执行器因此对走通道的动作节点
+    // 不再记第二格（见 flow/types 的 recordsInChannel）。
     const write = async (ok: boolean, detail: string, extra: Partial<TaskNodeRecord> = {}): Promise<void> => {
       await this.deps.store.appendNode(taskId, {
         id: nodeId,
         kind: spec.kind,
+        ...(origin === undefined ? {} : { nodeId: origin.nodeId }),
+        ...(origin?.flowId === undefined ? {} : { flowId: origin.flowId }),
         at,
         ok,
         detail,
@@ -665,8 +705,11 @@ export class TaskRunner {
     }
 
     const delay = spec.delaySeconds ?? (action.sideEffect === true ? config.undoWindowSeconds : 0)
-    // 醒来续跑这一格时动作早就派发过了：再排一次队等于同一件事做两遍。
-    if (delay > 0 && signal === undefined) {
+    // 醒来续跑时只有**当初挂住的那一格**不能重排：它上一次已经派发过，重排等于同一件事
+    // 做两遍。这一轮里它之后的新动作没做过，撤销窗口照旧要给它——早先按「整轮有没有
+    // signal」判断，于是一条「等会话完再归档」的链，归档永远拿不到撤销机会。
+    const replayed = signal !== undefined && origin?.nodeId === task.progress?.pending?.nodeId
+    if (delay > 0 && !replayed) {
       const dueAt = new Date(this.deps.now().getTime() + delay * 1000).toISOString()
       const detail = `已排队，${String(delay)} 秒后执行（此前可撤销）`
       await this.deps.deferred.add({ taskId, nodeId, connector: connector.id, kind: 'delay', spec, dueAt })
@@ -675,7 +718,16 @@ export class TaskRunner {
       return { ok: true, detail }
     }
 
-    const outcome = await action.run(spec, this.contextOf(task, ports, nodeId, spec.kind, signal))
+    let outcome: NodeOutcome
+    try {
+      outcome = await action.run(spec, this.contextOf(task, ports, nodeId, spec.kind, signal))
+    } catch (thrown: unknown) {
+      // 契约要求动作不抛（折成失败结果），但真抛了也不能让它悄悄穿过去：这一格的
+      // 记账在这一层，抛出去就没有记录了。
+      const detail = `动作抛错：${describe(thrown)}`
+      await write(false, detail, { failure: 'transient' })
+      return { ok: false, detail, failure: 'transient' }
+    }
     if (outcome.undo !== undefined) this.registerUndo(taskId, outcome.undo)
     await write(outcome.ok, outcome.detail, {
       ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }),
@@ -702,6 +754,7 @@ export class TaskRunner {
       detail: outcome.detail,
       ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }),
       ...(outcome.wait === undefined ? {} : { wait: outcome.wait }),
+      ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
     }
   }
 
@@ -796,7 +849,7 @@ export class TaskRunner {
         const alive = verdict?.status === 'running' && now.getTime() - Date.parse(task.at) < WAIT_CEILING_MS
         if (alive && task.progress !== undefined) {
           await this.deps.store.patch(task.id, {
-            progress: { ...task.progress, pending: { ...wait, dueAt: new Date(now.getTime() + WAIT_RENEW_MS).toISOString() } },
+            progress: { ...task.progress, pending: renewWait(wait, new Date(now.getTime() + WAIT_RENEW_MS).toISOString()) },
           })
           this.deps.changed()
           continue
@@ -943,7 +996,9 @@ export class TaskRunner {
       ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
       ...(outcome.data === undefined ? {} : { data: outcome.data }),
     })
-    if (!outcome.ok) await this.deps.store.patch(record.taskId, { status: 'partial' })
+    // 到期才执行的动作失败了也算这条任务失败：它同样是「该做的事没做成」，
+    // 不该因为已经过了撤销窗口就降级成「部分成功」。
+    if (!outcome.ok) await this.deps.store.patch(record.taskId, { status: 'failed' })
     this.deps.changed()
     return { ok: outcome.ok, message: outcome.detail }
   }
@@ -965,22 +1020,32 @@ export class TaskRunner {
     const cancelled = await this.deps.deferred.cancelByTask(taskId)
     const undos = this.deps.undos.get(taskId) ?? []
     let reversed = 0
+    const failures: string[] = []
     for (const undo of [...undos].reverse()) {
       try {
         await undo()
         reversed += 1
       } catch (error: unknown) {
-        this.deps.warn(`撤销 ${taskId} 时出错：${describe(error)}`)
+        const why = describe(error)
+        failures.push(why)
+        this.deps.warn(`撤销 ${taskId} 时出错：${why}`)
       }
     }
     if (cancelled === 0 && reversed === 0) {
-      return { ok: false, message: '这个任务里的动作都撤不回来（例如已经建出的会话）' }
+      return {
+        ok: false,
+        message: failures.length === 0
+          ? '这个任务里的动作都撤不回来（例如已经建出的会话；重启过的实例也会忘掉回滚记录）'
+          : `这个任务里的动作都撤不回来：${failures[0] ?? ''}`,
+      }
     }
     await this.deps.store.patch(taskId, { status: 'undone' })
     this.deps.changed()
     const parts: string[] = []
     if (cancelled > 0) parts.push(`取消 ${String(cancelled)} 个未执行的动作`)
     if (reversed > 0) parts.push(`回滚 ${String(reversed)} 个已执行的动作`)
+    // 回滚失败不是成功的一部分：单独说出来，界面才不会在只回滚了一半时报「都撤了」。
+    if (failures.length > 0) parts.push(`${String(failures.length)} 个没撤成：${failures[0] ?? ''}`)
     return { ok: true, message: parts.join('，') }
   }
 

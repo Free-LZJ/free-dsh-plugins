@@ -215,6 +215,44 @@ describe('挂起与唤醒（引擎层）', () => {
     engine.stop()
   })
 
+  it('续期时子工作流里那一格也一起推，不留下两份到期时间', async () => {
+    // 实测里见过：外层已续到「一小时后」，pending.nested 里还是旧的「已到期」。
+    // 恢复不读那一层所以功能正常，但看板与排查读的是同一条记录，两处不一致只能靠猜。
+    const state = { ready: false, probed: [] as string[], status: 'running' as const }
+    const event = [
+      'id: a',
+      'trigger: fake:a',
+      'connector: fake',
+      'nodes:',
+      '  - id: call',
+      '    type: workflow',
+      '    config: { workflow: renew }',
+      '  - id: end',
+      '    type: end',
+      '',
+    ].join('\n')
+    const workflow = [
+      'id: renew',
+      'connector: fake',
+      'nodes:',
+      '  - id: sub-hold',
+      '    type: hold',
+      '    config: { token: probe:busy, dueAt: "2020-01-01T00:00:00.000Z" }',
+      '',
+    ].join('\n')
+    const { engine } = await boot({ event, workflows: { 'renew.yml': workflow }, state })
+    await suspendOnce(engine)
+    expect(engine.view().tasks[0]?.progress?.pending?.nested?.progress.pending?.dueAt).toBe('2020-01-01T00:00:00.000Z')
+
+    await engine.runDue()
+    const task = engine.view().tasks[0]
+    expect(task?.status).toBe('suspended')
+    const pending = task?.progress?.pending
+    expect(pending?.dueAt).not.toBe('2020-01-01T00:00:00.000Z')
+    expect(pending?.nested?.progress.pending?.dueAt).toBe(pending?.dueAt)
+    engine.stop()
+  })
+
   it('探针说好之前一直等，说好之后自动续跑', async () => {
     const state = { ready: false, probed: [] as string[] }
     const { engine } = await boot({ event: eventFlow('{ token: probe:1 }'), state })

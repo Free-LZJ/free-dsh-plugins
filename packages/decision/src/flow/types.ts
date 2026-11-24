@@ -246,10 +246,11 @@ export interface FlowContext {
    * 进度不受影响。
    */
   /**
-   * 跑一个旧式动作（ActionNode）。dapt 造的节点用它，于是撤销、延迟排队、
-   * 试运行这些**由 runner 管**的能力在图的路径上也保留。
+   * 跑一个旧式动作（ActionNode）：`adapt.ts` 造的节点用它，于是撤销窗口、延迟排队、
+   * 试运行、唤醒信号、引擎时钟这些**由 runner 管**的能力在图上也一样有。
    *
-   * 缺省时 adapter 直接调 ction.run——试运行之类就没了，所以真正跑的路径必须注入。
+   * 这不是可选能力：缺它时动作节点直接判 config 失败（见 `flow/adapt.ts`）。曾经这里
+   * 有一条「就地拼 TaskContext」的降级路径，子图因此静默丢掉上面这些能力。
    */
   readonly executeAction?: (
     kind: string,
@@ -266,7 +267,7 @@ export interface FlowContext {
   readonly runSubflow?: (nodes: readonly FlowNodeSpec[], context: FlowContext) => Promise<{
     readonly ok: boolean
     readonly detail: string
-    /** 子图为什么失败；config / atal 表示不该重试。 */
+    /** 子图为什么失败；config / fatal 表示不该重试。 */
     readonly failure?: FailureKind
   }>
   /**
@@ -401,6 +402,14 @@ export interface FlowNode {
   readonly group: NodeGroup
   /** 会不会改外部世界；撤销窗口与「不可撤销」提示据此判定。 */
   readonly sideEffect?: boolean
+  /**
+   * 这一格由「动作执行通道」（`executeAction`）记账。
+   *
+   * 执行器据此不再记第二格：动作那一格里要放 actionIndex、延迟的先行记录，并在到期时
+   * 回填——只有通道那一方拿得到那一格的 id。通道没注入时执行器照常记（那一格是「不能
+   * 执行」），所以看板不会因为能力缺失而空白一片。
+   */
+  readonly recordsInChannel?: boolean
   /** 属性面板据此生成表单；缺省退化为 JSON 编辑。 */
   readonly config?: ConfigSchema
   /** 产出的变量键；解析期据此检查 `{var}` 有没有生产者。 */
@@ -443,6 +452,13 @@ export interface FlowProgress {
 
 /** 一次执行的结果。 */
 export interface FlowResult {
+  /**
+   * 这一轮怎么收场。
+   *
+   * 只可能是 done / skipped / failed / suspended 之一——**失败即停**：节点一失败，这一轮
+   * 就以 failed 收场，不再走任何出边，所以执行器不会再产出 partial。类型里留着 partial
+   * 是因为旧记录里有它（重试、历史轮次反推都会读到）。
+   */
   readonly status: 'done' | 'partial' | 'skipped' | 'failed' | 'suspended'
   /** 挂起时的进度；否则等于跑完的进度。 */
   readonly progress: FlowProgress
@@ -450,4 +466,15 @@ export interface FlowResult {
   readonly matched?: string
   /** 执行器自身出错时的说明（流程本身是好的）。 */
   readonly error?: string
+  /** 失败的性质（config / transient / fatal）；子工作流用它把原因交给父图。 */
+  readonly failure?: FailureKind
+  /**
+   * 失败那一格的原话。
+   *
+   * 子图（循环体、子工作流）跑挂了，父图只知道「failed」，看板上就成了
+   * 「第 1 轮失败：failed」「工作流 github：failed」——真正的原因（脚本退出码、
+   * 缺哪个入参）全丢在子图里。失败即停之后不再有后续节点去补说明，这一句是
+   * 唯一的线索，必须往上传。
+   */
+  readonly failureDetail?: string
 }

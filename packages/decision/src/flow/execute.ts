@@ -156,17 +156,27 @@ export async function executeFlow(
         ...(options.task === undefined ? {} : { task: options.task }),
         ...(options.ports === undefined ? {} : { ports: options.ports }),
         ...(options.evaluate === undefined ? {} : { evaluate: options.evaluate }),
+        // 动作通道也要传进内嵌子图（loop 体），否则循环里的动作会退化回直连的老路。
+        ...(options.executeAction === undefined ? {} : { executeAction: options.executeAction }),
       }, deps)
       return result.status === 'done'
         ? { ok: true, detail: result.matched ?? 'done' }
-        // 子图的 failed 只来自 config / fatal / 执行器自身出错，都该原样上报。
-        : { ok: false, detail: result.error ?? result.matched ?? result.status, ...(result.status === 'failed' ? { failure: 'config' as const } : {}) }
+        // 子图为什么失败要原样交给父图：父图据此决定停不停，看板也据此给补救建议。
+        // 早先一律写成 config，于是「子图里一个动作失败」在看板上被说成「去改规则配置」。
+        : {
+            ok: false,
+            // 子图里的原话优先：光有 'failed' 说明不了任何事。
+            detail: result.failureDetail ?? result.error ?? result.matched ?? result.status,
+            ...(result.failure === undefined ? {} : { failure: result.failure }),
+          }
     },
     // 命名的子工作流由外面找图（它可能在别的文件里），执行器只负责把上下文带过去。
     ...(options.runWorkflow === undefined ? {} : { runWorkflow: options.runWorkflow }),
   }
 
   let failure: FailureKind | undefined
+  // 失败那一格的原话：父图/看板要知道「为什么」，不能只拿到一个 failed。
+  let failureDetail: string | undefined
   let error: string | undefined
   let matched: string | undefined
 
@@ -250,6 +260,7 @@ export async function executeFlow(
       if (outcome.kind === 'missing') {
         failure = 'config'
         error = `流程里有节点 ${id} 不在图里`
+        failureDetail ??= error
         continue
       }
       // 禁用节点：直接放行到它的出边，等于「跳过这一步」。
@@ -261,6 +272,7 @@ export async function executeFlow(
       }
       if (outcome.kind === 'unknown') {
         failure = 'config'
+        failureDetail ??= `节点类型「${spec?.type ?? '?'}」没有注册`
         state.done.push(id)
         continue
       }
@@ -291,6 +303,7 @@ export async function executeFlow(
             failure: 'fatal',
           })
           failure = 'fatal'
+          failureDetail ??= `同一轮挂起超过 ${String(options.maxSuspends ?? DEFAULT_MAX_SUSPENDS)} 次，判为死循环`
           state.done.push(id)
           continue
         }
@@ -349,16 +362,21 @@ export async function executeFlow(
         }
       }
 
-      await context.record({
-        nodeId: id,
-        type: spec?.type ?? '?',
-        ok,
-        detail: plain.detail,
-        ...(kind === undefined ? {} : { failure: kind }),
-        ...(plain.sessionId === undefined ? {} : { sessionId: plain.sessionId }),
-        // 产出整体落盘：点开节点能看到「这一步算出了什么」，而不只是一行 detail。
-        ...(plain.ok && plain.output !== undefined ? { data: plain.output } : {}),
-      })
+      // 走动作通道的节点自己记这一格（见 recordsInChannel）——它要往同一格里放
+      // actionIndex、延迟的先行记录，并在到期时回填。通道没注入时仍由这里记：
+      // 「不能执行」也必须留在看板上，不能连记录一起消失。
+      if (!(outcome.node?.recordsInChannel === true && options.executeAction !== undefined)) {
+        await context.record({
+          nodeId: id,
+          type: spec?.type ?? '?',
+          ok,
+          detail: plain.detail,
+          ...(kind === undefined ? {} : { failure: kind }),
+          ...(plain.sessionId === undefined ? {} : { sessionId: plain.sessionId }),
+          // 产出整体落盘：点开节点能看到「这一步算出了什么」，而不只是一行 detail。
+          ...(plain.ok && plain.output !== undefined ? { data: plain.output } : {}),
+        })
+      }
       // 挂起的节点跑完了：它已经等到东西，标记与令牌一起清掉，别让下一次挂起继承旧的。
       if (state.suspendedAt === id) {
         delete state.suspendedAt
@@ -368,14 +386,19 @@ export async function executeFlow(
 
       if (spec?.type === 'switch' || spec?.type === 'if') matched ??= `${id}: ${plain.detail}`
 
-      if (!ok && (kind === 'config' || kind === 'fatal')) {
-        failure = kind
-        // 配置错与致命错中止这一轮：继续跑只会污染更多下游。
+      // 失败即停：不走任何出边，整轮以 failed 收场。
+      //
+      // 这里曾经只对 config / fatal 中止，transient 记一笔然后照样走完（注释写着
+      // 「一个动作没成不该吞掉后面排队的动作」）。实际后果是失败被降级成 partial：
+      // 会话没建起来，后面的通知与归档照做，看板只留一行失败记录，整条链看起来像
+      // 跑完了。失败必须停在它发生的那一格。
+      if (!ok) {
+        failure = kind ?? 'transient'
+        failureDetail ??= plain.detail
         continue
       }
-      if (!ok) failure = failure ?? kind ?? 'transient'
 
-      // 走哪些出边：节点说了算，没说就全走（失败也走，一个动作没成不该吞掉后面的）。
+      // 走哪些出边：节点说了算，没说就全走。
       const chosen = plain.next
       for (const edge of spec?.out ?? []) {
         if (chosen !== undefined && !chosen.includes(edge.to)) continue
@@ -385,19 +408,21 @@ export async function executeFlow(
 
     state.running = []
     await persist()
-    if (failure === 'config' || failure === 'fatal') break
+    // 任何一种失败都收掉这一轮：失败即停不是「只对有配置错的图生效」。
+    if (failure !== undefined) break
   }
 
-  const status: FlowResult['status'] = error !== undefined || failure === 'config' || failure === 'fatal'
+  // 失败即停之后不再有「部分成功」：失败过就是 failed，没失败过才有 done / skipped。
+  const status: FlowResult['status'] = error !== undefined || failure !== undefined
     ? 'failed'
-    : state.done.length === 0
-      ? 'skipped'
-      : failure === undefined ? 'done' : 'partial'
+    : state.done.length === 0 ? 'skipped' : 'done'
 
   return {
     status,
     progress: snapshot(),
     ...(matched === undefined ? {} : { matched }),
     ...(error === undefined ? {} : { error }),
+    ...(failure === undefined ? {} : { failure }),
+    ...(failureDetail === undefined ? {} : { failureDetail }),
   }
 }

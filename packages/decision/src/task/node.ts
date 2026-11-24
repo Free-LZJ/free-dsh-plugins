@@ -142,7 +142,7 @@ export function defineAction<TSpec, TContext>(
         }
       }
       return {
-        // 失败默认继续：一个动作没成不该吞掉后面排队的动作（记录会标 partial）。
+        // 失败即停：执行器收到 ok:false 就收掉这一轮，不再走这条动作之后的东西。
         status: outcome.status ?? 'continue',
         ok: false,
         detail: outcome.message,
