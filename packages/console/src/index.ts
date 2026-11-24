@@ -38,6 +38,7 @@ import { ConsoleHost } from './console-host.ts'
 import { BUILTIN_CHANNELS, type ConsoleLayout, type RunningSession } from './protocol.ts'
 import { registerRoutes, type RouteHost } from './routes.ts'
 import { registerTasksRoutes } from './tasks-routes.ts'
+import { watchTaskFailures } from './task-failures.ts'
 import { registerRulesRoutes, rulesHome } from './rules/index.ts'
 import { registerAgentTools } from './tools.ts'
 import {
@@ -123,7 +124,8 @@ export function apply(ctx: Context, config: Config): void {
     log: (line) => { ctx.logger.info(line) },
     warn: (line) => { ctx.logger.warn(line) },
   })
-  void decision.start()
+  // 记下这一句，好在它落定之后再挂「失败喊一声」——基线要在历史任务读进来之后才准。
+  const started = decision.start()
   ctx.effect(() => () => { decision.stop() }, 'console: stop the rule engine')
   const host = new ConsoleHost(ctx, {
     homeDir: home,
@@ -172,6 +174,27 @@ export function apply(ctx: Context, config: Config): void {
     setConnector: async (id, enabled) => await decision.setConnectorEnabled(id, enabled),
   })
 
+  /**
+   * 失败即停之后，一条链断了不会自己再动，得有人喊一声——否则只有人主动点开看板才
+   * 知道会话没建起来。等引擎 `start()` 落定再挂：那一刻已经在失败的任务算旧账，记成
+   * 基线不补发，免得每次开 DSH 都弹一遍。
+   */
+  let stopFailures: (() => void) | undefined
+  // 插件可能在 start() 落定之前就被卸载（Loader 行改一次就重来）；那时不能再挂订阅。
+  let disposed = false
+  void started.then(() => {
+    if (disposed) return
+    stopFailures = watchTaskFailures({
+      view: () => decision.view(),
+      subscribe: listener => decision.subscribe(listener),
+      notify: async notice => await host.notify(notice),
+    })
+  })
+  ctx.effect(() => () => {
+    disposed = true
+    stopFailures?.()
+  }, 'console: shout when a task fails')
+
   // The Loader row can be re-applied live; reflect the new view preference
   // without a restart.
   ctx.on('loader/volatile-update', () => {
@@ -181,7 +204,7 @@ export function apply(ctx: Context, config: Config): void {
   const routeHost: RouteHost = {
     console: host,
     state: () => host.state(),
-    setChannels: (channels) => {
+    setChannels: async (channels) => {
       // An id this deployment does not implement (a channel removed by an
       // upgrade) is dropped with a warning rather than rejected: the saved
       // selection must stay usable across versions.
@@ -191,14 +214,11 @@ export function apply(ctx: Context, config: Config): void {
         return false
       })
       if (known.length === 0) throw new Error('at least one notification channel must stay enabled')
-      // `channels` is a plain schema field: the dispatcher reads it per notice,
-      // so the next one already follows the new selection.
-      config.channels = known
-      host.changed()
-      return Promise.resolve()
+      // 存进偏好而不是只改内存：配置行是「新装的默认值」，用户选过之后要活过重启。
+      await host.setChannels(known)
     },
     setLayout: async (layout) => {
-      host.applyConfig(layout)
+      await host.setLayout(layout)
     },
     setView: async (view) => {
       await host.setView(view)
