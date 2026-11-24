@@ -21,8 +21,7 @@ const OUTPUT_LIMIT = 500
 
 /** What a command run needs to report. */
 export interface SpawnResult {
-  /** Exit code; 
-ull when the process died by a signal rather than exiting. */
+  /** Exit code; null when the process died by a signal rather than exiting. */
   readonly code: number | null
   readonly stdout: string
   readonly stderr: string
@@ -79,7 +78,8 @@ export async function runScript(spec: ScriptSpec, context: ScriptContext): Promi
     })
     if (result.code !== 0) {
       const why = firstLine(result.stderr) || firstLine(result.stdout)
-      return { ok: false, message: `脚本退出码 ${String(result.code)}：${why}` }
+      // 一个什么都不打印的失败命令（`exit 3`）不该在记录里留下一个悬空的冒号。
+      return { ok: false, message: why === '' ? `脚本退出码 ${String(result.code)}` : `脚本退出码 ${String(result.code)}：${why}` }
     }
     const summary = firstLine(result.stdout)
     return { ok: true, detail: summary === '' ? `${spec.command} 执行完成` : `${spec.command}：${summary}` }

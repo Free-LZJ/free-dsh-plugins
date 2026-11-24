@@ -69,6 +69,13 @@ describe('runScript', () => {
       .toEqual({ ok: true, detail: 'true 执行完成' })
   })
 
+  it('does not leave a dangling colon when a failing command prints nothing', async () => {
+    // 实测：`cmd /c exit 3` 的节点记录原本是「脚本退出码 3：」——冒号后面什么都没有。
+    const { subprocess } = port({ code: 3, stdout: '', stderr: '' })
+    const outcome = await runScript({ command: 'cmd' }, { templateValues: values, subprocess })
+    expect(outcome).toEqual({ ok: false, message: '脚本退出码 3' })
+  })
+
   it('fails with a reason when there is no subprocess capability', async () => {
     expect(await runScript({ command: 'true' }, { templateValues: values })).toMatchObject({ ok: false })
   })

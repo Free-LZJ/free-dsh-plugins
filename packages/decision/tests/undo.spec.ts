@@ -66,8 +66,16 @@ describe('undoRunById', () => {
       log: (line) => lines.push(line),
     }
     const result = await undoRunById('run-1', plan)
-    expect(result.message).toBe('回滚 1 个已执行的动作')
+    // 失败的那一个也要说出来：只数成功的次数，界面会在什么都没回滚时报「都撤了」。
+    expect(result.message).toBe('回滚 1 个已执行的动作，1 个没撤成：邮箱不认了')
     expect(lines.join('\n')).toContain('邮箱不认了')
+  })
+
+  it('reports why nothing could be undone instead of a bare refusal', async () => {
+    const { plan } = bench({ undos: [async () => { throw new Error('缺 UIDPLUS') }] })
+    const result = await undoRunById('run-1', plan)
+    expect(result.ok).toBe(false)
+    expect(result.message).toContain('缺 UIDPLUS')
   })
 
   it('refuses when nothing can be undone', async () => {
