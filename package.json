@@ -10,7 +10,9 @@
     "build": "pnpm -r --workspace-concurrency=1 --filter \"@free-lzj/dsh-console...\" run build && pnpm -r --filter \"!@free-lzj/dsh-console...\" run build",
     "typecheck": "pnpm -r run typecheck",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "release:patch": "node scripts/versions.mjs bump",
+    "version:check": "node scripts/versions.mjs check"
   },
   "devDependencies": {
     "@types/node": "^22.20.0",
