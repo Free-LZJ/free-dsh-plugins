@@ -49,22 +49,33 @@ export async function undoRunById(runId: string, plan: UndoPlan): Promise<{ ok: 
 
   const undos = plan.undosFor(runId)
   let reversed = 0
+  const failures: string[] = []
   // 逆序：同一个对象上的两个动作，正序回滚会把第二个的结果当成第一个的。
   for (const undo of [...undos].reverse()) {
     try {
       await undo()
       reversed += 1
     } catch (error: unknown) {
-      plan.log(`撤销 ${runId} 时出错：${error instanceof Error ? error.message : String(error)}`)
+      const why = error instanceof Error ? error.message : String(error)
+      failures.push(why)
+      plan.log(`撤销 ${runId} 时出错：${why}`)
     }
   }
 
+  // 失败要数出来。闭包把错误吞掉、这里只数成功的次数，界面就会在什么都没回滚的
+  // 情况下报「回滚 2 个已执行的动作」——这条注释就是那个 bug 的墓碑。
   if (cancelled === 0 && reversed === 0) {
-    return { ok: false, message: '这条记录里的动作都撤不回来（例如已经建出的会话）' }
+    return {
+      ok: false,
+      message: failures.length === 0
+        ? '这条记录里的动作都撤不回来（例如已经建出的会话）'
+        : `这条记录里的动作都撤不回来：${failures[0] ?? ''}`,
+    }
   }
   await plan.runs.patch(runId, { status: 'undone' })
   const parts: string[] = []
   if (cancelled > 0) parts.push(`取消 ${String(cancelled)} 个未执行的动作`)
   if (reversed > 0) parts.push(`回滚 ${String(reversed)} 个已执行的动作`)
+  if (failures.length > 0) parts.push(`${String(failures.length)} 个没撤成：${failures[0] ?? ''}`)
   return { ok: true, message: parts.join('，') }
 }
