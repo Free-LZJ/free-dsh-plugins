@@ -165,6 +165,22 @@ describe('BrowserProfileHost.launch', () => {
     expect(f.spawnCalls).toEqual([])
   })
 
+  it('explains that brand-name Chrome ignores --load-extension when the chrome channel times out', async () => {
+    const f = fixture({
+      existing: ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'],
+      instances: [[]],
+      waitMs: 20,
+    })
+    await expect(f.host.launch({ channel: 'chrome' })).rejects.toThrow(/Chrome 137[\s\S]*Edge/)
+  })
+
+  it('says the platform has no known install location when a channel lists no candidates', async () => {
+    // Chromium on Windows: candidates() is empty on purpose (no official location).
+    const f = fixture({ existing: [] })
+    await expect(f.host.launch({ channel: 'chromium' })).rejects.toThrow(/这个平台没有已知的安装位置/)
+    expect(f.spawnCalls).toEqual([])
+  })
+
   it('reports the pid and keeps it closable when the extension never connects', async () => {
     const f = fixture({ instances: [[]], waitMs: 20 })
     await expect(f.host.launch()).rejects.toThrow(/pid 4242[\s\S]*没连上 daemon/)
