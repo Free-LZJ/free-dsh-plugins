@@ -65,15 +65,36 @@ export interface MailEventPayload {
 
 /** 本连接器用得到的那几个邮件动词。 */
 export interface MailOpsLike {
+  /**
+   * 一封邮件的摘要 + 正文。
+   *
+   * 前四个字段是动作层要的全部（投递、分类、转发都只用它们）。后面几个是可选的：
+   * 真实的邮件服务全都给，但一个假端口只给前四个也合法——试跑据此降级成「头部为空」
+   * 而不是崩掉。
+   */
   fetchDetail(accountId: string, folder: string, uid: number): Promise<{
     readonly subject: string
     readonly from: { readonly address: string; readonly name?: string }
     readonly date: string
     readonly text: string
+    readonly uidValidity?: number
+    readonly headers?: Readonly<Record<string, string | undefined>>
+    readonly snippet?: string
+    readonly seen?: boolean
+    readonly flagged?: boolean
+    readonly hasAttachments?: boolean
   } | undefined>
   listMailboxes(accountId: string): Promise<readonly { readonly path: string; readonly specialUse?: string }[]>
   ensureFolder(accountId: string, path: string): Promise<{ ok: true; path: string } | { ok: false; code: string; message: string }>
-  applyAction(action: unknown): Promise<{ ok: true; applied?: number } | { ok: false; code: string; message: string }>
+  applyAction(action: unknown): Promise<
+    | {
+        ok: true
+        applied?: number
+        /** Where the messages landed, for a move the server could map (see `MovedMessage`). */
+        moved?: readonly { readonly folder: string; readonly uid: number }[]
+      }
+    | { ok: false; code: string; message: string }
+  >
 }
 
 /** LLM 端口（`ctx.llm` 的实际形状）。 */
@@ -521,7 +542,7 @@ const moveAction = defineAction({
   label: '移动邮件',
   sideEffect: true,
   config: {
-    folder: { type: 'string', label: '目标文件夹', required: true, hint: '不存在会先建出来；写错就判配置失败。' },
+    folder: { type: 'string', label: '目标文件夹', required: true, hint: '不存在会自动建出来——写错名字会多出一个文件夹，而不是报错。' },
   },
   async run(spec: ActionSpecLike, context: TaskContext): Promise<ActionOutcome> {
     const mail = mailOf(context)
@@ -535,12 +556,20 @@ const moveAction = defineAction({
     if (!ensured.ok) return { ok: false, message: `目标文件夹不可用：${ensured.message}`, failure: 'config' }
     const result = await mail.applyAction({ op: 'move', ...coords, uids: [coords.uid], targetFolder: ensured.path })
     if (!result.ok) return { ok: false, message: `移动失败：${result.message}`, failure: 'transient' }
+    // 移动会给邮件在目标文件夹里一个新的 UID，原坐标在那边指向不存在的东西——
+    // 拿原坐标往回搬既不报错也不生效，撤销就成了假成功。撤销要用移动答回来的新地址。
+    const landed = result.moved?.[0]
     return {
       ok: true,
       detail: `已移动到「${ensured.path}」`,
       undo: async () => {
-        const back = await mail.applyAction({ op: 'move', ...coords, uids: [coords.uid], targetFolder: coords.folder })
-        if (!back.ok) context.log(`[mail] 撤销移动失败：${back.message}`)
+        if (landed === undefined) {
+          throw new Error(`服务器没给出邮件在「${ensured.path}」里的新位置（缺 UIDPLUS），找不到它`)
+        }
+        const back = await mail.applyAction({
+          op: 'move', ...coords, folder: landed.folder, uids: [landed.uid], targetFolder: coords.folder,
+        })
+        if (!back.ok) throw new Error(back.message)
       },
     }
   },
@@ -569,12 +598,19 @@ const archiveAction = defineAction({
     }
     const result = await mail.applyAction({ op: 'move', ...coords, uids: [coords.uid], targetFolder: target })
     if (!result.ok) return { ok: false, message: `归档失败：${result.message}`, failure: 'transient' }
+    // 同 move：归档之后邮件的坐标变了，撤销得用服务器答回来的新位置。
+    const landed = result.moved?.[0]
     return {
       ok: true,
       detail: `已归档到「${target}」`,
       undo: async () => {
-        const back = await mail.applyAction({ op: 'move', ...coords, uids: [coords.uid], targetFolder: coords.folder })
-        if (!back.ok) context.log(`[mail] 撤销归档失败：${back.message}`)
+        if (landed === undefined) {
+          throw new Error(`服务器没给出邮件在「${target}」里的新位置（缺 UIDPLUS），找不到它`)
+        }
+        const back = await mail.applyAction({
+          op: 'move', ...coords, folder: landed.folder, uids: [landed.uid], targetFolder: coords.folder,
+        })
+        if (!back.ok) throw new Error(back.message)
       },
     }
   },
@@ -632,8 +668,13 @@ export function createMailPorts(deps: MailConnectorDeps): MailPorts {
 /**
  * 试跑：拿一封已缓存的邮件回答「会命中哪条、为什么」。
  *
- * 分类**不参与**试跑（它要花一次模型调用）——所以答案里会说清这一点。宁可说「这条
- * 判断没算」，也不要让一次试跑悄悄改变你对规则的印象。
+ * 要判断得准，试跑构造的载荷必须与真实事件**同形**：头部、摘要、已读/星标、附件标记
+ * 全都从同一封信读出来。早期版本把 `headers` 写成空对象，于是每条依赖邮件头的条件
+ * （GitHub 的 `list-id`、`to`/`cc`、`x-qq-csender`）在试跑里恒不成立，答案与真实
+ * 运行相反——而失败原因还统一写成「模型分类未参与」，把「头没读到」误报成「分类没算」。
+ *
+ * 分类**不参与**试跑（它要花一次模型调用），这一条仍然成立，但只在那条规则真的有
+ * 分类条件时才这么解释。
  */
 async function testRule(
   deps: MailConnectorDeps,
@@ -648,15 +689,15 @@ async function testRule(
     accountName: ref.accountId,
     folder: ref.folder,
     uid: ref.uid,
-    uidValidity: 0,
+    uidValidity: detail.uidValidity ?? 0,
     from: detail.from,
     subject: detail.subject,
     date: detail.date,
-    headers: {},
-    snippet: '',
-    seen: true,
-    flagged: false,
-    hasAttachments: false,
+    headers: definedHeaders(detail.headers),
+    snippet: detail.snippet ?? '',
+    seen: detail.seen ?? true,
+    flagged: detail.flagged ?? false,
+    hasAttachments: detail.hasAttachments ?? false,
   }
   const event: TaskEvent = { type: MAIL_EVENT, source: MAIL_CONNECTOR_ID, payload }
   const attempts: TaskTestAttempt[] = []
@@ -670,6 +711,9 @@ async function testRule(
       ports: { mail: deps.mail },
       classification: async () => ({ label: 'uncertain', confidence: 0 }),
     })
+    // 失败时要说清是哪种条件挡住的：笼统一句「有条件的判为不成立」会把「头部没读到」
+    // 和「分类没算」混成一件事。
+    let miss: { spec: ConditionSpecLike; index: number; unknown: boolean } | undefined
     const ok = await ruleMatches(
       { name: rule.name, when: rule.when },
       {
@@ -677,13 +721,14 @@ async function testRule(
         context: state => runtime.context(state),
         readBody: runtime.readBody,
         log: deps.warn,
+        onMiss: info => { miss ??= info },
       },
     )
     attempts.push({
       ruleId: rule.id,
       ruleName: rule.name,
       matched: ok,
-      reason: ok ? '条件全部成立' : '有条件的判为不成立（模型分类未参与试跑）',
+      reason: ok ? '条件全部成立' : missReason(miss),
     })
     if (!ok || matched !== undefined) continue
     matched = {
@@ -704,6 +749,35 @@ async function testRule(
       attempts,
     },
   }
+}
+
+/**
+ * 把「白名单头」收窄成载荷要的形状。
+ *
+ * 两个类型只差一个 `| undefined`：头是全小写名单映射，缺一个头就键都不出现，所以
+ * 运行时不会有 undefined；这个函数只是让类型也说得通。
+ * @param headers - 白名单头部，键为小写名。
+ * @returns 去掉 undefined 值的头部映射。
+ */
+function definedHeaders(headers: Readonly<Record<string, string | undefined>> | undefined): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (value !== undefined) out[name] = value
+  }
+  return out
+}
+
+/**
+ * 试跑没命中时的一句话原因。
+ * @param miss - 第一条不成立的条件；没有记录时给一句泛化说明。
+ * @returns 面向用户的中文原因。
+ */
+function missReason(miss: { spec: ConditionSpecLike; index: number; unknown: boolean } | undefined): string {
+  if (miss === undefined) return '有条件判为不成立'
+  const kind = String(miss.spec.kind)
+  if (miss.unknown) return `条件 ${kind} 在本部署没有实现，判为不成立`
+  if (kind === 'classifier') return `条件 ${kind}（分类）在试跑里不判断模型，按不成立算`
+  return `条件 ${kind} 不成立`
 }
 
 /** 试跑用的空任务（只有事件，够条件用）。 */

@@ -28,7 +28,7 @@
 import { ImapFlow, type ImapFlowOptions } from 'imapflow'
 import type {
   AccountStatus, DraftAccount, FolderResult, MailAccount, MailAction, MailAttachment, MailDetail, MailboxView,
-  NormalizedMessage, RouteResult,
+  MovedMessage, NormalizedMessage, RouteResult,
 } from './types.ts'
 import { TRIAGE_HEADERS } from './headers.ts'
 import { type MailPart, parseDetail, previewOf, snippetOf, toSummary, addressesOf } from './message.ts'
@@ -125,6 +125,13 @@ const SUMMARY_QUERY = {
  * from it, and the flags because opening a message is also when it is marked read.
  * Asking for the whole `source` here is what used to make every attachment cost
  * its bytes twice: once on the wire, once in the parser.
+ *
+ * The triage headers ride along as their own `BODY.PEEK[HEADER.FIELDS (…)]`
+ * item: it is one more field in a FETCH that was already happening, a few hundred
+ * bytes, and it is what lets a caller that only has a uid rebuild the same summary
+ * a scan would have produced — the rule trial run is exactly that caller, and
+ * without these headers every condition on `list-id` / `to` / `x-qq-csender`
+ * silently answered "no" there while the live event answered "yes".
  */
 const DETAIL_HEAD_QUERY = {
   uid: true,
@@ -132,6 +139,7 @@ const DETAIL_HEAD_QUERY = {
   envelope: true,
   internalDate: true,
   bodyStructure: true,
+  headers: [...TRIAGE_HEADERS],
 } as const
 
 /**
@@ -1217,9 +1225,11 @@ export function createConnection(
         size: head.size,
         hasAttachments: layout.attachments.length > 0,
         preview: '',
-        // Nothing on this path reads a triage header, and the head that carries
-        // them is exactly what is not fetched here — see DETAIL_HEAD_QUERY.
+        // The one place a reading-pane fetch differs from a scan's summary: there
+        // is no capped head here, so the preview stays empty and the triage
+        // headers come from their own fetch item (see DETAIL_HEAD_QUERY).
         source: undefined,
+        headers: head.headers,
       })
       const detail = await parseDetail({
         summary,
@@ -1289,22 +1299,24 @@ export function createConnection(
         return { ok: false, code: 'account_offline', message: `mailbox ${account.id} is not connected` }
       }
       const current = client
-      const options = { uid: true }
+      const options = { uid: true } as const
+      /** Where the messages ended up, for a move that the server could map. */
+      let landed: readonly MovedMessage[] | undefined
       /** Send the one command this operation is, with the UID option on it. */
-      const send = async (): Promise<boolean> => {
+      const send = async (targets: readonly number[]): Promise<boolean> => {
         switch (action.op) {
           case 'markRead':
-            return await current.messageFlagsAdd(uids, ['\\Seen'], options)
+            return await current.messageFlagsAdd(targets, ['\\Seen'], options)
           case 'markUnread':
-            return await current.messageFlagsRemove(uids, ['\\Seen'], options)
+            return await current.messageFlagsRemove(targets, ['\\Seen'], options)
           case 'flag':
-            return await current.messageFlagsAdd(uids, ['\\Flagged'], options)
+            return await current.messageFlagsAdd(targets, ['\\Flagged'], options)
           case 'unflag':
-            return await current.messageFlagsRemove(uids, ['\\Flagged'], options)
+            return await current.messageFlagsRemove(targets, ['\\Flagged'], options)
           case 'delete':
             // Sets `\Deleted`; whether that means the trash or a pending
             // expunge is the server's decision. Never EXPUNGE it here.
-            return await current.messageDelete(uids, options)
+            return await current.messageDelete(targets, options)
           case 'move': {
             // QQ's server only accepts a single UID per `UID MOVE`: posting the whole
             // batch as one command gets it refused, imapflow answers `false`, and the
@@ -1312,9 +1324,18 @@ export function createConnection(
             // moved a fraction of it and left the rest untouched while the route still
             // reported success. One UID per command, in order, inside the same lock, so
             // the count this route reports is the count that actually moved.
-            for (const uid of uids) {
-              if (await current.messageMove(String(uid), action.targetFolder, options) === false) return false
+            const moved: MovedMessage[] = []
+            for (const uid of targets) {
+              const answer = await current.messageMove(String(uid), action.targetFolder, options)
+              if (answer === false) return false
+              // UIDPLUS servers answer with the old→new UID mapping; one without
+              // it answers with the destination path alone. The move happened
+              // either way — the difference is only whether a caller can be told
+              // where to find the message to move it back.
+              const to = (answer as { readonly uidMap?: Map<number, number> } | undefined)?.uidMap?.get(uid)
+              if (to !== undefined) moved.push({ folder: action.targetFolder, uid: to })
             }
+            landed = moved.length === 0 ? undefined : moved
             return true
           }
         }
@@ -1322,10 +1343,24 @@ export function createConnection(
       try {
         const lock = await current.getMailboxLock(action.folder)
         try {
-          if (!await send()) {
-            return { ok: false, code: 'imap_rejected', message: `the server refused ${action.op} for ${String(uids.length)} message(s)` }
+          // A `STORE`/`MOVE` on a UID this folder no longer holds is answered
+          // `OK` and does nothing. That is exactly what an action after a move
+          // looks like: the mail is in the other folder under a new UID, so the
+          // command lands on nothing and the flow is told it worked. Ask which
+          // of the UIDs are still here and refuse when none are.
+          const alive = await liveUids(current, uids, options)
+          if (alive !== undefined && alive.length === 0) {
+            return {
+              ok: false,
+              code: 'message_gone',
+              message: `这封邮件已经不在「${action.folder}」里了（可能上一步已经把它移走或删掉）`,
+            }
           }
-          return { ok: true, applied: uids.length }
+          const targets = alive ?? uids
+          if (!await send(targets)) {
+            return { ok: false, code: 'imap_rejected', message: `the server refused ${action.op} for ${String(targets.length)} message(s)` }
+          }
+          return { ok: true, applied: targets.length, ...(landed === undefined ? {} : { moved: landed }) }
         } finally {
           lock.release()
         }
@@ -1337,6 +1372,29 @@ export function createConnection(
       }
     },
   }
+}
+
+/**
+ * Which of `uids` the selected folder still holds.
+ *
+ * The answer is `undefined` when the server would not answer the question at
+ * all (a `SEARCH` refusal), because "unknown" must not be read as "gone" —
+ * that would fail actions on mail that is right there. An empty array is a real
+ * answer and means every UID in the set has moved on.
+ * @param client - the session, already inside the folder's lock.
+ * @param uids - the UIDs the caller wants to act on.
+ * @param options - `{ uid: true }`, so the answer is UIDs and not sequence numbers.
+ * @returns the UIDs still present, or `undefined` when the server did not answer.
+ */
+async function liveUids(
+  client: ImapClientLike,
+  uids: readonly number[],
+  options: { readonly uid: true },
+): Promise<number[] | undefined> {
+  const answer = await client.search({ uid: uids.join(',') }, options)
+  if (answer === false || !Array.isArray(answer)) return undefined
+  const held = new Set(answer.map(Number))
+  return uids.filter(uid => held.has(uid))
 }
 
 /** Whether an imapflow error code means the connection, not the command, failed. */
@@ -1366,6 +1424,32 @@ function probeCode(error: unknown): string {
 }
 
 /**
+ * What to tell the user about a failed probe.
+ *
+ * The client library reports a rejected login as a bare "Command failed", which
+ * names nothing the user can act on: what is wrong is the authorization code or
+ * the mailbox's IMAP switch. Those two failures are therefore restated here,
+ * with the server's own reason in parentheses when it sent one. Everything else
+ * keeps the library's text — a network error names the host or the certificate,
+ * and that is the only actionable part.
+ * @param code - the code {@link probeCode} chose.
+ * @param error - whatever the client threw.
+ * @returns the sentence the panel shows under the form.
+ */
+function probeMessage(code: string, error: unknown): string {
+  const raw = describe(error)
+  const server = textOf(fieldOf(error, 'responseText'))
+  const reason = server ?? (/^command failed\.?$/i.test(raw) ? undefined : raw)
+  const hint = code === 'auth_failed'
+    ? '授权码不对，或这个邮箱没有开启 IMAP 服务'
+    : code === 'tls_error'
+      ? 'TLS 握手失败：检查端口与 SSL 勾选'
+      : undefined
+  if (hint === undefined) return raw
+  return reason === undefined ? hint : `${hint}（服务器说：${reason}）`
+}
+
+/**
  * Connect, list the mailboxes, disconnect. Used by the panel's "test connection" button.
  *
  * Deliberately a plain connect rather than imapflow's `verifyOnly`: a verify-only
@@ -1387,7 +1471,8 @@ export async function probeAccount(
     const mailboxes = await client.list()
     return { ok: true, mailboxes: mailboxes.length }
   } catch (error: unknown) {
-    return { ok: false, code: probeCode(error), message: describe(error) }
+    const code = probeCode(error)
+    return { ok: false, code, message: probeMessage(code, error) }
   } finally {
     try {
       await client.logout()

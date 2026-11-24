@@ -10,6 +10,7 @@
 import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MailAccount, MailAction } from '../src/types.ts'
+import { TRIAGE_HEADERS } from '../src/headers.ts'
 import {
   MAX_BODY_PART_BYTES, MailOfflineError, createConnection, layoutOf, probeAccount, scanFolder,
   type ImapClientLike, type ImapFactory, type MailFlagUpdate, type ScanOptions,
@@ -73,6 +74,14 @@ interface FakeScript {
    * session that is not authenticated, or a thrown command failure.
    */
   readonly create?: { readonly path?: string; readonly created?: boolean } | { readonly throws: unknown } | 'not-authenticated'
+  /**
+   * The old→new UID mapping a UIDPLUS server answers a move with.
+   *
+   * Absent means the server answered with the destination path alone — which is
+   * what a server without UIDPLUS does, and what makes "where did it land"
+   * unknowable to the caller.
+   */
+  readonly moveUidMap?: readonly (readonly [number, number])[]
   /** Answer NO to every STORE, as a read-only folder would. */
   readonly refuseWrites?: boolean
   /** Value every write throws instead of running. */
@@ -89,6 +98,25 @@ interface Fake {
   readonly calls: RecordedCall[]
   /** Fire an event on the newest client, the way imapflow would. */
   emit(event: string, ...args: unknown[]): void
+}
+
+/**
+ * Expand an imapflow `{ uid: '1,4:6' }` search criterion into the UIDs it names.
+ * @param spec - the criterion as it was written.
+ * @param highest - the mailbox's highest UID, which is what `*` stands for.
+ * @returns the UIDs named, or `undefined` when this was not a UID criterion.
+ */
+function uidSetOf(spec: unknown, highest: number): Set<number> | undefined {
+  if (typeof spec !== 'string' || spec === '') return undefined
+  const wanted = new Set<number>()
+  for (const part of spec.split(',')) {
+    const [rawFrom, rawTo] = part.split(':')
+    const from = rawFrom === '*' ? highest : Number(rawFrom)
+    const to = rawTo === undefined ? from : rawTo === '*' ? highest : Number(rawTo)
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to)) continue
+    for (let uid = Math.min(from, to); uid <= Math.max(from, to); uid += 1) wanted.add(uid)
+  }
+  return wanted
 }
 
 /** One FETCH result built from a UID, with a body the preview can read. */
@@ -167,7 +195,13 @@ function makeFake(script: FakeScript = {}): Fake {
         // The unread count is its own `SEARCH UNSEEN` in the same pass, so the
         // script has to be able to answer the two searches differently.
         if ((query as { unseen?: unknown } | null)?.unseen === true) return script.unseen ?? [...mailbox]
-        return script.search === undefined ? [...mailbox] : script.search
+        // A scripted answer is the whole answer, refusals included.
+        if (script.search !== undefined) return script.search
+        // `{ uid: '1,4' }` asks which of those UIDs this folder still holds: the
+        // one question a UID-addressed STORE cannot answer for itself.
+        const named = uidSetOf((query as { uid?: unknown } | null)?.uid, Math.max(0, ...mailbox))
+        if (named !== undefined) return mailbox.filter(uid => named.has(uid))
+        return [...mailbox]
       },
       async *fetch(range, query, queryOptions) {
         calls.push({ method: 'fetch', args: [range, query, queryOptions] })
@@ -212,7 +246,12 @@ function makeFake(script: FakeScript = {}): Fake {
       async messageMove(range, destination, storeOptions): Promise<unknown> {
         calls.push({ method: 'messageMove', args: [range, destination, storeOptions] })
         if (script.failWrites !== undefined) throw script.failWrites
-        return script.refuseWrites === true ? false : { path: destination }
+        if (script.refuseWrites === true) return false
+        // UIDPLUS: the server names the message's new UID. Without it the answer
+        // is the destination path and nothing else.
+        return script.moveUidMap === undefined
+          ? { path: destination }
+          : { path: destination, uidMap: new Map(script.moveUidMap) }
       },
       async download(range, part, downloadOptions): Promise<Downloaded> {
         calls.push({ method: 'download', args: [range, part, downloadOptions] })
@@ -685,11 +724,11 @@ describe('createConnection actions', () => {
   }
 
   const actions: readonly (MailAction & { readonly method: string; readonly args: readonly unknown[] })[] = [
-    { op: 'markRead', accountId: 'acct', folder: 'INBOX', uids: [4, 9], method: 'messageFlagsAdd', args: [[4, 9], ['\\Seen'], { uid: true }] },
-    { op: 'markUnread', accountId: 'acct', folder: 'INBOX', uids: [4, 9], method: 'messageFlagsRemove', args: [[4, 9], ['\\Seen'], { uid: true }] },
-    { op: 'flag', accountId: 'acct', folder: 'INBOX', uids: [4, 9], method: 'messageFlagsAdd', args: [[4, 9], ['\\Flagged'], { uid: true }] },
-    { op: 'unflag', accountId: 'acct', folder: 'INBOX', uids: [4, 9], method: 'messageFlagsRemove', args: [[4, 9], ['\\Flagged'], { uid: true }] },
-    { op: 'delete', accountId: 'acct', folder: 'INBOX', uids: [4, 9], method: 'messageDelete', args: [[4, 9], { uid: true }] },
+    { op: 'markRead', accountId: 'acct', folder: 'INBOX', uids: [1, 2], method: 'messageFlagsAdd', args: [[1, 2], ['\\Seen'], { uid: true }] },
+    { op: 'markUnread', accountId: 'acct', folder: 'INBOX', uids: [1, 2], method: 'messageFlagsRemove', args: [[1, 2], ['\\Seen'], { uid: true }] },
+    { op: 'flag', accountId: 'acct', folder: 'INBOX', uids: [1, 2], method: 'messageFlagsAdd', args: [[1, 2], ['\\Flagged'], { uid: true }] },
+    { op: 'unflag', accountId: 'acct', folder: 'INBOX', uids: [1, 2], method: 'messageFlagsRemove', args: [[1, 2], ['\\Flagged'], { uid: true }] },
+    { op: 'delete', accountId: 'acct', folder: 'INBOX', uids: [1, 2], method: 'messageDelete', args: [[1, 2], { uid: true }] },
   ]
 
   for (const action of actions) {
@@ -710,23 +749,83 @@ describe('createConnection actions', () => {
     })
   }
 
+  it('refuses to claim it changed a message the folder no longer holds', async () => {
+    // A mail moved to another folder earlier in the flow is gone from here, and
+    // sits in the new folder under a new UID. A `STORE` on the old UID is
+    // answered `OK` and touches nothing — so without asking first, the action
+    // reports success on a mail it never reached and the flow builds on that.
+    const { fake, connection } = await connected()
+
+    const result = await connection.applyAction({ op: 'flag', accountId: 'acct', folder: 'INBOX', uids: [9] })
+
+    expect(result).toMatchObject({ ok: false, code: 'message_gone' })
+    expect(callsTo(fake, 'messageFlagsAdd')).toHaveLength(0)
+  })
+
+  it('acts on the part of a batch that is still there', async () => {
+    const { fake, connection } = await connected()
+
+    const result = await connection.applyAction({ op: 'markRead', accountId: 'acct', folder: 'INBOX', uids: [1, 9] })
+
+    expect(result).toEqual({ ok: true, applied: 1 })
+    expect(callsTo(fake, 'messageFlagsAdd').map(call => call.args)).toEqual([[[1], ['\\Seen'], { uid: true }]])
+  })
+
+  it('still sends the command when the server will not answer the UID question', async () => {
+    // SEARCH refused: "unknown" must not be read as "gone", or mail that is
+    // right there would be refused.
+    const { fake, connection } = await connected({ search: false })
+
+    const result = await connection.applyAction({ op: 'flag', accountId: 'acct', folder: 'INBOX', uids: [9] })
+
+    expect(result).toEqual({ ok: true, applied: 1 })
+    expect(callsTo(fake, 'messageFlagsAdd')).toHaveLength(1)
+  })
+
   it('moves one UID per command, because the server refuses a batch', async () => {
     const { fake, connection } = await connected()
-    const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [4, 9], targetFolder: 'Trash' })
+    const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [1, 2], targetFolder: 'Trash' })
 
     expect(result).toEqual({ ok: true, applied: 2 })
     // A multi-UID `UID MOVE` is refused by the server and leaves the mail where it
     // was, so the batch never goes out as one command.
     expect(callsTo(fake, 'messageMove').map(call => call.args)).toEqual([
-      ['4', 'Trash', { uid: true }],
-      ['9', 'Trash', { uid: true }],
+      ['1', 'Trash', { uid: true }],
+      ['2', 'Trash', { uid: true }],
     ])
+  })
+
+  it('says where each moved message landed when the server maps the UIDs', async () => {
+    // A move gives the message a new UID in the destination. The caller cannot
+    // work that out itself, and undoing the move needs it: with the old UID the
+    // undo finds nothing, reports success, and the mail stays where it is.
+    const { connection } = await connected({ moveUidMap: [[1, 101], [2, 102]] })
+
+    const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [1, 2], targetFolder: 'Trash' })
+
+    expect(result).toEqual({
+      ok: true,
+      applied: 2,
+      moved: [{ folder: 'Trash', uid: 101 }, { folder: 'Trash', uid: 102 }],
+    })
+  })
+
+  it('leaves the landing place out when the server does not answer with a UID map', async () => {
+    // No UIDPLUS: the move worked, but nobody can be told where to find it. An
+    // invented address would be worse than none — the undo would move nothing
+    // and report success.
+    const { connection } = await connected()
+
+    const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [1], targetFolder: 'Trash' })
+
+    expect(result.ok).toBe(true)
+    expect(result).not.toHaveProperty('moved')
   })
 
   it('reports a refused move instead of claiming the batch landed', async () => {
     const { fake, connection } = await connected({ refuseWrites: true })
 
-    const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [4, 9], targetFolder: 'Trash' })
+    const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [1, 2], targetFolder: 'Trash' })
 
     expect(result.ok).toBe(false)
     // The first refusal stops the run: nothing after it is sent.
@@ -839,6 +938,19 @@ describe('createConnection actions', () => {
     // The generation comes from the SELECT this call just made, not from a
     // STATUS of the mailbox this session has selected.
     expect(callsTo(fake, 'status')).toEqual([])
+  })
+
+  it('carries the triage headers with the detail, so a caller without a scan can rebuild the summary', async () => {
+    // The rule trial run only has an account, a folder and a uid; it rebuilds the
+    // event payload from this detail. Without the headers here, every condition on
+    // `list-id` / `to` answered "no" in a trial while the live event said "yes".
+    const { fake, connection } = await connected({ parts: { 1: 'body' } })
+    const detail = await connection.fetchDetail('INBOX', 5)
+    const asked = callsTo(fake, 'fetchOne')
+    expect((asked[0]?.args[1] as { headers?: readonly string[] }).headers).toEqual([...TRIAGE_HEADERS])
+    // Folded the way GitHub sends it, unfolded by the parser into one value.
+    expect(detail?.headers['list-id']).toBe('acme/widgets <widgets.acme.github.com>')
+    expect(detail?.headers['precedence']).toBe('list')
   })
 
   it('opens a message with a big attachment without fetching the attachment', async () => {
@@ -1076,12 +1188,45 @@ describe('probeAccount', () => {
     await expect(probeAccount(rejected.factory, draft, 30)).resolves.toMatchObject({ ok: false, code: 'auth_failed' })
 
     const unreachable = makeFake({ failConnect: Object.assign(new Error('connect ECONNREFUSED 1.2.3.4:993'), { code: 'ECONNREFUSED' }) })
-    await expect(probeAccount(unreachable.factory, draft, 30)).resolves.toMatchObject({ ok: false, code: 'network_error' })
+    // A network failure keeps the library's text: the host or the certificate is
+    // the only actionable part, and a restatement would hide it.
+    await expect(probeAccount(unreachable.factory, draft, 30)).resolves.toMatchObject({
+      ok: false,
+      code: 'network_error',
+      message: 'connect ECONNREFUSED 1.2.3.4:993',
+    })
+  })
+
+  it('restates a rejected login as something the user can act on', async () => {
+    // What imapflow actually reports for QQ's AUTHENTICATIONFAILED: the message
+    // says nothing, the reason is on responseText.
+    const rejected = makeFake({
+      failConnect: Object.assign(new Error('Command failed'), {
+        authenticationFailed: true,
+        responseText: '[AUTHENTICATIONFAILED] Login fail. Please enter your authorization code',
+      }),
+    })
+    const answer = await probeAccount(rejected.factory, draft, 30)
+    expect(answer).toMatchObject({ ok: false, code: 'auth_failed' })
+    expect(answer.ok ? '' : answer.message).toContain('授权码不对，或这个邮箱没有开启 IMAP 服务')
+    expect(answer.ok ? '' : answer.message).toContain('[AUTHENTICATIONFAILED]')
+
+    // A bare "Command failed" with no server reason still says what to check.
+    const bare = makeFake({ failConnect: Object.assign(new Error('Command failed'), { authenticationFailed: true }) })
+    await expect(probeAccount(bare.factory, draft, 30)).resolves.toEqual({
+      ok: false,
+      code: 'auth_failed',
+      message: '授权码不对，或这个邮箱没有开启 IMAP 服务',
+    })
   })
 
   it('reports a TLS upgrade failure as such', async () => {
     const broken = makeFake({ failConnect: Object.assign(new Error('self signed certificate'), { tlsFailed: true }) })
-    await expect(probeAccount(broken.factory, draft, 30)).resolves.toMatchObject({ ok: false, code: 'tls_error' })
+    await expect(probeAccount(broken.factory, draft, 30)).resolves.toMatchObject({
+      ok: false,
+      code: 'tls_error',
+      message: 'TLS 握手失败：检查端口与 SSL 勾选（服务器说：self signed certificate）',
+    })
   })
 })
 
