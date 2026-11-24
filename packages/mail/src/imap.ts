@@ -1302,6 +1302,17 @@ export function createConnection(
       const options = { uid: true } as const
       /** Where the messages ended up, for a move that the server could map. */
       let landed: readonly MovedMessage[] | undefined
+      /**
+       * The messages a refused move was about, by source UID and Message-ID.
+       *
+       * A server can answer "NO" and move the mail anyway — measured against a
+       * real QQ account, triage was told "the server refused move" for mail that
+       * was already sitting in the destination. So a refusal is a question, not a
+       * verdict, and the destination folder is where the answer comes from. The
+       * Message-IDs are read before the lock goes, because they leave with the
+       * mail.
+       */
+      let unconfirmed: ReadonlyMap<number, string> | undefined
       /** Send the one command this operation is, with the UID option on it. */
       const send = async (targets: readonly number[]): Promise<boolean> => {
         switch (action.op) {
@@ -1325,9 +1336,16 @@ export function createConnection(
             // reported success. One UID per command, in order, inside the same lock, so
             // the count this route reports is the count that actually moved.
             const moved: MovedMessage[] = []
+            const refused: number[] = []
             for (const uid of targets) {
               const answer = await current.messageMove(String(uid), action.targetFolder, options)
-              if (answer === false) return false
+              if (answer === false) {
+                // The server said NO. It sometimes says NO and moves the message
+                // anyway (measured on QQ), so the refusal is kept as a question
+                // for the destination folder to answer once the lock is gone.
+                refused.push(uid)
+                continue
+              }
               // UIDPLUS servers answer with the old→new UID mapping; one without
               // it answers with the destination path alone. The move happened
               // either way — the difference is only whether a caller can be told
@@ -1336,10 +1354,24 @@ export function createConnection(
               if (to !== undefined) moved.push({ folder: action.targetFolder, uid: to })
             }
             landed = moved.length === 0 ? undefined : moved
-            return true
+            if (refused.length === 0) return true
+            const ids = await messageIdsOf(current, refused, options)
+            // Every refused message needs an id to look for: confirming only some
+            // of them would report the batch as moved while the rest stayed behind.
+            if (ids.size === refused.length) unconfirmed = ids
+            return false
           }
         }
       }
+      /** What a refused command reports, before the destination is checked. */
+      const refusalOf = (count: number): RouteResult => ({
+        ok: false,
+        code: 'imap_rejected',
+        message: `the server refused ${action.op} for ${String(count)} message(s)`,
+      })
+      /** The UIDs the batch really addresses, once the "is it still here" check is done. */
+      let targets: readonly number[] = uids
+      let refusal: RouteResult | undefined
       try {
         const lock = await current.getMailboxLock(action.folder)
         try {
@@ -1356,11 +1388,11 @@ export function createConnection(
               message: `这封邮件已经不在「${action.folder}」里了（可能上一步已经把它移走或删掉）`,
             }
           }
-          const targets = alive ?? uids
-          if (!await send(targets)) {
-            return { ok: false, code: 'imap_rejected', message: `the server refused ${action.op} for ${String(targets.length)} message(s)` }
+          targets = alive ?? uids
+          if (await send(targets)) {
+            return { ok: true, applied: targets.length, ...(landed === undefined ? {} : { moved: landed }) }
           }
-          return { ok: true, applied: targets.length, ...(landed === undefined ? {} : { moved: landed }) }
+          refusal = refusalOf(targets.length)
         } finally {
           lock.release()
         }
@@ -1370,6 +1402,17 @@ export function createConnection(
           ? { ok: false, code: 'account_offline', message: reason }
           : { ok: false, code: 'imap_rejected', message: reason }
       }
+      // Only a refused move reaches here, and only after the source folder's lock
+      // is gone: looking the message up means SELECTing the destination, which a
+      // lock this connection still held would not allow.
+      if (action.op === 'move' && unconfirmed !== undefined) {
+        const confirmed = await confirmMoved(current, action.targetFolder, unconfirmed, options)
+        if (confirmed !== undefined) {
+          const moved: MovedMessage[] = [...(landed ?? []), ...confirmed]
+          return { ok: true, applied: targets.length, ...(moved.length === 0 ? {} : { moved }) }
+        }
+      }
+      return refusal ?? refusalOf(targets.length)
     },
   }
 }
@@ -1395,6 +1438,112 @@ async function liveUids(
   if (answer === false || !Array.isArray(answer)) return undefined
   const held = new Set(answer.map(Number))
   return uids.filter(uid => held.has(uid))
+}
+
+/**
+ * A Message-ID in the form a `SEARCH HEADER` matches.
+ *
+ * The envelope carries it with the angle brackets IMAP requires; the search
+ * argument is a substring of the header value, so dropping them matches the same
+ * message without depending on how the server stores the brackets.
+ * @param value - the envelope's `messageId`.
+ * @returns the bare id, or `undefined` when the header is missing or empty.
+ */
+function bareMessageId(value: unknown): string | undefined {
+  const text = textOf(value)
+  if (text === undefined) return undefined
+  const bare = text.replace(/^</, '').replace(/>$/, '').trim()
+  return bare === '' ? undefined : bare
+}
+
+/**
+ * The Message-ID of each message, read from the folder that still holds them.
+ *
+ * This has to run before the source folder's lock is released — the headers
+ * leave with the mail — which is why it is a separate pass rather than part of
+ * the lookup. A message with no Message-ID at all is left out of the map and
+ * therefore cannot be confirmed: a guess would be worse than the refusal.
+ * @param client - the session, already inside the source folder's lock.
+ * @param uids - the messages to read.
+ * @param options - `{ uid: true }`, so the ranges are UIDs.
+ * @returns a Message-ID per UID; a failed FETCH leaves the map empty.
+ */
+async function messageIdsOf(
+  client: ImapClientLike,
+  uids: readonly number[],
+  options: { readonly uid: true },
+): Promise<Map<number, string>> {
+  const ids = new Map<number, string>()
+  try {
+    for await (const message of client.fetch([...uids], { envelope: true }, options)) {
+      const id = bareMessageId(fieldOf(fieldOf(message, 'envelope'), 'messageId'))
+      if (id !== undefined && Number.isSafeInteger(message.uid)) ids.set(message.uid, id)
+    }
+  } catch {
+    // Nothing to look up with: the refusal stands as it was reported.
+  }
+  return ids
+}
+
+/**
+ * Look in the destination folder for messages the server said it would not move.
+ *
+ * A refusal is not proof the mail stayed: QQ answers `NO` to `UID MOVE` and
+ * moves it anyway (measured on a real account — three triage runs were told
+ * "the server refused move" while the messages were already in the destination).
+ * The Message-ID is what survives the move, so it is what the lookup uses; the
+ * answer also carries the new UID, which is the only way the caller can undo it.
+ * @param client - the session; the caller must not be holding a mailbox lock.
+ * @param destination - the folder the move named.
+ * @param ids - the refused source UIDs, each with its Message-ID.
+ * @param options - `{ uid: true }`, so the answer is UIDs and not sequence numbers.
+ * @returns where each message is now, or `undefined` unless every one was found.
+ */
+async function confirmMoved(
+  client: ImapClientLike,
+  destination: string,
+  ids: ReadonlyMap<number, string>,
+  options: { readonly uid: true },
+): Promise<MovedMessage[] | undefined> {
+  let lock: { release(): void } | undefined
+  try {
+    lock = await client.getMailboxLock(destination)
+    const moved: MovedMessage[] = []
+    for (const id of ids.values()) {
+      const answer = await client.search({ header: { 'message-id': id } }, options)
+      if (!Array.isArray(answer)) return undefined
+      const uid = answer.map(Number).find(value => Number.isSafeInteger(value) && value > 0)
+      if (uid === undefined) return undefined
+      moved.push({ folder: destination, uid })
+    }
+    return moved
+  } catch {
+    // A folder that cannot be looked in proves nothing about the message.
+    return undefined
+  } finally {
+    lock?.release()
+    // SELECTing the destination took the session off the folder IDLE announces,
+    // so it is handed back — the same reason a scan restores it.
+    if (destination !== WATCHED_FOLDER) await reselectWatched(client)
+  }
+}
+
+/**
+ * Leave the session SELECTed on the folder IDLE announces.
+ *
+ * `getMailboxLock` keeps whatever mailbox the last command selected, and IDLE
+ * only reports the selected one (RFC 2177 §3), so a pass over another folder
+ * would leave the account quietly watching the wrong mailbox. Failing here is
+ * not an error: the next scan reselects and reports whatever is wrong.
+ * @param client - the session.
+ */
+async function reselectWatched(client: ImapClientLike): Promise<void> {
+  try {
+    const lock = await client.getMailboxLock(WATCHED_FOLDER)
+    lock.release()
+  } catch {
+    // Restored by the next pass instead.
+  }
 }
 
 /** Whether an imapflow error code means the connection, not the command, failed. */
