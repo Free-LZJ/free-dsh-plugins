@@ -232,6 +232,14 @@ describe('the report the plugin publishes', () => {
     ])
   })
 
+  it('says why no server is listed while the mcp setting is off', async () => {
+    const home = await codexHome('[mcp_servers.demo]\ncommand = "demo-server"\n')
+    const { report } = await mounted({ sources: ['codex'], codex: { home }, mcp: false })
+
+    expect(report.servers).toEqual([])
+    expect(report.notes).toContain('mcp import is disabled by the mcp setting')
+  })
+
   it('lists the skills dsh’s own root holds, with the source each came from', async () => {
     const home = await codexHome('model = "gpt"\n')
     await writeSkill(join(home, 'skills'), 'demo')
