@@ -82,6 +82,13 @@ interface FakeScript {
    * unknowable to the caller.
    */
   readonly moveUidMap?: readonly (readonly [number, number])[]
+  /**
+   * What a `SEARCH HEADER MESSAGE-ID` answers, keyed by the bare id.
+   *
+   * A move the server refused is looked up by Message-ID, so the script has to
+   * say what the destination folder holds. An id that is not listed is not there.
+   */
+  readonly headerSearch?: Readonly<Record<string, readonly number[]>>
   /** Answer NO to every STORE, as a read-only folder would. */
   readonly refuseWrites?: boolean
   /** Value every write throws instead of running. */
@@ -128,6 +135,8 @@ function fetched(uid: number): FetchedMessage {
       subject: `Message ${String(uid)}`,
       from: [{ name: 'Sender', address: 'sender@example.com' }],
       date: new Date('2026-01-01T00:00:00Z'),
+      // The header that survives a move: what a refused move is looked up by.
+      messageId: `<message-${String(uid)}@example>`,
     },
     internalDate: new Date('2026-01-01T00:00:00Z'),
     size: 100,
@@ -195,6 +204,12 @@ function makeFake(script: FakeScript = {}): Fake {
         // The unread count is its own `SEARCH UNSEEN` in the same pass, so the
         // script has to be able to answer the two searches differently.
         if ((query as { unseen?: unknown } | null)?.unseen === true) return script.unseen ?? [...mailbox]
+        // A refused move is looked up by Message-ID in the destination folder:
+        // only the ids the script placed there come back, so an unlisted id is
+        // not there.
+        const header = (query as { header?: Readonly<Record<string, unknown>> } | null)?.header
+        const wantedId = typeof header?.['message-id'] === 'string' ? header['message-id'] : undefined
+        if (wantedId !== undefined) return [...(script.headerSearch?.[wantedId] ?? [])]
         // A scripted answer is the whole answer, refusals included.
         if (script.search !== undefined) return script.search
         // `{ uid: '1,4' }` asks which of those UIDs this folder still holds: the
@@ -827,9 +842,32 @@ describe('createConnection actions', () => {
 
     const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [1, 2], targetFolder: 'Trash' })
 
-    expect(result.ok).toBe(false)
-    // The first refusal stops the run: nothing after it is sent.
-    expect(callsTo(fake, 'messageMove')).toHaveLength(1)
+    // Both UIDs are attempted before the batch is judged: the answer may be in
+    // the destination folder rather than in the refusal itself.
+    expect(callsTo(fake, 'messageMove')).toHaveLength(2)
+    // The script places nothing in Trash, so the lookup finds nothing and the
+    // refusal stands.
+    expect(result).toMatchObject({ ok: false, code: 'imap_rejected' })
+  })
+
+  it('looks the mail up in the destination before trusting a refused move', async () => {
+    // QQ answers NO to a UID MOVE and moves the message anyway: on a real
+    // account three triage runs were told "the server refused move" while the
+    // mail was already sitting in the destination. The Message-ID is the header
+    // that survives the move, so it is what the lookup asks about.
+    const { fake, connection } = await connected({
+      refuseWrites: true,
+      headerSearch: { 'message-1@example': [41] },
+    })
+
+    const result = await connection.applyAction({ op: 'move', accountId: 'acct', folder: 'INBOX', uids: [1], targetFolder: 'Trash' })
+
+    expect(result).toEqual({ ok: true, applied: 1, moved: [{ folder: 'Trash', uid: 41 }] })
+    // The lookup SELECTs the destination, and the folder IDLE announces is left
+    // selected again before the call returns.
+    expect(callsTo(fake, 'getMailboxLock').map(call => call.args[0]).slice(-3)).toEqual(['INBOX', 'Trash', 'INBOX'])
+    const lookups = callsTo(fake, 'search').filter(call => (call.args[0] as { header?: unknown } | null)?.header !== undefined)
+    expect(lookups.map(call => call.args)).toEqual([[{ header: { 'message-id': 'message-1@example' } }, { uid: true }]])
   })
 
   it('scans on the connection it already has instead of opening another', async () => {
