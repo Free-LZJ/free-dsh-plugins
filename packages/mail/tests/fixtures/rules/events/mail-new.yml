@@ -1,0 +1,82 @@
+# 事件流：只做分派。fixture 来自生产 C:/Users/tester/.dsh/dsh-console/rules/events/mail-new.yml，
+# 脱敏：两个转发地址换成 example.com；删掉渲染坐标与注释，控制流逐条保留。
+id: mail-new
+trigger: mail:new
+connector: mail
+nodes:
+  - id: trigger
+    type: trigger
+    label: 邮件到达
+    config:
+      event: mail.received
+    outputs:
+      subject: { label: 主题 }
+      account: { label: 邮箱账号 }
+      folder: { label: 所在文件夹 }
+      uid: { label: 邮件编号 }
+      date: { label: 收信时间 }
+      from: { label: 发件人 }
+      sender: { label: 发件地址 }
+      repoRoot: { label: 仓库根目录 }
+      repo: { label: 仓库名 }
+      owner: { label: 仓库属主 }
+    out:
+      - to: route
+  - id: route
+    type: switch
+    label: 邮件处理路由
+    out:
+      # 1) Jira 转发：发件地址 + 正文单号，两个信号都成立才认。
+      - to: call-ticket
+        when:
+          - kind: from
+            any:
+              - example-jira.com
+              - example-jira2.com
+          - kind: regex
+            field: body
+            pattern: '\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b'
+      # 2) GitHub 通知：来自 github.com 且带 List-Id（没有仓库坐标的落到兜底）。
+      - to: call-github
+        when:
+          - kind: from
+            any:
+              - github.com
+          - kind: header
+            name: list-id
+      # 3) 兜底：无条件。
+      - to: call-mail
+  - id: call-ticket
+    type: workflow
+    inputs:
+      from: trigger.from
+      subject: trigger.subject
+    config:
+      workflow: ticket
+      pass: [ from, subject ]
+    out:
+      - to: end
+  - id: call-github
+    type: workflow
+    inputs:
+      from: trigger.from
+      subject: trigger.subject
+      repoRoot: trigger.repoRoot
+      repo: trigger.repo
+    config:
+      workflow: github
+      pass: [ from, subject, repoRoot, repo ]
+    out:
+      - to: end
+  - id: call-mail
+    type: workflow
+    inputs:
+      from: trigger.from
+      subject: trigger.subject
+    config:
+      workflow: mail
+      pass: [ from, subject ]
+    out:
+      - to: end
+  - id: end
+    type: end

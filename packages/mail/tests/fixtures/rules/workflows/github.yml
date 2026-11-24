@@ -1,0 +1,98 @@
+# 子工作流：GitHub 通知。fixture 来自生产 workflows/github.yml；控制流逐条保留。
+id: github
+name: GitHub 通知
+description: 已读 → 要动手的建会话交给 worker，其余只推通知 → 归档到 GitHub 文件夹
+connector: mail
+nodes:
+  - id: start__0
+    type: start
+    config:
+      params:
+        - name: repoRoot
+          required: true
+        - name: repo
+          required: true
+        - name: subject
+          required: true
+    out:
+      - to: github__0
+  - id: github__0
+    type: markRead
+    label: 标记已读
+    config:
+      kind: markRead
+      delaySeconds: 0
+    out:
+      - to: github__1
+  - id: github__1
+    type: switch
+    label: 看 GitHub 通知类型
+    out:
+      - to: github__2
+        when:
+          - kind: header
+            name: x-github-reason
+            any:
+              - assign
+              - review_requested
+              - ci_activity
+              - mention
+              - team_mention
+              - manual
+      - to: github__5
+  - id: github__2
+    type: session
+    label: 交给 worker 处理
+    inputs:
+      repoRoot: flow.repoRoot
+      repo: flow.repo
+      subject: flow.subject
+    config:
+      kind: session
+      delaySeconds: 0
+      workspaceTemplate: "{repoRoot}/{repo}"
+      agentPreset: digest-worker
+      permissionPreset: workspace-write
+      titleTemplate: "GitHub：{subject}"
+    out:
+      - to: github__3
+  - id: github__3
+    type: notify
+    label: 推处理通知
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "GitHub：{subject}"
+      tone: info
+    out:
+      - to: github__4
+  - id: github__4
+    type: move
+    label: 归档到 GitHub
+    config:
+      kind: move
+      folder: 其他文件夹/GitHub
+    out:
+      - to: end__0
+  - id: github__5
+    type: notify
+    label: 推状态通知
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "GitHub 状态：{subject}"
+      tone: info
+    out:
+      - to: github__6
+  - id: github__6
+    type: move
+    label: 归档到 GitHub
+    config:
+      kind: move
+      folder: 其他文件夹/GitHub
+    out:
+      - to: end__0
+  - id: end__0
+    type: end
