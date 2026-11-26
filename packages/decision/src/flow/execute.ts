@@ -300,9 +300,9 @@ export async function executeFlow(
             type: spec?.type ?? '?',
             ok: false,
             detail: `同一轮挂起超过 ${String(options.maxSuspends ?? DEFAULT_MAX_SUSPENDS)} 次，判为死循环`,
-            failure: 'fatal',
+            failure: 'internal',
           })
-          failure = 'fatal'
+          failure = 'internal'
           failureDetail ??= `同一轮挂起超过 ${String(options.maxSuspends ?? DEFAULT_MAX_SUSPENDS)} 次，判为死循环`
           state.done.push(id)
           continue

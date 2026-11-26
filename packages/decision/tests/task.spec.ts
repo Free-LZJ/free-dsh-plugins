@@ -336,7 +336,8 @@ describe('注册与迁移', () => {
             title: run.event.subject ?? run.id,
             at: run.at,
             updatedAt: run.at,
-            status: 'done',
+            phase: { phase: 'settled', at: run.at, outcome: { kind: 'succeeded' } },
+            handling: { kind: 'unseen' },
             nodes: [
               { id: 'n1', kind: 'trigger', at: run.at, ok: true, detail: '迁移' },
               { id: 'n2', kind: 'rule', at: run.at, ok: true, detail: run.ruleName },

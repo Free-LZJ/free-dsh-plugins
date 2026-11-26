@@ -1,32 +1,54 @@
 /**
  * 任务仓：`tasks.json` 的读写。
  *
- * 只做存储，不做判断。三个刻意的取舍：
+ * 只做存储，不做判断。四个刻意的取舍：
  *
  * 1. **按字段重建**而不是把磁盘对象整个展开：旧版本写下的键不会跟着混进下一次落盘，
- *    记录的形状只有这一个来源。
+ *    记录的形状只有这一个来源——但重建只做一次，读路径上不保留"旧结构长什么样"的
+ *    分支（旧形状全部收在 {@link ./migrate.ts} 里）。
  * 2. **认不出的记录丢掉**而不是让整份文件作废：一条坏记录不该让用户的历史全没。
  * 3. **写是串行的**（`serialWriter`）：一次 `emit` 可能同时追加几格，乱序写会把后
  *    面的覆盖成前面的。
+ * 4. **结构变化就地升级**：`load` 发现旧形状时先备份原文、再把整份文件换成新结构，
+ *    返回的报告让上层能写审计标记。幂等判据是**逐条形状**，不是"文件里有没有东西"。
  *
  * @module @free-lzj/dsh-decision/task/store
  */
 
-import { readJson, serialWriter } from '../store.ts'
+import { readFile, writeFile, access } from 'node:fs/promises'
+import { serialWriter } from '../store.ts'
 import { isRecord } from '../config.ts'
-import type { NodePatch, Task, TaskNodeRecord, TaskPatch, TaskStatus } from './record.ts'
-import type { FlowProgress } from '../flow/types.ts'
+import { migrateTaskRecords, TASK_MIGRATION_VERSION } from './migrate.ts'
+import type { NodePatch, Task, TaskNodeRecord, TaskPatch } from './record.ts'
 
-/** `tasks.json` 的形状。 */
+/** `tasks.json` 的形状；`version` 就是结构版本。 */
 interface TasksFile {
-  readonly version: 1
+  readonly version: typeof TASK_MIGRATION_VERSION
   readonly tasks: readonly Task[]
+}
+
+/**
+ * 一次装载的结果。
+ *
+ * 上层要它来回答三个问题：盘上原来是什么结构（`converted`）、有没有留备份
+ * （`backup`）、有没有认不出来被丢的（`dropped`）。`converted > 0` 只有在**第一次**
+ * 读旧数据时出现——之后每次都是 `0`，这就是幂等的证据。
+ */
+export interface TaskLoadReport {
+  /** 现在仓里有几条。 */
+  readonly total: number
+  /** 这次被从旧结构转换的条数。 */
+  readonly converted: number
+  /** 认不出来、被丢掉的条数；正常数据应为 `0`。 */
+  readonly dropped: number
+  /** 迁移前原文的备份路径（只在 `converted > 0` 且第一次迁移时给出）。 */
+  readonly backup?: string
 }
 
 /** 仓的接口。 */
 export interface TaskStore {
-  /** 从磁盘读；坏文件回落成空历史。 */
-  load(): Promise<void>
+  /** 从磁盘读；坏文件回落成空历史。旧结构会被就地升级并报告。 */
+  load(): Promise<TaskLoadReport>
   /** 最新活动在前。 */
   list(): readonly Task[]
   get(id: string): Task | undefined
@@ -40,51 +62,14 @@ export interface TaskStore {
   appendNode(taskId: string, node: TaskNodeRecord): Promise<Task | undefined>
   /** 就地改一格（会话状态回写、延迟动作回填结果）。 */
   patchNode(taskId: string, nodeId: string, patch: NodePatch): Promise<Task | undefined>
-  /** 就地改任务状态。 */
+  /** 就地改任务的相位或处理态度。 */
   patch(taskId: string, patch: TaskPatch): Promise<Task | undefined>
   /** 一次性导入迁移出来的任务（已存在同 id 的跳过）。 */
   importTasks(tasks: readonly Task[]): Promise<number>
   /** 按保留策略裁剪并落盘。 */
   trim(options: { readonly limit: number; readonly days: number }, now: Date): Promise<void>
-  /** 现在的任务数（迁移要不要跑据此判断）。 */
+  /** 现在的任务数。 */
   count(): number
-}
-
-const STATUSES: ReadonlySet<TaskStatus> = new Set(['running', 'suspended', 'done', 'partial', 'skipped', 'failed', 'undone'])
-
-/**
- * 认回一条任务；缺关键字段就返回 undefined。
- * @param value - 磁盘上的原始对象。
- * @returns 任务，或 undefined（这条不可信）。
- */
-function parseTask(value: unknown): Task | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const task = value as Record<string, unknown>
-  if (typeof task['id'] !== 'string' || typeof task['key'] !== 'string') return undefined
-  if (typeof task['connector'] !== 'string' || typeof task['triggerId'] !== 'string') return undefined
-  if (typeof task['title'] !== 'string' || typeof task['at'] !== 'string') return undefined
-  if (!Array.isArray(task['nodes'])) return undefined
-  if (typeof task['event'] !== 'object' || task['event'] === null) return undefined
-  const status = task['status']
-  return {
-    id: task['id'],
-    connector: task['connector'],
-    triggerId: task['triggerId'],
-    key: task['key'],
-    title: task['title'],
-    at: task['at'],
-    updatedAt: typeof task['updatedAt'] === 'string' ? task['updatedAt'] : task['at'],
-    status: typeof status === 'string' && STATUSES.has(status as TaskStatus) ? status as TaskStatus : 'done',
-    nodes: task['nodes'] as readonly TaskNodeRecord[],
-    event: task['event'] as Task['event'],
-    vars: (typeof task['vars'] === 'object' && task['vars'] !== null ? task['vars'] : {}) as Task['vars'],
-    ...(typeof task['eventKey'] === 'string' ? { eventKey: task['eventKey'] } : {}),
-    ...(task['awaitingConfirmation'] === true ? { awaitingConfirmation: true } : {}),
-    ...(task['acknowledged'] === true ? { acknowledged: true } : {}),
-    ...(typeof task['undoableUntil'] === 'string' ? { undoableUntil: task['undoableUntil'] } : {}),
-    ...(isRecord(task['progress']) ? { progress: task['progress'] as unknown as FlowProgress } : {}),
-    ...(typeof task['runId'] === 'string' ? { runId: task['runId'] } : {}),
-  }
 }
 
 /**
@@ -96,19 +81,10 @@ export function createTaskStore(path: string): TaskStore {
   const write = serialWriter()
   let tasks: Task[] = []
 
-  const parseFile = (value: unknown): TasksFile | undefined => {
-    if (typeof value !== 'object' || value === null) return undefined
-    const file = value as { version?: unknown; tasks?: unknown }
-    if (file.version !== 1 || !Array.isArray(file.tasks)) return undefined
-    return {
-      version: 1,
-      tasks: file.tasks.map(parseTask).filter((task): task is Task => task !== undefined),
-    }
-  }
-
-  /** 落盘一次；最新的任务在前。 */
+  /** 落盘一次。 */
   async function persist(): Promise<void> {
-    await write(path, `${JSON.stringify({ version: 1, tasks }, null, 2)}\n`)
+    const file: TasksFile = { version: TASK_MIGRATION_VERSION, tasks }
+    await write(path, `${JSON.stringify(file, null, 2)}\n`)
   }
 
   /** 就地换一条任务；找不到返回 undefined。 */
@@ -123,8 +99,19 @@ export function createTaskStore(path: string): TaskStore {
 
   return {
     async load() {
-      const file = await readJson<TasksFile>(path, parseFile, { version: 1, tasks: [] })
-      tasks = [...file.tasks]
+      const raw = await readText(path)
+      if (raw === undefined) {
+        tasks = []
+        return { total: 0, converted: 0, dropped: 0 }
+      }
+      const list = recordsOf(raw)
+      const { tasks: migrated, converted, dropped } = migrateTaskRecords(list)
+      tasks = [...migrated]
+      // 只有真的转换过才重写：坏记录（dropped）不该因为一次读就被永久删掉。
+      if (converted === 0) return { total: tasks.length, converted, dropped }
+      const backup = await backupOnce(path, raw)
+      await persist()
+      return { total: tasks.length, converted, dropped, ...(backup === undefined ? {} : { backup }) }
     },
     list: () => [...tasks],
     get: id => tasks.find(task => task.id === id),
@@ -164,12 +151,11 @@ export function createTaskStore(path: string): TaskStore {
     async patch(taskId, patch) {
       const updated = replace(taskId, current => ({
         ...current,
-        ...(patch.status === undefined ? {} : { status: patch.status }),
-        ...(patch.awaitingConfirmation === undefined ? {} : { awaitingConfirmation: patch.awaitingConfirmation }),
-        ...(patch.acknowledged === undefined ? {} : { acknowledged: patch.acknowledged }),
+        ...(patch.phase === undefined ? {} : { phase: patch.phase }),
+        ...(patch.handling === undefined ? {} : { handling: patch.handling }),
         ...(patch.undoableUntil === undefined ? {} : { undoableUntil: patch.undoableUntil }),
         ...(patch.progress === undefined ? {} : { progress: patch.progress }),
-        ...(patch.runId === undefined ? {} : { runId: patch.runId }),
+        ...(patch.activeRunId === undefined ? {} : { activeRunId: patch.activeRunId }),
         updatedAt: patch.updatedAt ?? new Date().toISOString(),
       }))
       if (updated !== undefined) await persist()
@@ -198,6 +184,65 @@ export function createTaskStore(path: string): TaskStore {
       await persist()
     },
     count: () => tasks.length,
+  }
+}
+
+/**
+ * 读文件正文。
+ * @param path - 文件路径。
+ * @returns 正文；文件不存在或读不了为 `undefined`。
+ */
+async function readText(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 从文件正文里取记录数组。
+ *
+ * 两种历史形状都接受：`{ version, tasks }` 与裸数组。解析失败给空数组——一条坏
+ * 文件不该让用户看到崩溃，但也不能悄悄覆盖它（{@link backupOnce} 只在转换时写备份，
+ * 这里不写，所以原文还在盘上）。
+ * @param text - 文件正文。
+ * @returns 原始记录数组。
+ */
+function recordsOf(text: string): readonly unknown[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return []
+  }
+  if (Array.isArray(parsed)) return parsed
+  if (isRecord(parsed) && Array.isArray(parsed['tasks'])) return parsed['tasks']
+  return []
+}
+
+/**
+ * 备份迁移前的原文，只做一次。
+ *
+ * 名字固定为 `<file>.pre-v2.json`：它记录的是"升级前那一刻盘上是什么"，之后再迁移
+ * 也不该覆盖它——否则回滚点会被后来的数据污染。
+ * @param source - 原文件。
+ * @param text - 原文。
+ * @returns 备份路径；已存在或写失败为 `undefined`。
+ */
+async function backupOnce(source: string, text: string): Promise<string | undefined> {
+  const target = `${source}.pre-v2.json`
+  try {
+    await access(target)
+    return undefined
+  } catch {
+    // 不存在才写。
+  }
+  try {
+    await writeFile(target, text, 'utf8')
+    return target
+  } catch {
+    return undefined
   }
 }
 
@@ -234,7 +279,7 @@ export type TaskStoreKind = 'sqlite' | 'json'
  *
  * 探测走**变量路径的动态 import**：`node:sqlite` 是实验特性，不同 Node/Electron
  * 运行时不一定有，而实现文件可能还没打包进这一版。任何失败都只是回落，绝不抛——
- * 一个跑不起来的数据层比慢一点的数据层糟得多。
+ * 一个跑不起来的数据层比慢一点的数据层好得多。
  * @param input - 目录、兼容用文件路径、日志出口。
  * @returns 仓储实例与它实际用的实现。
  */

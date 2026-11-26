@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { TaskEngine } from '../src/task/engine.ts'
 import type { TaskConnector } from '../src/task/connector.ts'
 import type { FlowNode } from '../src/flow/types.ts'
+import { phaseName, outcomeKind } from './support/phase.ts'
 
 /** 一个「派发后挂起，醒来才算完」的节点。 */
 const holdNode: FlowNode = {
@@ -144,7 +145,7 @@ describe('挂起与唤醒（引擎层）', () => {
     const { engine } = await boot({ event: eventFlow('{ token: w:abc, dueAt: "2026-01-01T00:00:00.000Z" }') })
     await suspendOnce(engine)
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('suspended')
+    expect(phaseName(task)).toBe('waiting')
     expect(task?.progress?.pending).toMatchObject({
       nodeId: 'h',
       token: 'w:abc',
@@ -161,7 +162,7 @@ describe('挂起与唤醒（引擎层）', () => {
     const result = await engine.resume({ token: 'w:abc', payload: { answer: '人批了' } })
     expect(result.ok).toBe(true)
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     expect(task?.progress?.pending).toBeUndefined()
     // 信号到了动作手里：它写下的正是载荷里的那句话。
     expect(task?.nodes.some(node => node.detail === '拿到 人批了')).toBe(true)
@@ -175,7 +176,7 @@ describe('挂起与唤醒（引擎层）', () => {
     await suspendOnce(engine)
     const result = await engine.resume({ token: 'w:别的' })
     expect(result.ok).toBe(false)
-    expect(engine.view().tasks[0]?.status).toBe('suspended')
+    expect(phaseName(engine.view().tasks[0])).toBe('waiting')
     engine.stop()
   })
 
@@ -184,7 +185,7 @@ describe('挂起与唤醒（引擎层）', () => {
     await suspendOnce(engine)
     await engine.runDue()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('failed')
+    expect(outcomeKind(task)).toBe('failed')
     expect(task?.nodes.some(node => node.detail.includes('等超时'))).toBe(true)
     // 失败就得把挂起态一起收掉：留着的话看板会照 suspendedAt 画成「等待中」。
     expect(task?.progress?.suspendedAt).toBeUndefined()
@@ -193,7 +194,7 @@ describe('挂起与唤醒（引擎层）', () => {
     const timeout = task?.nodes.find(node => node.detail.includes('等超时'))
     expect(timeout?.nodeId).toBe('h')
     expect(timeout?.flowId).toBe('a')
-    expect(timeout?.runId).toBe(task?.runId)
+    expect(timeout?.runId).toBe(task?.activeRunId)
     engine.stop()
   })
 
@@ -208,7 +209,7 @@ describe('挂起与唤醒（引擎层）', () => {
 
     await engine.runDue()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('suspended')
+    expect(phaseName(task)).toBe('waiting')
     const renewed = task?.progress?.pending?.dueAt
     expect(renewed).not.toBe('2020-01-01T00:00:00.000Z')
     expect(Date.parse(String(renewed))).toBeGreaterThan(Date.now())
@@ -246,7 +247,7 @@ describe('挂起与唤醒（引擎层）', () => {
 
     await engine.runDue()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('suspended')
+    expect(phaseName(task)).toBe('waiting')
     const pending = task?.progress?.pending
     expect(pending?.dueAt).not.toBe('2020-01-01T00:00:00.000Z')
     expect(pending?.nested?.progress.pending?.dueAt).toBe(pending?.dueAt)
@@ -260,13 +261,13 @@ describe('挂起与唤醒（引擎层）', () => {
 
     await engine.runDue()
     expect(state.probed).toContain('probe:1')
-    expect(engine.view().tasks[0]?.status).toBe('suspended')
+    expect(phaseName(engine.view().tasks[0])).toBe('waiting')
 
     state.ready = true
     await engine.runDue()
     await engine.flush()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     expect(task?.nodes.some(node => node.detail === '拿到 探针')).toBe(true)
     engine.stop()
   })
@@ -289,7 +290,7 @@ describe('挂起与唤醒（引擎层）', () => {
     await engine.runDue()
     await engine.flush()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     // 顺序：先问任务自己的连接器（它把令牌记下来又说不认识），再问引擎级探针。
     expect(state.probed).toContain('session:s1')
     expect(probed).toEqual(['session:s1'])
@@ -310,7 +311,7 @@ describe('挂起与唤醒（引擎层）', () => {
     await suspendOnce(engine)
     await engine.runDue()
     await engine.flush()
-    expect(engine.view().tasks[0]?.status).toBe('done')
+    expect(outcomeKind(engine.view().tasks[0])).toBe('succeeded')
     engine.stop()
   })
 
@@ -322,11 +323,11 @@ describe('挂起与唤醒（引擎层）', () => {
     offOld()
     await suspendOnce(engine)
     await engine.runDue()
-    expect(engine.view().tasks[0]?.status).toBe('suspended')
+    expect(phaseName(engine.view().tasks[0])).toBe('waiting')
     ready = true
     await engine.runDue()
     await engine.flush()
-    expect(engine.view().tasks[0]?.status).toBe('done')
+    expect(outcomeKind(engine.view().tasks[0])).toBe('succeeded')
     engine.stop()
   })
 
@@ -356,13 +357,13 @@ describe('挂起与唤醒（引擎层）', () => {
     const { engine } = await boot({ event, workflows: { 'w1.yml': workflow } })
     await suspendOnce(engine)
     const paused = engine.view().tasks[0]
-    expect(paused?.status).toBe('suspended')
+    expect(phaseName(paused)).toBe('waiting')
     expect(paused?.progress?.pending?.nested?.flowId).toBe('w1')
 
     const result = await engine.resume({ token: 'w:sub', payload: { answer: '子图收到' } })
     expect(result.ok).toBe(true)
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     expect(task?.nodes.some(node => node.detail === '拿到 子图收到')).toBe(true)
     engine.stop()
   })
@@ -392,7 +393,7 @@ describe('挂起与唤醒（引擎层）', () => {
     const { engine } = await boot({ event, workflows: { 'w2.yml': workflow } })
     await suspendOnce(engine)
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     const record = task?.nodes.find(node => node.nodeId === 'sub-produce')
     // 属于哪张图：看板靠它把这一格画进子流程那一块
     expect(record?.flowId).toContain('w2')
