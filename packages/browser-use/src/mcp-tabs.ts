@@ -18,6 +18,7 @@ import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { bskEnv } from './bsk-command.ts'
 import type { BrowserTab } from './protocol.ts'
 
 /** How long one JSON-RPC round trip may take. */
@@ -264,7 +265,13 @@ export class BskMcpChannel {
   async #spawn(signal: AbortSignal): Promise<ChildProcess> {
     let missing: Error | undefined
     for (const command of candidates()) {
-      const child = spawn(command, ['mcp'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+      // `env` is passed so the whole `bsk mcp` → daemon tree inherits the
+      // auto-update setting; a daemon spawned by anything else would keep its own.
+      const child = spawn(command, ['mcp'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: bskEnv(),
+      })
       const spawned = await new Promise<boolean>(resolve => {
         const onError = (error: NodeJS.ErrnoException): void => {
           child.removeListener('spawn', onSpawn)

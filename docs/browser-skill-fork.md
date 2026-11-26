@@ -45,7 +45,7 @@ fork 把会话和窗口解耦：**会话不再拥有窗口**，它锚定用户�
 | `apps/extension/src/tools/tabs.ts` | `BORROW_IN_PLACE`；借用跳过 `tabs.move`；成功后在流程**最后**改锚定；`tab_return` 只放开控制；`tab_create` 默认建在当前锚定窗口；`authoriseAgentTab`（close/select）与 `tab_list` 的 `scope` 同样按控制权判定，跨窗口的受控页不再被标成 `user` |
 | `apps/extension/src/lib/interaction-preferences.ts` | `confirmTabBorrow` 默认 `false`，只有显式 `true` 才确认 |
 | `apps/extension/wxt.config.ts` | manifest 描述改成 fork 语义（不再说 separate Agent Window） |
-| `apps/extension/package.json` | 版本 **0.5.6**：fork 的构建号，用来和上游 `0.5.0` 区分（Host 靠它判断要不要刷新已解压的副本；每次改扩展都要 +1，否则已部署的副本不会更新） |
+| `apps/extension/package.json` | 版本 **0.5.7**：fork 的构建号，用来和上游 `0.5.0` 区分（Host 靠它判断要不要刷新已解压的副本；每次改扩展都要 +1，否则已部署的副本不会更新）。0.5.6 是就地接管的构建，0.5.7 又带上下面「从上游移植的修复」两条 |
 | `apps/extension/src/tools/__tests__/*`、`entrypoints/popup/App.test.tsx` | 跟随语义改断言（就地接管、默认不确认） |
 
 `apps/extension/src/lib/` 与 `packages/ui/src/lib/` 是上游的手写源码目录（不是构建产物），
@@ -53,6 +53,25 @@ fork 把会话和窗口解耦：**会话不再拥有窗口**，它锚定用户�
 
 `crates/`（CLI、daemon、protocol）一行未改：fork 只动扩展，因此不需要 Rust 工具链，
 也不需要替换用户机器上的 `bsk.exe`。
+
+目录识别与许可声明：`vendor/browser-skill/FORK.md` 是「这是 fork」的入口说明，
+`vendor/browser-skill/README.md` / `README.zh-CN.md` 顶部有同样的提示（正文仍是上游原文）；
+根 `NOTICE` 与 `packages/browser-use/THIRD-PARTY-NOTICES.md` 声明上游 MIT 与版权归属，
+后者随 npm 包分发。
+
+## 从上游移植的修复（未跟随 2.0）
+
+上游 `main` 把 protocol 升到 2.0 并几乎重写了整个扩展，所以这里没有整体跟进，只挑了两个
+**落在协议 1.9 内、且 fork 没碰过那些文件**的修复：
+
+| 修复 | 文件 | 解决什么 |
+|---|---|---|
+| 上游 #742：Chrome 157+ 原生输入时钟回退 | `apps/extension/src/browser-driver/native-input-probe.ts`、`native-input-clock.ts` | 打包/策略安装的 Chrome 157+ 限制 `chrome.debugger`，`click`/`fill`/`press`/`wheel`/`drag` 会整条链报 `Native input clock calibration failed: Cannot attach to this target.`。现在探测返回 `null` 时回退到未校准的 wall-clock（`offset: 0`），并把受限的 debugger API 记进 `restrictedApis`，不再每次重试 |
+| 上游 #766 / #761：帧回复预算 1200ms → 3000ms | `apps/extension/src/cooperation/browser-bridge.ts`、`hidden-frames.ts`（以及对应测试的 `advanceTimersByTimeAsync`） | 慢渲染进程（GC、大文档布局、忙的 Service Worker）被误判为「帧不响应」，进而让 `session stop` / `navigate` 挂住；MV3 的 `kRequestTimeout` 也会因此驱逐 Service Worker。现在与上游一样统一到 3000ms |
+
+这两处是**逐文件取上游版本**，不是重放：fork 没有修改过它们（`native-input-probe.ts`
+上游只比 fork 多 11 行）。上游其余修复（#762 SPA 路由、#725 跨 frame 上传、#692/#771 CLI 侧等）
+依赖 2.0 的新基建或落在 `crates/` 里，这一轮没有引入。
 
 ## 构建、随包分发与加载
 
@@ -84,10 +103,22 @@ Host 启动时 `deployExtension()` 检查 `packages/browser-use/extension/`（�
 `kicked: protocol major mismatch`）。上游 `main` 已经是 2.0，所以这里锁在 `dsh-plugin-v0.5.0`；
 升级 `bsk` 时两者要一起升。
 
+Host 侧因此有两层只读护栏，都在 `packages/browser-use/src/` 里，都不改任何配置：
+
+1. **默认关掉 bsk 的自我升级**（`bsk-command.ts` 的 `bskEnv()`）。插件拉起 `bsk mcp` 和
+   `bsk browsers --json` 时，若进程环境里没有 `BSK_AUTO_UPDATE`，就补上 `off`；用户显式设过
+   （含 `on`）则原样传下去。`bsk` 是 `BSK_AUTO_UPDATE` 不设即开、每 30 分钟查一次，而扩展是
+   固定构建——不补这一刀，下一次静默升级就会把整套浏览器工具换掉。
+2. **协议预检**（`version.ts`）。启动时先读一次 `~/.bsk/daemon.json`（纯文件读，不起进程），
+   运行中的 daemon 主版本越过 1.x 就在 Host 日志里直接说明；工具失败时再补一层：先看
+   daemon 的真实协议（二进制被换但旧 daemon 还在服务时，这个才准），读不到才退回
+   `bsk --version`。命中时回执里给两条修法（`BSK_AUTO_UPDATE=off` / `DSH_BSK_PATH` 指回 1.x，
+   或升级插件），并点明是「整套工具不可用」而不是页面操作失败。
+
 ## 验证过的行为
 
 在**全新 profile** 的独立 Edge 实例（`--user-data-dir` 每次新建、`--load-extension` 指本 fork 的
-构建产物）上实测，扩展 0.5.6 构建、`bsk` 0.5.0：
+构建产物）上实测，扩展 0.5.6 构建、`bsk` 0.5.0（0.5.7 只多了上面两条上游修复，没有重跑这套实测）：
 
 1. `bsk session start --browser <新实例>` → 返回的 `agent_window_id` 就是用户已有窗口；窗口里
    仍然只有原来那一个用户标签页 → **不建窗口、不建空白页**；
@@ -132,6 +163,17 @@ Host 启动时 `deployExtension()` 检查 `packages/browser-use/extension/`（�
   `src/tools/__tests__/dispatcher.test.ts`、`src/cooperation/controller.test.ts`。全量
   `pnpm --filter @browser-skill/extension test` 的结果是 **24 failed / 4048 passed / 230 skipped**，
   这 24 条就是它们；另有 `*.browser.test.ts` 两个文件在无 Chromium 的环境里跑不起来，与 fork 无关。
+  全量并行跑时还可能多出一条偶发失败 `src/tools/__tests__/human-loop.test.ts >
+  bounds dangerous URL regex checks in a child process`（它 fork 子进程做正则检查，CPU 打满时超时）；
+  单跑该文件 54 passed / 1 skipped，属 flaky，不在 fork 的语义冲突里。移动 `browser-bridge.ts` /
+  `hidden-frames.ts` 的 1200ms 预算不影响 `cooperation/browser-bridge.test.ts`（同步改了断言的计时）。
+- **`bsk` 会自动升级，而扩展不会**：`bsk` 默认开着自动更新（`BSK_AUTO_UPDATE` 不设为 `off`
+  就每 30 分钟检查一次），扩展只随 npm 包更新。上游一旦发布 2.0，用户机器上的 `bsk` 会在某个
+  30 分钟窗口里自动换掉，握手被 `VersionTooOld` 拒绝，现象是「浏览器工具整套不工作」。
+  插件拉起的进程树已经默认补了 `BSK_AUTO_UPDATE=off`，所以**常规路径不会再自己升级**；
+  仍然破防的只有两种：用户显式设了 `BSK_AUTO_UPDATE=on`，或者 daemon 是由终端里别的 `bsk`
+  调用拉起的（那条进程没有我们的环境）。这两种情况下，启动日志与工具失败回执会点明版本不匹配；
+  根治只能等本仓库 rebase 到 protocol 2.0。
 - **两个 MCP 子进程**：插件自己列标签页的、dsh MCP client 给模型工具的各一条，共用同一个 daemon 会话。
   合并它们需要 dsh 侧把 MCP 客户端交给插件复用。
 
