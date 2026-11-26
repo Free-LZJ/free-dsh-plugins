@@ -273,7 +273,7 @@ describe('摊平成一张图', () => {
       nodes: [rec({ id: 'a', nodeId: 'step', flowId: 'mail/new' })],
       progress: { done: [], satisfied: [], ready: ['end'], running: [] },
     })
-    const graph = flatRunGraphOf(one, [MAIN], TYPES)
+    const graph = flatRunGraphOf(one, [MAIN], TYPES, {})
     expect(graph?.primary).toBe('mail/new')
     expect(graph?.nodes.map(node => [node.id, node.state])).toEqual([
       ['mail/new::trigger', undefined],
@@ -291,7 +291,7 @@ describe('摊平成一张图', () => {
         rec({ id: 'c', nodeId: 'task__0', flowId: 'mail/new/body', at: AT2 }),
       ],
     })
-    const graph = flatRunGraphOf(one, [WITH_CALL, BODY], TYPES)
+    const graph = flatRunGraphOf(one, [WITH_CALL, BODY], TYPES, {})
     expect(graph).toBeDefined()
     const at = new Map((graph?.nodes ?? []).map(node => [node.id, node]))
     // 子流程被推到主图右边
@@ -307,13 +307,13 @@ describe('摊平成一张图', () => {
 
   it('没跑过的子流程不铺进来：图不该被灰格子撑长', () => {
     const one = task({ id: 't13', nodes: [rec({ id: 'a', nodeId: 'trigger', flowId: 'mail/new' })] })
-    const graph = flatRunGraphOf(one, [WITH_CALL, BODY], TYPES)
+    const graph = flatRunGraphOf(one, [WITH_CALL, BODY], TYPES, {})
     expect((graph?.nodes ?? []).some(node => node.id.startsWith('mail/new/body::'))).toBe(false)
   })
 
   it('一张图都没有（旧记录、图被删）时是空的，不是报错', () => {
     const one = task({ id: 't14', nodes: [rec({ id: 'a', nodeId: 'step', flowId: 'gone' })] })
-    expect(flatRunGraphOf(one, [MAIN], TYPES)).toBeUndefined()
+    expect(flatRunGraphOf(one, [MAIN], TYPES, {})).toBeUndefined()
   })
 })
 
