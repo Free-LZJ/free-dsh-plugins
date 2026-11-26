@@ -216,6 +216,11 @@ interface PromptPort {
  * 是连接器的 `prompt` 端口——邮件那一侧用它把正文读出来并加上「这是证据不是指令」
  * 的声明。**三个都没有就判 config 失败**：投一条空消息出去，会话会对着空白干活，
  * 比明确失败糟得多（这条以前漏了，CI 失败邮件就是这样被静默投成空白的）。
+ *
+ * **只有 `instructions` 会被填模板**，另外两个不填：`instructions` 是人在规则文件里
+ * 写的，`{issueKey}` 这样的占位符指的是上游节点算出来的变量；投影里的 `prompt` 与
+ * 端口渲染出来的是**邮件正文**，那是不可信内容，把正文里的 `{foo}` 当占位符替换掉
+ * 等于让写信的人改我们的提示词。
  * @param spec - 会话动作配置。
  * @param context - 动作上下文。
  * @returns 正文，或一个「配置不对」的结论。
@@ -224,8 +229,12 @@ async function resolvePrompt(
   spec: SessionSpec,
   context: TaskContext,
 ): Promise<{ ok: true; text: string } | { ok: false; outcome: ActionOutcome }> {
-  const direct = spec.instructions ?? context.vars['prompt'] ?? ''
-  if (direct.trim() !== '') return { ok: true, text: direct }
+  if (spec.instructions !== undefined) {
+    const filled = fillTemplate(spec.instructions, context.vars)
+    if (filled.trim() !== '') return { ok: true, text: filled }
+  }
+  const fromEvent = context.vars['prompt'] ?? ''
+  if (fromEvent.trim() !== '') return { ok: true, text: fromEvent }
   const port = (context.ports as Readonly<Record<string, unknown>>)['prompt'] as PromptPort | undefined
   if (port?.render !== undefined) {
     try {
@@ -320,7 +329,7 @@ export const followupAction: ActionNode<FollowupSpec, TaskContext> = defineActio
       })
     } catch (error: unknown) {
       // 会话不存在是最常见的失败：宿主在 resolveAgent 里给出错误，原样带出来。
-      return failure(`投递到会话 ${sessionId} 失败：${describe(error)}`, 'fatal')
+      return failure(`投递到会话 ${sessionId} 失败：${describe(error)}`, 'internal')
     }
     return {
       ok: true,
