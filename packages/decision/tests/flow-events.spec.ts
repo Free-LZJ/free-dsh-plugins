@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { TaskEngine } from '../src/task/engine.ts'
 import type { TaskConnector } from '../src/task/connector.ts'
 import type { FlowNode } from '../src/flow/types.ts'
+import { outcomeKind } from './support/phase.ts'
 
 /** 一个只认 `always` 条件的词表。 */
 const vocabulary = {
@@ -177,7 +178,7 @@ describe('事件流与子工作流的加载', () => {
     await engine.emit({ type: 'fake.b', source: 'fake', payload: {} } as never)
     await engine.flush()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('skipped')
+    expect(outcomeKind(task)).toBe('skipped')
     expect(task?.nodes.every(node => node.ok)).toBe(true)
     expect(task?.nodes.some(node => node.detail.includes('没有接「fake:b」'))).toBe(true)
     // 没有图时也不该冒出「失败」这种话。

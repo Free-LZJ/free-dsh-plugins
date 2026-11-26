@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { TaskEngine } from '../src/task/engine.ts'
 import type { TaskConnector } from '../src/task/connector.ts'
 import type { FlowNode } from '../src/flow/types.ts'
+import { outcomeKind } from './support/phase.ts'
 
 /** 一个必定失败的节点：原话就是「为什么」，父图必须把它带上来。 */
 const boomNode: FlowNode = {
@@ -99,7 +100,7 @@ describe('子工作流失败：父图要带上原话', () => {
     await engine.emit({ type: 'fake.a', source: 'fake', payload: {} } as never)
     await engine.flush()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('failed')
+    expect(outcomeKind(task)).toBe('failed')
     const call = task?.nodes.find(node => node.nodeId === 'call')
     expect(call?.ok).toBe(false)
     // 子图里那一格的原话要顺着爬上来。

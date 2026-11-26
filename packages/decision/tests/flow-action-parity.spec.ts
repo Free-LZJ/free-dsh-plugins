@@ -23,6 +23,7 @@ import type { TaskContext } from '../src/task/context.ts'
 import { TaskEngine } from '../src/task/engine.ts'
 import { defineAction } from '../src/task/node.ts'
 import type { Task } from '../src/task/record.ts'
+import { phaseName, outcomeKind } from './support/phase.ts'
 
 /** 引擎时钟；注入它才知道动作读的是哪个钟。 */
 const NOW = new Date('2026-05-01T00:00:00.000Z')
@@ -149,7 +150,7 @@ describe('动作节点：顶层图与子工作流必须同一条通道', () => {
     ticks = []
     const { engine } = await boot({ event: NESTED_FLOW, workflows: { 'w1.yml': nestedFlow('hold2') } })
     const first = await emit(engine)
-    expect(first?.status).toBe('suspended')
+    expect(phaseName(first)).toBe('waiting')
     expect(first?.progress?.pending?.token).toBe('w:hold')
 
     const result = await engine.resume({ token: 'w:hold', payload: { answer: '好' } })
@@ -157,7 +158,7 @@ describe('动作节点：顶层图与子工作流必须同一条通道', () => {
     const task = engine.view().tasks[0]
     // 关键：醒来这一轮必须「拿到信号并收尾」。拿不到时动作会再返回 wait，
     // 任务就会二次挂起——生产上正是这条路径每轮新建一个会话。
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     expect(ticks.length).toBe(2)
     expect(ticks[0]?.signal).toBeNull()
     expect(ticks[1]?.signal).toBe('好')
@@ -204,7 +205,7 @@ describe('动作节点：顶层图与子工作流必须同一条通道', () => {
     ].join('\n')
     const { engine, home } = await boot({ event: chain, undo: 30 })
     const first = await emit(engine)
-    expect(first?.status).toBe('suspended')
+    expect(phaseName(first)).toBe('waiting')
 
     // 唤醒后链条才走到 after 这一格——它此前从没执行过，所以必须和「没有挂起」时一样
     // 先排队。曾经的实现按「这一轮有没有 signal」判断，于是等到会话结束后才归档的动作

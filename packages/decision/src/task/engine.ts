@@ -31,10 +31,11 @@ import { NODE_SIZE, resolvePositions, type LayoutAlign, type LayoutDirection, ty
 import type { TaskConnector, TaskTestAnswer, TaskTestRef, WaitProbe } from './connector.ts'
 import type { EmitAck, TaskEvent } from './event.ts'
 import type { ActionNode } from './node.ts'
-import type { NodePatch, Task, TaskConnectorInfo, TaskState } from './record.ts'
+import type { Handling, NodePatch, Task, TaskConnectorInfo, TaskState } from './record.ts'
+import { TASK_MIGRATION_VERSION } from './migrate.ts'
 import { OwnedRegistry, RegistrationConflict, TriggerRegistry } from './registry.ts'
 import { TaskRunner, type ResumeInput, type UndoResult } from './runner.ts'
-import { createTaskStore, forwardingStore, openTaskStore, type TaskStore } from './store.ts'
+import { createTaskStore, forwardingStore, openTaskStore, type TaskLoadReport, type TaskStore } from './store.ts'
 import { createDeferredStore, type DeferredStore } from './deferred.ts'
 import { actionsToFlowNodes } from '../flow/adapt.ts'
 import { createControlNodes } from '../flow/control.ts'
@@ -138,6 +139,8 @@ export class TaskEngine {
   readonly connectorsPath: string
   /** 迁移完成的标记：有它就不再翻旧文件。 */
   readonly migratedPath: string
+  /** 任务结构迁移的审计标记（v2）：记录"曾经把旧结构升过级"。 */
+  readonly tasksMigratedPath: string
 
   private readonly store: TaskStore
   /** 门面背后的真实实现：启动时可能从 JSON 换成 SQLite。 */
@@ -199,6 +202,7 @@ export class TaskEngine {
     this.deferredPath = join(options.home, 'deferred.json')
     this.connectorsPath = join(options.home, 'connectors.json')
     this.migratedPath = join(options.home, 'migrated.json')
+    this.tasksMigratedPath = join(options.home, 'tasks-migrated.json')
     // 两个仓在构造时就绑定路径（`createTaskStore` 只存路径，不读盘）。
     // 启动前的占位；start() 会探测 SQLite 并用门面切换过去（JSON 随时可回落）。
     this.storeImpl = createTaskStore(this.tasksPath)
@@ -489,11 +493,12 @@ export class TaskEngine {
         log: line => this.log(line),
       })
       this.storeImpl = opened.store
-      await this.store.load()
+      const report = await this.store.load()
       this.log(
         '任务仓: ' + (opened.kind === 'sqlite' ? 'SQLite（tasks.db）' : 'JSON（tasks.json）')
         + '，' + String(this.store.count()) + ' 条任务',
       )
+      await this.noteTaskMigration(report)
       await this.deferred.load()
       await this.loadConnectors()
       // 开关可能比 `register` 晚读到：按读到的状态重放一次注册。
@@ -506,6 +511,37 @@ export class TaskEngine {
       this.startTimer()
     } catch (error: unknown) {
       this.warn(`任务引擎: 启动失败：${describe(error)}`)
+    }
+  }
+
+  /**
+   * 记下任务结构迁移这件事。
+   *
+   * 标记文件的作用是「对账」，不是「跳过判断」：判据永远是数据本身（store 逐条看形状），
+   * 标记只是让人后来能查出「这台机器什么时候升过级、升了几条」。两者对不上就说明
+   * 有人在升级后又把旧数据放了回来——要说出来，而不是悄悄再迁一遍。
+   * @param report - 这次 load 的结果。
+   */
+  private async noteTaskMigration(report: TaskLoadReport): Promise<void> {
+    if (report.converted > 0) {
+      if (existsSync(this.tasksMigratedPath)) {
+        this.warn('任务仓: 迁移标记说已经升过级，这次却又读到旧结构——已按实际数据重新迁移一遍')
+      }
+      this.log(
+        `任务仓: 已把 ${String(report.converted)}/${String(report.total)} 条旧结构升级到 v${String(TASK_MIGRATION_VERSION)}`
+        + (report.backup === undefined ? '' : `，原文件备份在 ${report.backup}`),
+      )
+      await writeTextFile(this.tasksMigratedPath, `${JSON.stringify({
+        version: TASK_MIGRATION_VERSION,
+        at: this.nowIso(),
+        converted: report.converted,
+        total: report.total,
+      }, null, 2)}\n`)
+    }
+    if (report.dropped > 0) {
+      this.warn(
+        `任务仓: ${String(report.dropped)} 条记录既不是旧结构也不是新结构，读不出来，已跳过（原始数据没删）`,
+      )
     }
   }
 
@@ -537,23 +573,86 @@ export class TaskEngine {
   }
 
   /** 回写一格的状态（会话 turn/end、外部进度）。 */
-  async patchNode(taskId: string, nodeId: string, patch: NodePatch): Promise<boolean> {    const updated = await this.store.patchNode(taskId, nodeId, patch)
+  async patchNode(taskId: string, nodeId: string, patch: NodePatch): Promise<boolean> {
+    const updated = await this.store.patchNode(taskId, nodeId, patch)
     if (updated === undefined) return false
     this.bump()
     return true
   }
 
-  /** 撤销一个任务。 */
-  async undo(taskId: string): Promise<UndoResult> {
-    return await this.runner.undo(taskId)
+  /**
+   * 取消一条任务：撤回它的延迟动作、逆序回滚已执行的动作。
+   *
+   * 「取消」与「撤销」是同一件事的两种叫法，产品上只留一个词：人不想让它继续了。
+   * @param taskId - 任务 id。
+   * @returns 结果与一句说明。
+   */
+  async cancel(taskId: string): Promise<UndoResult> {
+    const result = await this.runner.undo(taskId)
+    if (result.ok) this.bump()
+    return result
   }
 
-  /** 记下「这个任务我看到了」。 */
-  async acknowledge(taskId: string, acknowledged = true): Promise<TaskEdit> {
-    const updated = await this.store.patch(taskId, { acknowledged })
+  /**
+   * 记下「这个任务我看到了」。
+   *
+   * **看过不等于收掉**：它仍然留在看板上，只是不再算"没见过的新东西"。要看板上的
+   * 条目消失，得用 {@link close}。
+   * @param taskId - 任务 id。
+   * @returns 结果。
+   */
+  async markSeen(taskId: string): Promise<TaskEdit> {
+    return await this.setHandling(taskId, { kind: 'seen', at: this.nowIso() })
+  }
+
+  /**
+   * 先搁一边，到点再回到看板。
+   * @param taskId - 任务 id。
+   * @param until - 什么时候回来（ISO）。
+   * @returns 结果。
+   */
+  async snooze(taskId: string, until: string): Promise<TaskEdit> {
+    if (Number.isNaN(Date.parse(until))) return { ok: false, message: `「${until}」读不出一个时间` }
+    return await this.setHandling(taskId, { kind: 'snoozed', at: this.nowIso(), until })
+  }
+
+  /**
+   * 收掉一条任务：从看板上拿下来，人不再需要处理它。
+   * @param taskId - 任务 id。
+   * @param reason - 为什么收（可选，会留在记录里）。
+   * @returns 结果。
+   */
+  async close(taskId: string, reason?: string): Promise<TaskEdit> {
+    return await this.setHandling(taskId, {
+      kind: 'closed',
+      at: this.nowIso(),
+      by: 'human',
+      ...(reason === undefined ? {} : { reason }),
+    })
+  }
+
+  /**
+   * 重新打开一条已经收掉的任务。
+   *
+   * 打开之后它按**这一轮的实际结果**重新落到看板的某一列：收掉不会改变结果的真实性。
+   * @param taskId - 任务 id。
+   * @returns 结果。
+   */
+  async reopen(taskId: string): Promise<TaskEdit> {
+    return await this.setHandling(taskId, { kind: 'unseen' })
+  }
+
+  /** 改一条任务的处理状态；所有"人这边的动作"都走这里。 */
+  private async setHandling(taskId: string, handling: Handling): Promise<TaskEdit> {
+    const updated = await this.store.patch(taskId, { handling })
     if (updated === undefined) return { ok: false, message: `找不到任务 ${taskId}` }
     this.bump()
     return { ok: true }
+  }
+
+  /** 现在（测试可以钉死）。 */
+  private nowIso(): string {
+    return (this.options.now?.() ?? new Date()).toISOString()
   }
 
   /**
@@ -569,9 +668,15 @@ export class TaskEngine {
   async retry(taskId: string): Promise<TaskEdit> {
     const task = this.store.get(taskId)
     if (task === undefined) return { ok: false, message: `找不到任务 ${taskId}` }
-    if (task.status !== 'partial' && task.status !== 'failed') {
+    const phase = task.phase
+    if (phase.phase !== 'settled' || phase.outcome.kind !== 'failed') {
       return { ok: false, message: '这条没有失败，不用重试' }
     }
+    // 失败的性质决定重试有没有意义：配置没配好、输入缺东西，重跑一百遍还是同一个结果，
+    // 那不是「再试一次」能解决的，得先把原因改掉。
+    const kind = phase.outcome.failure.kind
+    if (kind === 'config') return { ok: false, message: '这条失败是配置问题，改完配置再重试' }
+    if (kind === 'input') return { ok: false, message: '这条失败缺人给的信息，补上再重试' }
     await this.runner.runChain(taskId)
     this.bump()
     return { ok: true }

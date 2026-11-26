@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest'
 import { TaskEngine } from '../src/task/engine.ts'
 import type { TaskConnector } from '../src/task/connector.ts'
 import type { FlowNode } from '../src/flow/types.ts'
+import { outcomeKind } from './support/phase.ts'
 
 /** 第一次跑必失败、`state.ok` 翻过来就成功的动作。 */
 function boomNode(state: { ok: boolean }): FlowNode {
@@ -99,10 +100,10 @@ describe('重跑失败的任务（引擎层）', () => {
     const result = await engine.retry(first?.id as string)
     expect(result.ok).toBe(true)
     const after = engine.view().tasks[0]
-    expect(after?.status).toBe('done')
+    expect(outcomeKind(after)).toBe('succeeded')
     // 换了一轮：runId 不是上一轮那个。
-    expect(after?.runId).toBeDefined()
-    expect(after?.runId).not.toBe(first?.runId)
+    expect(after?.activeRunId).toBeDefined()
+    expect(after?.activeRunId).not.toBe(first?.activeRunId)
     // 两轮的记录都在：失败那句没被覆盖，成功那句是新的。
     expect(after?.nodes.some(node => node.detail === '网络抽风')).toBe(true)
     expect(after?.nodes.some(node => node.detail === '这次成了')).toBe(true)
@@ -114,7 +115,7 @@ describe('重跑失败的任务（引擎层）', () => {
     await engine.emit({ type: 'fake.a', source: 'fake', payload: {} } as never)
     await engine.flush()
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     const result = await engine.retry(task?.id as string)
     expect(result.ok).toBe(false)
     expect(result.message).toContain('没有失败')

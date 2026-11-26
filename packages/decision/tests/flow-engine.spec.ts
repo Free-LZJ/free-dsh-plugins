@@ -17,6 +17,7 @@ import type { TaskConnector } from '../src/task/connector.ts'
 import type { FlowNode } from '../src/flow/types.ts'
 import type { ActionNode, ActionSpecLike } from '../src/task/index.ts'
 import type { TaskContext } from '../src/task/context.ts'
+import { outcomeKind } from './support/phase.ts'
 
 /** 一份最小的 v2 文件：触发 → 分支 → 两个动作之一。 */
 const FLOW_FILE = `version: 2
@@ -143,7 +144,7 @@ describe('引擎跑节点图', () => {
     expect(kinds).toContain('mark')
     // 图里跑的格子都带 runId（触发器那格属于任务创建，不算一轮）。
     expect(task?.nodes.filter(node => node.kind !== 'trigger').every(node => node.runId !== undefined)).toBe(true)
-    expect(task?.runId).toBeDefined()
+    expect(task?.activeRunId).toBeDefined()
     engine.stop()
   })
 
@@ -165,7 +166,7 @@ describe('引擎跑节点图', () => {
     await engine.flush()
 
     const task = engine.view().tasks[0]
-    expect(task?.status).toBe('done')
+    expect(outcomeKind(task)).toBe('succeeded')
     expect(task?.progress?.done.length).toBeGreaterThan(0)
     engine.stop()
   })
@@ -409,7 +410,7 @@ rules:
     expect(task).toBeDefined()
     // 旧路径没有 progress，也没有 runId。
     expect(task?.progress).toBeUndefined()
-    expect(task?.runId).toBeUndefined()
+    expect(task?.activeRunId).toBeUndefined()
     engine.stop()
   })
 })

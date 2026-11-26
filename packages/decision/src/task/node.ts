@@ -14,8 +14,16 @@
 
 import type { ConfigSchema, SuspendSpec } from '../flow/types.ts'
 
-/** 一次失败的性质——它决定人**还能做什么**（去改配置 / 再试一次 / 只能放弃）。 */
-export type FailureKind = 'config' | 'transient' | 'fatal'
+/**
+ * 一次失败的性质——它决定人**还能做什么**。
+ *
+ * - `config`：重试没用，得去改配置（没挂载的能力、缺的字段、没实现的动作）；
+ * - `transient`：外部世界暂时不配合，再试一次有意义；
+ * - `input`：这条事件的内容不足以继续（认不出来的载荷），要人补或换一条；
+ * - `internal`：上面的都不是——执行器自己的意外。**判不准时落这里**，不落 `config`：
+ *   把意外说成"去改配置"会让人白改一圈。
+ */
+export type FailureKind = 'config' | 'transient' | 'input' | 'internal'
 
 /**
  * 一个节点跑完的回答。
