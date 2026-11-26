@@ -24,6 +24,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { homedir as osHomedir, tmpdir as osTmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
+import { bskEnv } from '../bsk-command.ts'
 import type { BrowserChannel, BrowserProfileInstance, BrowserProfileLaunchRequest } from './contract.ts'
 import type { BrowserChannelRegistry } from './registry.ts'
 
@@ -354,7 +355,9 @@ export class BrowserProfileHost {
 
 /** 默认的实例枚举：`bsk browsers --json` 的 `instance_id` 列表。 */
 async function defaultListInstances(bsk: string): Promise<readonly string[]> {
-  const { stdout } = await execFileAsync(bsk, ['browsers', '--json'], { timeout: 10_000 })
+  // Same auto-update pin as the MCP channel: this call can start the daemon, and
+  // the daemon it starts inherits whatever environment we hand it.
+  const { stdout } = await execFileAsync(bsk, ['browsers', '--json'], { timeout: 10_000, env: bskEnv() })
   const parsed = JSON.parse(stdout) as unknown
   if (!Array.isArray(parsed)) return []
   return parsed.flatMap(entry => {

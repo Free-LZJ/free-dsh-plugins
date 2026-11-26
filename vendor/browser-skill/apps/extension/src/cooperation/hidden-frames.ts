@@ -11,7 +11,9 @@ export interface FrameOwner {
 }
 
 const OWNER_ELEMENTS = new Set(["iframe", "frame", "object", "embed", "fencedframe"]);
-const OWNER_REPLY_MS = 1200;
+// Same 3000ms frame budget as `browser-bridge.ts` (upstream #761/#766); a parent
+// document slower than 1.2s was silently treated as unreachable.
+const OWNER_REPLY_MS = 3000;
 const MAX_OWNERS = 4096;
 
 /**

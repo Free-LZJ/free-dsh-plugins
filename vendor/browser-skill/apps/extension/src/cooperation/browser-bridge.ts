@@ -110,7 +110,11 @@ async function readFrame(
         return active ? request() : undefined;
       })(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new FrameUnresponsiveError([frameIdentity(frame)])), 1200);
+        // 3000ms, not 1200: a renderer that is only slow (GC, layout on a large
+        // document, a busy service worker) used to be reported as unresponsive and
+        // then poison `session stop`/`navigate` with a wedged frame. Upstream
+        // #761/#766 settled on one budget for every frame round trip.
+        timer = setTimeout(() => reject(new FrameUnresponsiveError([frameIdentity(frame)])), 3000);
       }),
     ]);
     if (!validFrame(value))

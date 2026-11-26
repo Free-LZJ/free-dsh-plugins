@@ -35,8 +35,10 @@ import { BrowserProfileHost } from './profiles/launch.ts'
 import { BrowserChannelRegistry } from './profiles/registry.ts'
 import { registerBrowserProfileTools } from './profiles/tools.ts'
 import { BROWSER_SKILL } from './skill.ts'
+import { daemonMismatchNotice, incompatibilityNotice, probeBskVersion, probeDaemonProtocol } from './version.ts'
 
 export { BskMcpChannel } from './mcp-tabs.ts'
+export { bskCommand, bskEnv } from './bsk-command.ts'
 export { browserMentionProvider } from './browser-mention.ts'
 export { MentionRegistry, type CollectedMentions, type MentionProvider } from './mention.ts'
 export * from './protocol.ts'
@@ -50,6 +52,18 @@ export {
   type ExtensionDeployResult,
 } from './extension.ts'
 export { EXTENSION_DIR, unavailableToolGuidance } from './guidance.ts'
+export {
+  bskHome,
+  daemonMismatchNotice,
+  FORK_PROTOCOL_MAJOR,
+  incompatibilityNotice,
+  parseBskVersion,
+  parseProtocolMajor,
+  probeBskVersion,
+  probeDaemonProtocol,
+  type BskVersion,
+  type DaemonProtocol,
+} from './version.ts'
 
 /**
  * MCP server name; every tool this plugin contributes is `mcp__<name>__*`.
@@ -114,8 +128,13 @@ export function registerSkill(ctx: Context): void {
  * person has to load by hand. `tools/post-execute` is the only extension point
  * that can rewrite a result for a tool this plugin did not register itself.
  * @param ctx - the Host plugin context.
+ * @param versionNotice - resolves to the "your `bsk` is past this fork's protocol"
+ *   block, or undefined; tested lazily so a healthy install never runs it.
  */
-export function guideBrowserToolFailures(ctx: Context): void {
+export function guideBrowserToolFailures(
+  ctx: Context,
+  versionNotice: () => Promise<string | undefined> = async () => undefined,
+): void {
   const prefix = `mcp__${MCP_SERVER_NAME}__`
   ctx.on(
     'tools/post-execute',
@@ -129,11 +148,21 @@ export function guideBrowserToolFailures(ctx: Context): void {
       const texts = result.content.map((block) => (block.type === 'text' ? block.text : ''))
       texts.push(result.error.message)
       const guidance = unavailableToolGuidance(texts.join('\n'))
-      if (guidance === undefined) return decision
+      // A protocol mismatch explains every failure, including the ones
+      // `explainBsk` files under "unknown": bsk is running and the page is fine,
+      // the two halves simply cannot talk.
+      const mismatch = await versionNotice()
+      const extra = [guidance, mismatch].filter(
+        (block): block is string => block !== undefined && block !== '',
+      )
+      if (extra.length === 0) return decision
       // Build on the decision's content, not the raw result's: another listener
       // may already have replaced it.
       const content = decision.content ?? result.content
-      return { kind: 'accept', content: [...content, { type: 'text', text: guidance }] }
+      return {
+        kind: 'accept',
+        content: [...content, ...extra.map(text => ({ type: 'text' as const, text }))],
+      }
     },
     // Outermost and unfiltered: the outermost listener owns the returned
     // decision (so an append here survives the rest of the chain), and the
@@ -141,6 +170,22 @@ export function guideBrowserToolFailures(ctx: Context): void {
     // this plugin fiber would be filtered out of.
     { prepend: true, global: true },
   )
+}
+
+/**
+ * Report a protocol mismatch in the Host log as soon as the plugin mounts.
+ *
+ * This is a file read of `daemon.json`, not a subprocess, so it can run on every
+ * start: the expensive `bsk --version` probe stays lazy. The point is timing —
+ * noticing only at the first failed browser call turns a configuration mistake
+ * into an unexplained outage.
+ * @param ctx - the Host plugin context.
+ */
+export function warnAboutDaemonProtocol(ctx: Context): void {
+  void probeDaemonProtocol().then((daemon) => {
+    const notice = daemonMismatchNotice(daemon)
+    if (notice !== undefined) ctx.logger.warn(`browser-use: ${notice}`)
+  })
 }
 
 /**
@@ -211,7 +256,24 @@ export function apply(ctx: Context): void {
 
   // Before the tools exist, so the first call that can fail already carries the
   // fix: without it a missing extension reaches the model as a bare JSON error.
-  guideBrowserToolFailures(ctx)
+  //
+  // The version probe is lazy: a healthy machine should not spawn a CLI on every
+  // Host start, and the only moment the answer matters is a failed receipt. It is
+  // cached, so a machine that is genuinely out of protocol pays for it once.
+  let probed: Promise<string | undefined> | undefined
+  const versionNotice = (): Promise<string | undefined> => {
+    probed ??= (async () => {
+      // A live daemon is the best evidence, and reading it needs no subprocess:
+      // the binary on disk may already be 2.x while the old daemon keeps serving
+      // 1.9 until its idle timeout. Only when no daemon is running does the
+      // binary's own version become the fallback.
+      const fromDaemon = daemonMismatchNotice(await probeDaemonProtocol())
+      return fromDaemon ?? incompatibilityNotice(await probeBskVersion())
+    })()
+    return probed
+  }
+  guideBrowserToolFailures(ctx, versionNotice)
+  warnAboutDaemonProtocol(ctx)
 
   // The extension ships inside this package; put it where "load unpacked" points.
   deployBundledExtension(ctx)
