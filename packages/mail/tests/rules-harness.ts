@@ -15,10 +15,23 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineAction, fillTemplate, TaskEngine } from '@free-lzj/dsh-decision'
-import type { TaskConnector } from '@free-lzj/dsh-decision'
+import type { FlowContext, FlowNode, FlowNodeSpec, TaskConnector } from '@free-lzj/dsh-decision'
 
 import { createMailConnector, MAIL_EVENT, type LlmLike, type MailEventPayload, type MailOpsLike } from '../src/connector.ts'
 import { DEFAULT_CONFIG } from '../src/triage/config.ts'
+
+/**
+ * 流程变量转成模板能填的那一份字符串表。
+ *
+ * 流程变量的值是 unknown（连接器写进去的可能是数字、布尔、对象），而模板只认字符串。
+ * 生产里两处对得上，是因为动作拿到的 TaskContext.vars 本来就是字符串表；这台子里的
+ * 桩节点拿的是 FlowContext.vars，所以就地摊一次，不把类型放宽到公共签名上。
+ * @param vars - 这一轮的流程变量。
+ * @returns 同名的字符串表；非字符串的值按空串处理。
+ */
+function asText(vars: Readonly<Record<string, unknown>>): Readonly<Record<string, string>> {
+  return Object.fromEntries(Object.entries(vars).map(([name, value]) => [name, typeof value === 'string' ? value : '']))
+}
 
 /** fixture 根目录（脱敏后的生产规则）。 */
 export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'rules')
@@ -97,6 +110,47 @@ export function llm(answer: string): LlmLike {
 
 /** 生产里由 DSH 连接器提供的两个动作；这里用桩，只记下被调用。 */
 export function dshActions(log: ActionEntry[], options: { readonly waitForSession?: boolean }): TaskConnector {
+  /**
+   * `dedupe` 的桩：真实现住在工作台（`console/src/abilities/nodes.ts`），会写
+   * `$DSH_HOME/dsh-console/dispatch-book.json`。这里只需要**判重这件事本身**是对的，
+   * 好在同一台引擎里把「新一轮」「同一轮」两条出边都走到；跨进程持久化不是门禁要测的。
+   */
+  const dispatched = new Map<string, number | null>()
+  const dedupe: FlowNode = {
+    type: 'dedupe',
+    label: '按轮次判重（桩）',
+    group: 'action',
+    sideEffect: true,
+    outputs: [{ key: 'duplicate', label: '是否重复' }, { key: 'round', label: '这一轮的轮次' }],
+    async run(spec: FlowNodeSpec, context: FlowContext) {
+      const config = (spec.config ?? {}) as {
+        key?: string
+        round?: string
+        whenNew?: string
+        whenDuplicate?: string
+      }
+      const vars = asText(context.vars)
+      const key = fillTemplate(config.key ?? '', vars)
+      const raw = fillTemplate(config.round ?? '', vars)
+      const incoming = raw === '' ? null : Number(raw)
+      const known = dispatched.get(key)
+      const fresh = known === undefined
+        ? true
+        : incoming === null
+          ? false
+          : known === null
+            ? true
+            : incoming > known
+      if (fresh) dispatched.set(key, incoming ?? known ?? null)
+      const target = fresh ? config.whenNew : config.whenDuplicate
+      return {
+        ok: true,
+        detail: '桩：判重',
+        output: { duplicate: fresh ? 'no' : 'yes', round: raw },
+        ...(target === undefined ? {} : { next: [target] }),
+      }
+    },
+  }
   const record = (kind: string) => async (spec: unknown, context: {
     readonly vars?: Readonly<Record<string, string>>
     readonly signal?: Readonly<Record<string, unknown>>
@@ -140,7 +194,7 @@ export function dshActions(log: ActionEntry[], options: { readonly waitForSessio
       defineAction({ kind: 'notify', label: '通知', sideEffect: false, run: record('notify') as never }),
       defineAction({ kind: 'session', label: '建会话', sideEffect: true, run: record('session') as never }),
     ],
-    nodes: [],
+    nodes: [dedupe],
     judge: {
       conditions: { get: () => undefined },
       plan: () => ({ context: () => ({}), readBody: async () => '' }),

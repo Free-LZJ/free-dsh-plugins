@@ -103,6 +103,114 @@ describe('mail.fetch', () => {
   })
 })
 
+describe('mail.extract', () => {
+  /** 一条 Jira 通知的真实主题：工单号在括号里。 */
+  const JIRA_SUBJECT = 'Jira-System (EXEPD-229782) dev，钉钉内嵌，AI说话没声音'
+  const ISSUE_PATTERN = '\\((?<issueKey>[A-Z][A-Z0-9]{1,9}-\\d{1,7})\\)'
+
+  /** 抽一次；配置由调用方给。 */
+  async function extract(config: Record<string, unknown>, body = ''): Promise<{ ok: boolean; output?: Record<string, unknown>; detail: string; failure?: string }> {
+    const nodes = createMailFlowNodes(deps())
+    const node = nodes.find(n => n.type === 'mail.extract')!
+    const result = await node.run({ id: 'x', type: 'mail.extract', config }, {
+      event: { ...event, subject: JIRA_SUBJECT },
+      vars: {}, memory: body === '' ? {} : { body }, facts: {}, taskId: 't', flowId: 'f', runId: 'r',
+      record: () => {}, log: () => {},
+    } as FlowContext)
+    return result as never
+  }
+
+  it('主题里的工单号与正文里的退回次数各抽一个，组名就是变量名', async () => {
+    // 「退回次数:」后面换行再接「4 5」——5 才是新的那一轮。
+    const result = await extract({
+      fields: { subject: ISSUE_PATTERN, body: '退回次数:\\s*\\d+\\s+(?<round>\\d+)' },
+    }, '状态\n已解决,待测 In progress\n退回次数:\n4 5\n解决结果\n完成')
+    expect(result.ok).toBe(true)
+    expect(result.output).toMatchObject({ issueKey: 'EXEPD-229782', round: '5' })
+  })
+
+  it('抽不到不是失败：改经办人那封本来就没有退回次数', async () => {
+    const result = await extract({
+      fields: { subject: ISSUE_PATTERN, body: '退回次数:\\s*\\d+\\s+(?<round>\\d+)' },
+    }, '更改者: 姚丽萍\n经办人: 李泽健 张宝根')
+    expect(result.ok).toBe(true)
+    expect(result.output).toEqual({ issueKey: 'EXEPD-229782' })
+  })
+
+  it('主题里根本没有工单号时，required 让它失败而不是派个空单', async () => {
+    const nodes = createMailFlowNodes(deps())
+    const node = nodes.find(n => n.type === 'mail.extract')!
+    const result = await node.run(
+      { id: 'x', type: 'mail.extract', config: { fields: { subject: ISSUE_PATTERN }, required: ['issueKey'] } },
+      {
+        event: { ...event, subject: '周报：本周进展' },
+        vars: {}, memory: {}, facts: {}, taskId: 't', flowId: 'f', runId: 'r',
+        record: () => {}, log: () => {},
+      } as FlowContext,
+    )
+    expect(result.ok).toBe(false)
+    expect('failure' in result && result.failure).toBe('input')
+  })
+
+  it('正则编译不过记 config 失败', async () => {
+    const result = await extract({ fields: { subject: '(?<issueKey>[' } })
+    expect(result.ok).toBe(false)
+    expect(result.failure).toBe('config')
+  })
+
+  it('抽取规则不是对象时记 config 失败', async () => {
+    const result = await extract({ fields: 'EXEPD-\\d+' })
+    expect(result.ok).toBe(false)
+    expect(result.failure).toBe('config')
+  })
+
+  it('一个来源给一串正则：都试一遍，抽到的合并成同一份产出', async () => {
+    // 产线配置就是这个形状：正文里单号与退回次数各在一条正则里。
+    const result = await extract(
+      {
+        fields: {
+          subject: ISSUE_PATTERN,
+          body: ['(?<issueKey>[A-Z][A-Z0-9]{1,9}-\\d{1,7})', '退回次数:\\s*\\d+\\s+(?<round>\\d+)'],
+        },
+      },
+      'EXEPD-229782 登录失败\n状态\n已解决,待测 In progress\n退回次数:\n4 5\n解决结果\n完成',
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toMatchObject({ issueKey: 'EXEPD-229782', round: '5' })
+  })
+
+  it('一串正则里只有一条命中，也照常成功', async () => {
+    const result = await extract(
+      { fields: { body: ['(?<issueKey>[A-Z][A-Z0-9]{1,9}-\\d{1,7})', '退回次数:\\s*\\d+\\s+(?<round>\\d+)'] } },
+      'EXEPD-229782 登录失败',
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toEqual({ issueKey: 'EXEPD-229782' })
+  })
+
+  it('同一来源里后抽到的组值覆盖先抽到的：顺序是可依赖的语义', async () => {
+    // 产线靠这条让正文里的单号压过主题里的：主题写挂了、正文才是这封信在说的事。
+    const result = await extract(
+      { fields: { subject: [ISSUE_PATTERN, '(?<issueKey>Jira-System)'] } },
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toEqual({ issueKey: 'Jira-System' })
+  })
+
+  it('一串正则里混了非字符串，记 config 失败而不是悄悄跳过', async () => {
+    const result = await extract({ fields: { subject: [ISSUE_PATTERN, 42] } })
+    expect(result.ok).toBe(false)
+    expect(result.failure).toBe('config')
+  })
+
+  it('给空数组等于这条来源没写规则，记 config 失败', async () => {
+    const result = await extract({ fields: { subject: [] } })
+    expect(result.ok).toBe(false)
+    expect(result.failure).toBe('config')
+    expect(result.detail).toContain('subject')
+  })
+})
+
 describe('classify', () => {
   it('把标签与置信度写进产出', async () => {
     const nodes = createMailFlowNodes(deps({ llm: () => llmOf('dev') }))

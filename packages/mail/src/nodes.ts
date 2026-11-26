@@ -84,6 +84,106 @@ function fetchNode(deps: MailConnectorDeps): FlowNode {
 }
 
 /**
+ * `mail.extract`：按正则从事件字段与正文里抽命名变量。
+ *
+ * 存在的理由是「工单号长在主题里、退回次数长在正文里」这类事：分支要按它们走，
+ * 会话要拿它们当上下文，而**正则不该写进模型提示词**——那是代码判得出来的东西，
+ * 让模型去认只会多一个会漂的真相。
+ *
+ * 配置是一张 `{ 来源: 正则 }` 表。来源是事件投影的键名（`subject` / `from` …），
+ * 或者 `body`——后者读 `memory` 里 `mail.fetch` 放进去的正文。正则用**命名组**
+ * `(?<name>...)` 声明产出，组名就是下游变量名：这不是额外的约定，正则在 JS 里本来
+ * 就这么产出，`fillTemplate` 又正好按名字取值。
+ *
+ * 抽不到不是失败：一封「改经办人」的通知本来就没有退回次数。只有 `required` 里的
+ * 变量一个都没抽到，才判 `input` 失败——那种情况下后面的每一步都只能靠猜。
+ * @returns 节点。
+ */
+function extractNode(): FlowNode {
+  return {
+    type: 'mail.extract',
+    label: '抽取字段',
+    group: 'action',
+    sideEffect: false,
+    config: {
+      fields: {
+        type: 'json',
+        label: '抽取规则',
+        required: true,
+        hint: '键是来源（事件字段名，或 body 表示正文）；值是带命名组 (?<name>...) 的正则，组名成为下游变量。一个来源可以给一串正则，同一来源里后抽到的组值覆盖先抽到的',
+      },
+      required: {
+        type: 'names',
+        label: '必需变量',
+        hint: '这些组名一个都没抽到就判失败；留空则抽到多少算多少',
+      },
+    },
+    // 组名要到运行期看正则才知道，所以这里只能不声明；节点实例在 YAML 里用
+    // `outputs` 写清自己会产出什么（`checkFlow` 也照它校验下游引用）。
+    outputs: [],
+    async run(spec: FlowNodeSpec, context) {
+      const raw = spec.config?.['fields']
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, detail: '抽取规则必须写成 { 来源: 正则 } 的对象', failure: 'config' }
+      }
+      const requiredRaw = spec.config?.['required']
+      const required = Array.isArray(requiredRaw)
+        ? requiredRaw.filter((item): item is string => typeof item === 'string')
+        : []
+
+      const collected: Record<string, string> = {}
+      const missed: string[] = []
+      for (const [source, rule] of Object.entries(raw as Record<string, unknown>)) {
+        // 一个来源可以给多条规则：正文字段里可能既要抽单号、又要抽别的数字，
+        // 塞进一条正则只会把两件事都写得看不清。
+        const patterns = typeof rule === 'string' ? [rule] : Array.isArray(rule) ? rule : []
+        if (patterns.length === 0 || patterns.some(item => typeof item !== 'string' || item === '')) {
+          return { ok: false, detail: `来源「${source}」的规则不是非空字符串（或它的数组）`, failure: 'config' }
+        }
+        const text = source === 'body'
+          ? (typeof context.memory['body'] === 'string' ? context.memory['body'] : '')
+          : (context.event[source] ?? '')
+        if (text === '') {
+          missed.push(source)
+          continue
+        }
+        let hit = false
+        for (const pattern of patterns as string[]) {
+          let matched: RegExpExecArray | null
+          try {
+            matched = new RegExp(pattern, 'i').exec(text)
+          } catch (error: unknown) {
+            const why = error instanceof Error ? error.message : String(error)
+            return { ok: false, detail: `来源「${source}」的正则编译不过：${why}`, failure: 'config' }
+          }
+          if (matched?.groups === undefined) continue
+          hit = true
+          for (const [key, value] of Object.entries(matched.groups)) {
+            if (value !== undefined && value !== '') collected[key] = value
+          }
+        }
+        if (!hit) missed.push(source)
+      }
+
+      const absent = required.filter(name => collected[name] === undefined)
+      const found = Object.keys(collected)
+      if (absent.length > 0) {
+        const why = missed.length > 0 ? `（没匹配上的来源：${missed.join('、')}）` : ''
+        return {
+          ok: false,
+          detail: `必需的 ${absent.join('、')} 没抽到${why}`,
+          failure: 'input',
+        }
+      }
+      if (found.length === 0) {
+        return { ok: true, detail: `没有可抽的来源（${missed.join('、')}）`, output: {} }
+      }
+      return { ok: true, detail: `抽到 ${found.join('、')}`, output: collected }
+    },
+  }
+}
+
+/**
  * `classify`：问一次模型「这封属于哪一类」。
  *
  * 标签集与说明来自节点配置，不再从规则文件里推断——所以「这次分类会花一次调用」
@@ -233,5 +333,5 @@ export function pickLabel(answer: string, labels: readonly string[]): { label: s
  * @returns 节点列表。
  */
 export function createMailFlowNodes(deps: MailConnectorDeps): readonly FlowNode[] {
-  return [fetchNode(deps), classifyNode(deps)]
+  return [fetchNode(deps), extractNode(), classifyNode(deps)]
 }

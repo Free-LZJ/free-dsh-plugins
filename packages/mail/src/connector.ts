@@ -791,7 +791,9 @@ function emptyTask(event: TaskEvent): import('@free-lzj/dsh-decision').Task {
     title: '试跑',
     at,
     updatedAt: at,
-    status: 'running',
+    // 试跑的任务没有真的跑起来，但两个轴都要给：`view()` 与看板都按它们读。
+    phase: { phase: 'running', startedAt: at },
+    handling: { kind: 'unseen' },
     nodes: [],
     event,
     vars: {},
