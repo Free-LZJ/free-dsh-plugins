@@ -94,7 +94,7 @@ describe('GitHub 通知：要动手的建会话，其余只推通知', () => {
 })
 
 describe('Jira 转发：正文有单号才当工单', () => {
-  it('发件人是 jira、正文带单号：markRead → 派单会话 → notify', async () => {
+  it('发件人是 jira、正文带单号：读正文 → 抽单号 → 标已读 → 派单会话 → notify', async () => {
     const { engine, mailLog, actionLog } = await boot({ bodies: { 31: '请处理 PROJ-123456，谢谢。' } })
     await engine.emit(mailEvent({
       uid: 31,
@@ -102,9 +102,34 @@ describe('Jira 转发：正文有单号才当工单', () => {
       subject: 'PROJ-123456 登录失败',
     }))
     await engine.flush()
+    // 主题里没有括号形态的单号，正文里那个才是这封信在说的事。
     expect(acts(mailLog)).toEqual(['markRead'])
     expect(actionLog.map(item => item.kind)).toEqual(['session', 'notify'])
-    expect(actionLog[0]?.title).toBe('Jira 派单：PROJ-123456 登录失败')
+    expect(actionLog[0]?.title).toBe('Jira 派单：PROJ-123456')
+    engine.stop()
+  })
+
+  it('同一张单同一轮又来一封：不再派单，只留一行跳过通知', async () => {
+    const body = '请处理 PROJ-123456。'
+    const { engine, actionLog } = await boot({ bodies: { 33: body, 34: body } })
+    await engine.emit(mailEvent({ uid: 33, from: { address: SENDER.jira }, subject: 'PROJ-123456 登录失败' }))
+    await engine.flush()
+    await engine.emit(mailEvent({ uid: 34, from: { address: SENDER.jira }, subject: 'PROJ-123456 登录失败' }))
+    await engine.flush()
+    expect(actionLog.map(item => item.kind)).toEqual(['session', 'notify', 'notify'])
+    expect(actionLog[2]?.title).toBe('Jira PROJ-123456：同一轮已派过单，跳过')
+    engine.stop()
+  })
+
+  it('同一张单被退回（轮次变大）又来一封：这是新一轮，重新派单', async () => {
+    const { engine, actionLog } = await boot({
+      bodies: { 35: '请处理 PROJ-123456。', 36: 'PROJ-123456 登录失败\n状态\n已解决,待测 In progress\n退回次数:\n4 5\n解决结果\n完成' },
+    })
+    await engine.emit(mailEvent({ uid: 35, from: { address: SENDER.jira }, subject: 'Jira-System (PROJ-123456) 登录失败' }))
+    await engine.flush()
+    await engine.emit(mailEvent({ uid: 36, from: { address: SENDER.jira }, subject: 'Jira-System (PROJ-123456) 登录失败' }))
+    await engine.flush()
+    expect(actionLog.map(item => item.kind)).toEqual(['session', 'notify', 'session', 'notify'])
     engine.stop()
   })
 
@@ -187,7 +212,7 @@ describe('子工作流里的等待：挂起一次，醒来不重做', () => {
 
     const started = engine.view().tasks
     expect(started).toHaveLength(1)
-    expect(started[0]?.status).toBe('suspended')
+    expect(started[0]?.phase.phase).toBe('waiting')
     const pending = started[0]?.progress?.pending
     expect(pending?.token).toBe('session:stub-1')
     expect(pending?.dueAt).toBeDefined()
@@ -198,7 +223,7 @@ describe('子工作流里的等待：挂起一次，醒来不重做', () => {
     await engine.flush()
 
     expect(actionLog.map(item => item.kind)).toEqual(['session', 'session-resume', 'notify'])
-    expect(engine.view().tasks[0]?.status).toBe('done')
+    expect(engine.view().tasks[0]?.phase.phase).toBe('settled')
     engine.stop()
   })
 })
@@ -217,12 +242,19 @@ describe('门禁：规则文件里的每条出边都得被走到', () => {
     readonly headers?: Readonly<Record<string, string>>
     readonly body?: string
     readonly answer?: string
+    /**
+     * 同一封再来一次的 uid。
+     *
+     * 判重的那条「同一轮」出边只有在**同一台引擎**里收第二封时才走得到，所以它挂在
+     * 这一条上，而不是单独加一条用例——门禁自己跑 RUNS，不依赖别的用例。
+     */
+    readonly again?: number
   }[] = [
     { uid: 71, from: SENDER.subscribe, subject: '订阅周刊' },
     { uid: 72, from: SENDER.promo, subject: '促销', headers: { precedence: 'bulk', 'list-unsubscribe': '<mailto:x@example.com>' } },
     { uid: 73, from: SENDER.github, subject: 'CI 挂了', headers: { 'list-id': 'Free-LZJ/dsh-sidenote <dsh-sidenote.Free-LZJ.github.com>', 'x-github-reason': 'ci_activity' } },
     { uid: 74, from: SENDER.github, subject: '有人评论', headers: { 'list-id': 'Free-LZJ/dsh-sidenote <dsh-sidenote.Free-LZJ.github.com>', 'x-github-reason': 'comment' } },
-    { uid: 75, from: SENDER.jira, subject: 'PROJ-1 挂了', body: '请处理 PROJ-123456。' },
+    { uid: 75, from: SENDER.jira, subject: 'PROJ-1 挂了', body: '请处理 PROJ-123456。', again: 91 },
     { uid: 76, from: SENDER.person, subject: '无单号', body: '系统自动通知', answer: 'other' },
     { uid: 77, from: SENDER.person, subject: '登录提醒', body: '异地登录', answer: 'security' },
     { uid: 78, from: SENDER.person, subject: '构建通知', body: '构建成功', answer: 'dev' },
@@ -236,7 +268,9 @@ describe('门禁：规则文件里的每条出边都得被走到', () => {
     for (const run of RUNS) {
       const { engine } = await boot({
         ...(run.answer === undefined ? {} : { answer: run.answer }),
-        ...(run.body === undefined ? {} : { bodies: { [run.uid]: run.body } }),
+        ...(run.body === undefined
+          ? {}
+          : { bodies: run.again === undefined ? { [run.uid]: run.body } : { [run.uid]: run.body, [run.again]: run.body } }),
       })
       const built = mailEvent({
         uid: run.uid,
@@ -247,6 +281,15 @@ describe('门禁：规则文件里的每条出边都得被走到', () => {
 
       await engine.emit(built)
       await engine.flush()
+      if (run.again !== undefined) {
+        await engine.emit(mailEvent({
+          uid: run.again,
+          from: { address: run.from },
+          subject: run.subject,
+          ...(run.headers === undefined ? {} : { headers: run.headers }),
+        }))
+        await engine.flush()
+      }
 
       flows = [engine.eventFlowOf('mail:new'), ...engine.workflowList()].filter((flow): flow is Flow => flow !== undefined)
       // 一次执行会跨图（事件流调子工作流）：按图分组取相邻的两格，才是这条边。
