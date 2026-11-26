@@ -21,6 +21,25 @@ export interface Point {
 }
 
 /**
+ * 一组节点在画布上占的矩形，用来画分区带。
+ *
+ * 只带 `group`，不带标题：中文名归界面（`groupLabel`），布局不认识文案。
+ */
+export interface LayoutBand {
+  readonly group: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** 一次布局的全部产物：坐标，以及按分组聚出来的带。 */
+export interface LayoutResult {
+  readonly positions: ReadonlyMap<string, Point>
+  readonly bands: readonly LayoutBand[]
+}
+
+/**
  * 画布上一张卡片的估算尺寸。
  *
  * 布局按它算间距，画布按它决定自己的宽高——**两处必须是同一个数**，否则排得再整齐
@@ -79,6 +98,13 @@ export interface LayoutOptions {
    */
   readonly align?: LayoutAlign
   /**
+   * 节点类型 → 分组（`trigger` / `control` / `action`）。
+   *
+   * 给了就做两件事：同层节点**先按分组聚拢**再按重心排，并把每组占的矩形作为
+   * {@link LayoutResult.bands} 交出去。不给就是老行为，一个像素都不变。
+   */
+  readonly groupOf?: (type: string) => string | undefined
+  /**
    * 人摆过的位置要不要保留。
    *
    * 默认 `true`（打开页面时不动手摆过的东西）；「自动布局」按钮传 `false`，
@@ -98,7 +124,24 @@ interface Sizing {
   readonly strategy: LayoutStrategy
   readonly align: LayoutAlign
   readonly keepManual: boolean
+  readonly groupOf?: (type: string) => string | undefined
 }
+
+/**
+ * 分组在层内的先后：入口在左（上）、控制居中、动作在右（下）。
+ *
+ * 固定顺序而不是「按出现顺序」：同一张图每次打开，带与带的相对位置都该一样，
+ * 否则重排之后整块图会横向翻面，读起来像换了一张图。
+ */
+const GROUP_RANK: Readonly<Record<string, number>> = { trigger: 0, control: 1, action: 2 }
+
+/** 分组的排序号；不认识的组排在已知组之后。 */
+function groupRank(group: string | undefined): number {
+  return group === undefined ? 3 : (GROUP_RANK[group] ?? 3)
+}
+
+/** 分区带往外扩多少：带边框要包住卡片，卡片又不能贴着带边。 */
+const BAND_PAD = 20
 
 const DEFAULTS: Sizing = {
   /** 层间空隙。 */
@@ -138,6 +181,19 @@ interface Geometry {
  * @returns 节点 id → 坐标；包含全部节点。
  */
 export function resolvePositions(flow: Flow, options: LayoutOptions = {}): ReadonlyMap<string, Point> {
+  return resolveLayout(flow, options).positions
+}
+
+/**
+ * 算出每个节点的位置，以及按分组聚出来的分区带。
+ *
+ * 带是**派生产物**，不落盘：每次打开按当前坐标重算，所以人拖过节点之后带会跟着走，
+ * 不会停在旧位置。`groupOf` 不传时带为空数组（老行为）。
+ * @param flow - 图。
+ * @param options - 尺寸、方向、策略与分组。
+ * @returns 坐标与分区带。
+ */
+export function resolveLayout(flow: Flow, options: LayoutOptions = {}): LayoutResult {
   const base: Sizing = {
     layerGap: options.layerGap ?? DEFAULTS.layerGap,
     laneGap: options.laneGap ?? DEFAULTS.laneGap,
@@ -148,6 +204,7 @@ export function resolvePositions(flow: Flow, options: LayoutOptions = {}): Reado
     strategy: options.strategy ?? DEFAULTS.strategy,
     align: options.align ?? DEFAULTS.align,
     keepManual: options.keepManual ?? DEFAULTS.keepManual,
+    ...(options.groupOf === undefined ? {} : { groupOf: options.groupOf }),
   }
   const sized: Sizing = base.strategy === 'compact' ? { ...base, ...COMPACT } : base
   const geom = geometryOf(sized)
@@ -214,6 +271,10 @@ export function resolvePositions(flow: Flow, options: LayoutOptions = {}): Reado
 
   for (const [layer, list] of [...byLayer.entries()].sort((left, right) => left[0] - right[0])) {
     list.sort((left, right) => {
+      // 分组优先于重心：一个组在同层里必须连成一片，带才画得成一块矩形。
+      // 未传 `groupOf` 时两边 rank 都是 3，退化成纯重心排序（老行为）。
+      const byGroup = groupRank(sized.groupOf?.(left.type)) - groupRank(sized.groupOf?.(right.type))
+      if (byGroup !== 0) return byGroup
       const byCenter = barycenter(left.id) - barycenter(right.id)
       return byCenter !== 0 ? byCenter : indexOf(flow, left.id) - indexOf(flow, right.id)
     })
@@ -267,7 +328,49 @@ export function resolvePositions(flow: Flow, options: LayoutOptions = {}): Reado
     take(layers.get(id) ?? 0, point)
   }
 
-  return result
+  return { positions: result, bands: bandsOf(flow, result, sized) }
+}
+
+/**
+ * 把「同一分组的节点」的包围盒汇成一条带。
+ *
+ * 用**实际坐标**聚合，而不是另算一套网格：带必须和画面上的卡片对得上，否则人拖过
+ * 节点之后，带就成了一张对不上的示意图。
+ * @param flow - 图。
+ * @param positions - 已经算好（或被保留）的坐标。
+ * @param sized - 合并好的选项。
+ * @returns 按分组顺序排好的带；没传 `groupOf` 时为空。
+ */
+function bandsOf(flow: Flow, positions: ReadonlyMap<string, Point>, sized: Sizing): LayoutBand[] {
+  const groupOf = sized.groupOf
+  if (groupOf === undefined) return []
+  const boxes = new Map<string, { l: number; t: number; r: number; b: number }>()
+  for (const node of flow.nodes) {
+    const point = positions.get(node.id)
+    if (point === undefined) continue
+    const group = groupOf(node.type) ?? 'action'
+    const left = point.x
+    const top = point.y
+    const right = point.x + sized.nodeWidth
+    const bottom = point.y + sized.nodeHeight
+    const box = boxes.get(group)
+    if (box === undefined) boxes.set(group, { l: left, t: top, r: right, b: bottom })
+    else {
+      box.l = Math.min(box.l, left)
+      box.t = Math.min(box.t, top)
+      box.r = Math.max(box.r, right)
+      box.b = Math.max(box.b, bottom)
+    }
+  }
+  return [...boxes.entries()]
+    .map(([group, box]) => ({
+      group,
+      x: box.l - BAND_PAD,
+      y: box.t - BAND_PAD,
+      width: box.r - box.l + BAND_PAD * 2,
+      height: box.b - box.t + BAND_PAD * 2,
+    }))
+    .sort((left, right) => groupRank(left.group) - groupRank(right.group))
 }
 
 /**
