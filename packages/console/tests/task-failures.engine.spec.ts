@@ -106,7 +106,8 @@ describe('真引擎里失败一次', () => {
       await engine.emit({ type: 'fake.a', source: 'fake', payload: {} } as never)
       await engine.flush()
       // 先确认引擎这边真的失败了：不是 watcher 自己编出来的通知。
-      expect(engine.view().tasks[0]?.status).toBe('failed')
+      const phase = engine.view().tasks[0]?.phase
+      expect(phase?.phase === 'settled' ? phase.outcome.kind : phase?.phase).toBe('failed')
 
       await vi.waitFor(() => { expect(host.state().notices.length).toBeGreaterThan(0) })
       const notice = host.state().notices[0]
@@ -132,8 +133,8 @@ describe('真引擎里失败一次', () => {
         notify: async notice => await host.notify(notice),
       })
       const before = host.state().notices.length
-      // 让引擎再变一次（承认这条任务）：旧账仍然不该喊。
-      await engine.acknowledge(engine.view().tasks[0]?.id as string, true)
+      // 让引擎再变一次（收起这条任务）：旧账仍然不该喊。
+      await engine.close(engine.view().tasks[0]?.id as string)
       await engine.flush()
       await new Promise<void>(resolve => { setTimeout(resolve, 20) })
       expect(host.state().notices.length).toBe(before)

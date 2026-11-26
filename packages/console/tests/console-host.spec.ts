@@ -57,8 +57,6 @@ describe('the Host state', () => {
       awaiting: 0,
       availableChannels: [],
       layout: 'grid',
-      // 归档节奏缺省是「结束即归」：看板只留还在动的东西。
-      archiveRhythm: 'immediate',
       // 布局的选择是内存状态，所以「上次停在哪一页」由这里记着。
       currentView: 'board',
       pinned: [],
@@ -250,6 +248,71 @@ describe('preferences on disk', () => {
     const host = bench(root)
     await host.ready
     expect(host.state().currentView).toBe('board')
+  })
+})
+
+describe('seeing a notice', () => {
+  it('stamps a seen mark without pretending it was handled', async () => {
+    const host = bench(await home())
+    await host.ready
+    await host.raise({ title: '一条' })
+    const id = host.state().notices[0]?.id as string
+
+    expect(host.markSeen(id)).toEqual({ ok: true })
+    const notice = host.state().notices[0]
+    expect(notice?.seenAt).toBeTypeOf('number')
+    // 「看过」不是「处理过」：还在等你决定的条目仍然算数。
+    expect(notice?.state).toBe('new')
+    expect(host.state().awaiting).toBe(1)
+  })
+
+  it('does not push a new revision when the same notice is opened again', async () => {
+    const host = bench(await home())
+    await host.ready
+    await host.raise({ title: '一条' })
+    const id = host.state().notices[0]?.id as string
+    host.markSeen(id)
+    const revision = host.state().revision
+    expect(host.markSeen(id)).toEqual({ ok: true })
+    expect(host.state().revision).toBe(revision)
+  })
+
+  it('says no to a notice that is already gone', async () => {
+    const host = bench(await home())
+    await host.ready
+    expect(host.markSeen('nobody')).toEqual({ ok: false, message: '这个条目已经不在了' })
+  })
+
+  it('marks every unread notice and reports how many changed', async () => {
+    const host = bench(await home())
+    await host.ready
+    await host.raise({ title: '一' })
+    await host.raise({ title: '二' })
+    host.markSeen(host.state().notices[0]?.id as string)
+
+    expect(host.markAllSeen()).toEqual({ ok: true, changed: 1 })
+    expect(host.state().notices.every(notice => notice.seenAt !== undefined)).toBe(true)
+    // 都读过了就没什么可改的，也不该再推一次状态。
+    expect(host.markAllSeen()).toEqual({ ok: true, changed: 0 })
+  })
+
+  it('keeps the seen mark across a restart', async () => {
+    const root = await home()
+    const first = bench(root)
+    await first.ready
+    await first.raise({ title: '看过的那条' })
+    first.markSeen(first.state().notices[0]?.id as string)
+
+    await vi.waitFor(async () => {
+      const saved = JSON.parse(await readFile(join(root, STATE_DIR, 'records.json'), 'utf8')) as {
+        notices: { seenAt?: number }[]
+      }
+      expect(saved.notices[0]?.seenAt).toBeTypeOf('number')
+    })
+
+    const second = bench(root)
+    await second.ready
+    expect(second.state().notices[0]?.seenAt).toBeTypeOf('number')
   })
 })
 

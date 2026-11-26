@@ -15,10 +15,20 @@ import type { NoticeTone } from '../protocol.ts'
 export interface PageFace {
   /**
    * Raise a desktop notification.
+   *
+   * Clicking it must do more than focus the page: the notification is the only
+   * thing a user sees while the window is behind another, so the click is the
+   * hand-off back to whatever the notice was about. The page passes that
+   * navigation in as `onClick` because only it knows how to open a session or
+   * an entry.
    * @param notice - title, body and tone.
+   * @param onClick - what clicking the notification should do, beyond focusing.
    * @returns whether the page honoured it.
    */
-  raise(notice: { readonly title: string; readonly body?: string; readonly tone?: NoticeTone }): Promise<boolean>
+  raise(
+    notice: { readonly title: string; readonly body?: string; readonly tone?: NoticeTone },
+    onClick?: () => void,
+  ): Promise<boolean>
   /**
    * Play one short tone.
    * @param tone - which family of tone; errors get the lowest one.
@@ -46,8 +56,12 @@ const TONES: Readonly<Record<NoticeTone, readonly number[]>> = {
  */
 export function createPageFace(win: Window = window): PageFace {
   let context: AudioContext | undefined
+  // 必须留一个强引用：Chromium 的通知一旦没有人引用它，JS 对象会被回收，
+  // 点击事件就再也递不回来 —— 通知还在屏幕上，点它却什么都没发生。这个集合
+  // 就是那条引用，顺手在关闭/点了之后把它挪走，免得长住。
+  const live = new Set<Notification>()
   return {
-    async raise(notice) {
+    async raise(notice, onClick) {
       const NotificationApi = (win as unknown as { Notification?: typeof Notification }).Notification
       if (NotificationApi === undefined) return false
       if (NotificationApi.permission === 'default') {
@@ -64,10 +78,17 @@ export function createPageFace(win: Window = window): PageFace {
           tag: `dsh-console-${notice.title}`,
           silent: true,
         })
+        live.add(shown)
         shown.onclick = () => {
-          win.focus()
+          live.delete(shown)
+          // Close first: a notification left open while the window comes forward
+          // sits on top of the page it just navigated to.
           shown.close()
+          win.focus()
+          onClick?.()
         }
+        shown.onclose = () => { live.delete(shown) }
+        shown.onerror = () => { live.delete(shown) }
         return true
       } catch {
         return false

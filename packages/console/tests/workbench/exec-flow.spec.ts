@@ -14,7 +14,7 @@ import {
   definitionOf, flatIdOf, flatRunGraphOf, flowIdsOf, markIn, recordsIn, resolveParams,
   spentBetween, splitFlatId, type FlowScope,
 } from '../../src/client/workbench/exec-flow.ts'
-import type { Task, TaskNodeRecord } from '../../src/protocol.ts'
+import type { RunPhase, Task, TaskNodeRecord, TaskProgress } from '../../src/protocol.ts'
 import type { TriageFlow, TriageNodeType } from '../../src/client/rules.tsx'
 
 const AT = '2026-11-06T10:00:00.000Z'
@@ -28,8 +28,26 @@ function rec(over: Partial<TaskNodeRecord> & { readonly id: string }): TaskNodeR
   return { kind: 'action', at: AT, ok: true, detail: '', ...over }
 }
 
-/** 一条任务；节点由调用方给。 */
-function task(over: Partial<Task> & { readonly id: string; readonly nodes: readonly TaskNodeRecord[] }): Task {
+/** 一条任务；节点由调用方给。旧名字（status / runId）在这里翻译成两根轴。 */
+function task(over: Omit<Partial<Task>, 'progress'> & {
+  readonly id: string
+  readonly nodes: readonly TaskNodeRecord[]
+  readonly status?: 'running' | 'suspended' | 'failed' | 'done'
+  readonly runId?: string
+  readonly progress?: Partial<TaskProgress>
+}): Task {
+  const { status = 'running', runId, progress, ...rest } = over
+  const phase: RunPhase = status === 'suspended'
+    ? {
+        phase: 'waiting',
+        since: AT,
+        wait: { on: 'session', token: 'session:s-1', sessionId: 's-1', detail: '等会话 s-1 干完' },
+      }
+    : status === 'failed'
+      ? { phase: 'settled', at: AT2, outcome: { kind: 'failed', failure: { kind: 'internal', node: 'step', message: '挂了' } } }
+      : status === 'done'
+        ? { phase: 'settled', at: AT2, outcome: { kind: 'succeeded' } }
+        : { phase: 'running', startedAt: AT }
   return {
     connector: 'mail',
     triggerId: 'mail:new',
@@ -37,8 +55,25 @@ function task(over: Partial<Task> & { readonly id: string; readonly nodes: reado
     title: '一封信',
     at: AT,
     updatedAt: AT,
-    status: 'running',
-    ...over,
+    event: { type: 'mail.received', source: 'mail', payload: {} },
+    vars: {},
+    phase,
+    handling: { kind: 'unseen' },
+    ...rest,
+    ...(runId === undefined ? {} : { activeRunId: runId }),
+    ...(progress === undefined
+      ? {}
+      : {
+          progress: {
+            done: progress.done ?? [],
+            satisfied: progress.satisfied ?? [],
+            ready: progress.ready ?? [],
+            suspends: progress.suspends ?? 0,
+            ...(progress.running === undefined ? {} : { running: progress.running }),
+            ...(progress.suspendedAt === undefined ? {} : { suspendedAt: progress.suspendedAt }),
+            ...(progress.pending === undefined ? {} : { pending: progress.pending }),
+          },
+        }),
   }
 }
 

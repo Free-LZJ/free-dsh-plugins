@@ -19,9 +19,10 @@ import type { Context } from '@deepseek-ai/cordis'
 // Type-only: the `ctx.webServer` service merge these routes register on.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { ConsoleHost, ItemResult } from './console-host.ts'
-import type { ArchiveRhythm, ConsoleLayout, ConsoleState, ConsoleView } from './protocol.ts'
-import { isArchiveRhythm, isConsoleView } from './store.ts'
-import { CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from './paths.ts'
+import type { ConsoleLayout, ConsoleState, ConsoleView } from './protocol.ts'
+import { isConsoleView } from './store.ts'
+import type { ActivateAnswer } from './activate-window.ts'
+import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from './paths.ts'
 
 /** Header a mutating request must carry, together with a JSON content type. */
 export const MUTATION_HEADER = 'x-dsh-console'
@@ -44,8 +45,13 @@ export interface RouteHost {
   setLayout(layout: ConsoleLayout): Promise<void>
   /** Persist the view the workbench is showing. */
   setView(view: ConsoleView): Promise<void>
-  /** 持久化归档节奏。 */
-  setArchiveRhythm(rhythm: ArchiveRhythm): Promise<void>
+  /**
+   * 把窗口叫到前台。
+   *
+   * 放在 Host 而不是页面里：只有进程外的「再开一次本应用」才能唤醒最小化的窗口，
+   * 浏览器那段拿不到这个能力。做不到时如实回答原因，页面自己降级。
+   */
+  activate(): Promise<ActivateAnswer>
 }
 
 /** What reading a request body produced. */
@@ -225,6 +231,20 @@ export function registerRoutes(ctx: Context, host: RouteHost): void {
       }
       respond(res, 200, { ok: true })
     }, 'acting on an item'), 'console.item-route')
+
+    register(ACTIVATE_PATH, guard(async (req, res) => {
+      if (req.method !== 'POST') {
+        res.setHeader('allow', 'POST')
+        respond(res, 405, { error: 'method not allowed' })
+        return
+      }
+      if (!isMutationRequest(req)) {
+        respond(res, 403, { error: `a mutating request needs ${MUTATION_HEADER}: 1 and a JSON content type` })
+        return
+      }
+      // 「这里没有窗口可唤」是正常状态而不是失败：照样 200，让页面按 reason 决定降级。
+      respond(res, 200, await host.activate())
+    }, 'activating the window'), 'console.activate-route')
   })
 }
 
@@ -241,14 +261,24 @@ type ItemCommand =
 /**
  * Validate one item payload.
  *
- * The three verbs are the whole vocabulary of a work queue: pick an action, say "not
- * mine", or say "later". Nothing here writes anything itself — `act` is handed back
- * to the plugin that raised the item.
+ * The verbs are the whole vocabulary of a work queue: pick an action, say "I have read
+ * it", say "not mine", or say "later". Nothing here writes anything itself — `act` is
+ * handed back to the plugin that raised the item.
  * @param value - the parsed JSON body.
  * @returns the command, or why it was refused.
  */
 function readItemCommand(value: unknown): ItemCommand {
   const body = (value ?? {}) as Record<string, unknown>
+  // 「整列表已读」说的是这个人的全部条目，没有 id 可说，所以它先于 id 校验。
+  if (body.op === 'seen' && body.all === true) {
+    return {
+      ok: true,
+      apply: (host) => {
+        host.console.markAllSeen()
+        return Promise.resolve({ ok: true })
+      },
+    }
+  }
   const id = body.id
   if (typeof id !== 'string' || id === '') return { ok: false, error: 'id must not be empty' }
   switch (body.op) {
@@ -259,6 +289,8 @@ function readItemCommand(value: unknown): ItemCommand {
       }
       return { ok: true, apply: async (host) => await host.console.actOn(id, actionId) }
     }
+    case 'seen':
+      return { ok: true, apply: (host) => Promise.resolve(host.console.markSeen(id)) }
     case 'dismiss':
       return { ok: true, apply: (host) => Promise.resolve(host.console.dismiss(id)) }
     case 'snooze': {
@@ -269,7 +301,7 @@ function readItemCommand(value: unknown): ItemCommand {
       return { ok: true, apply: (host) => Promise.resolve(host.console.snooze(id, until)) }
     }
     default:
-      return { ok: false, error: 'op must be act, dismiss or snooze' }
+      return { ok: false, error: 'op must be act, seen, dismiss or snooze' }
   }
 }
 
@@ -286,13 +318,6 @@ function readConfigCommand(value: unknown): ConfigCommand {
       return { ok: false, error: 'view must be board, notify, rules, focus, connectors or apps' }
     }
     return { ok: true, apply: (host) => host.setView(view) }
-  }
-  if (body.archiveRhythm !== undefined) {
-    const rhythm = body.archiveRhythm
-    if (!isArchiveRhythm(rhythm)) {
-      return { ok: false, error: 'archiveRhythm must be immediate, fifteen, hour or day' }
-    }
-    return { ok: true, apply: (host) => host.setArchiveRhythm(rhythm) }
   }
   if (body.layout !== undefined) {
     const layout = body.layout

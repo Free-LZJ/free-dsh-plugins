@@ -34,6 +34,7 @@ import { RulesView, type TriageSource } from './rules.tsx'
 import { AppsView, ConnectorsView } from './views.tsx'
 import { BoardPage, WorkbenchUnavailable, type BoardFace, type WorkbenchFace } from './workbench/board.tsx'
 import { AttentionQueue } from './attention.tsx'
+import { NoticeDetail, NoticeGroupList, isUnread } from './notice-detail.tsx'
 import type { Translate } from './locales.ts'
 import { CLS } from './styles.ts'
 
@@ -111,6 +112,22 @@ export interface ShellInjected {
   readonly actOnItem: (id: string, actionId: string) => Promise<{ ok: boolean; message?: string }>
   /** Tell the Host the user said "not my problem". */
   readonly dismissItem: (id: string) => Promise<{ ok: boolean; message?: string }>
+  /**
+   * 把一条通知记成已读。
+   *
+   * 与 `state` 分开：读完不等于处理完，所以这里只回答「看没看过」，动作仍然要
+   * 走 {@link actOnItem}。
+   */
+  readonly markSeen?: (id: string) => void
+  /** 把所有通知记成已读。 */
+  readonly markAllSeen?: () => void
+  /**
+   * 打开一条通知的**来源**。
+   *
+   * 顺序是「叫回前台 → 记已读 → 跳到会话/任务/外链」：桌面通知是窗口不在前台时
+   * 唯一看得见的东西，点它就该落在它说的事情上，而不是停在通知列表里。
+   */
+  readonly openNotice?: (notice: ConsoleNoticeRecord) => PanelOutcome
   /** Notices raised while this page is open, newest first. */
   readonly liveNotices: () => readonly ConsoleNoticeRecord[]
   /**
@@ -194,6 +211,9 @@ export function ConsoleShell(props: ConsoleShellProps): ReactNode {
             log={props.log}
             actOnItem={props.actOnItem}
             dismissItem={props.dismissItem}
+            {...(props.markSeen === undefined ? {} : { markSeen: props.markSeen })}
+            {...(props.markAllSeen === undefined ? {} : { markAllSeen: props.markAllSeen })}
+            {...(props.openNotice === undefined ? {} : { openNotice: props.openNotice })}
           />
         )}
         {current === 'rules' && (
@@ -287,6 +307,9 @@ function WorkbenchTop(props: ConsoleShellProps & {
             onClear={props.clearNotices}
             actOnItem={props.actOnItem}
             dismissItem={props.dismissItem}
+            {...(props.markSeen === undefined ? {} : { markSeen: props.markSeen })}
+            {...(props.markAllSeen === undefined ? {} : { markAllSeen: props.markAllSeen })}
+            {...(props.openNotice === undefined ? {} : { openNotice: props.openNotice })}
           />
         </div>
       </header>
@@ -317,22 +340,39 @@ function WorkbenchTop(props: ConsoleShellProps & {
  * @param props - the translate seat, the notices, and the clear command.
  * @returns the button and its popover.
  */
-function NoticeButton({ t, notices, awaiting, onClear, actOnItem, dismissItem }: {
+function NoticeButton({
+  t, notices, awaiting, onClear, actOnItem, dismissItem, markSeen, markAllSeen, openNotice,
+}: {
   readonly t: Translate
   readonly notices: readonly ConsoleNoticeRecord[]
   readonly awaiting: number
   readonly onClear: () => void
   readonly actOnItem: ShellInjected['actOnItem']
   readonly dismissItem: ShellInjected['dismissItem']
+  readonly markSeen?: (id: string) => void
+  readonly markAllSeen?: () => void
+  readonly openNotice?: (notice: ConsoleNoticeRecord) => PanelOutcome
 }): ReactNode {
   const [open, setOpen] = useState(false)
+  /** 正在看的那一条；null 表示没有弹层。 */
+  const [detail, setDetail] = useState<ConsoleNoticeRecord | null>(null)
   /**
-   * Why the last click did not take.
+   * 未读条数。
    *
-   * Kept in the panel rather than pushed to a toast: the failure belongs next to the
-   * item it is about, and the item is still sitting right there.
+   * 徽标只回答「有没有新的」；「有几件还需要你决定」由 {@link awaiting} 在面板底部
+   * 说，两个数说的不是一件事，混在一个徽标里会让人以为没读就等于没处理。
    */
-  const [failure, setFailure] = useState('')
+  const unread = notices.filter(isUnread).length
+  /**
+   * 打开一条通知的详情。
+   *
+   * 面板先收起来：弹层压在列表上，两层浮层叠在一起会让人以为点错了地方。
+   * @param notice - 被点开的那一条。
+   */
+  const openDetail = (notice: ConsoleNoticeRecord): void => {
+    setOpen(false)
+    setDetail(notice)
+  }
   const rootRef = useRef<HTMLSpanElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const position = useAnchoredMenu({ open, anchor: rootRef, panel: panelRef, align: 'end', gap: 6, margin: 12, signal: notices.length })
@@ -345,13 +385,6 @@ function NoticeButton({ t, notices, awaiting, onClear, actOnItem, dismissItem }:
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
   }, [open])
-  /** 跑一次点击，失败就把原因显示在面板里。 */
-  const run = (work: Promise<{ ok: boolean; message?: string }>): void => {
-    setFailure('')
-    void work.then((result) => {
-      if (!result.ok) setFailure(result.message ?? t('noticeFailed'))
-    })
-  }
   return (
     <span ref={rootRef}>
       <Button
@@ -375,50 +408,36 @@ function NoticeButton({ t, notices, awaiting, onClear, actOnItem, dismissItem }:
           aria-label={t('noticeTitle')}
         >
           <div className={CLS.noticeList}>
-            {notices.length === 0 && <p className={CLS.empty}>{t('noticeEmpty')}</p>}
-            {failure !== '' && <p className={CLS.noticeFailure} role="status">{failure}</p>}
-            {notices.map((notice) => (
-              <div key={notice.id} className={`${CLS.notice} ${toneClass(notice.tone)}`}>
-                <span className={CLS.noticeTitle}>{notice.title}</span>
-                {notice.body !== undefined && <span className={CLS.noticeBody}>{notice.body}</span>}
-                {notice.state === 'resolved' && <Tag tone="success">{t('noticeDone')}</Tag>}
-                {notice.state === 'dismissed' && <Tag tone="outline">{t('noticeDismissed')}</Tag>}
-                {notice.state === 'new' && (notice.link !== undefined || notice.actions !== undefined) && (
-                  <span className={CLS.noticeActions}>
-                    {notice.link !== undefined && (
-                      <Button size="sm" variant="outline" onClick={() => { openUrl(notice.link ?? '') }}>
-                        {t('noticeOpen')}
-                      </Button>
-                    )}
-                    {(notice.actions ?? []).map((action) => (
-                      <Button
-                        key={action.id}
-                        size="sm"
-                        onClick={() => { run(actOnItem(notice.id, action.id)) }}
-                      >
-                        {action.label}
-                      </Button>
-                    ))}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => { run(dismissItem(notice.id)) }}
-                    >
-                      {t('noticeDismiss')}
-                    </Button>
-                  </span>
-                )}
-                <span className={CLS.noticeTime}>{new Date(notice.createdAt).toLocaleTimeString()}</span>
-              </div>
-            ))}
+            <NoticeGroupList t={t} notices={notices} onOpen={openDetail} emptyLabel={t('noticeEmpty')} />
             {notices.length > 0 && (
               <div className={CLS.noticeFoot}>
+                {unread > 0 && <Tag tone="info">{t('noticeUnreadCount', { count: unread })}</Tag>}
+                {unread > 0 && markAllSeen !== undefined && (
+                  <Button variant="ghost" size="sm" onClick={markAllSeen}>{t('noticeMarkAllSeen')}</Button>
+                )}
                 <Button variant="ghost" size="sm" onClick={onClear}>{t('noticeClear')}</Button>
               </div>
             )}
           </div>
         </MenuSurface>,
         document.body,
+      )}
+      {detail !== null && (
+        <NoticeDetail
+          t={t}
+          notice={detail}
+          onClose={() => { setDetail(null) }}
+          onOpenSource={openNotice ?? (notice => {
+            if (notice.link !== undefined) {
+              openUrl(notice.link)
+              return { ok: true }
+            }
+            return { ok: false, message: t('noticeNothingToDo') }
+          })}
+          actOnItem={actOnItem}
+          dismissItem={dismissItem}
+          onMarkSeen={(id) => { markSeen?.(id) }}
+        />
       )}
     </span>
   )
@@ -440,13 +459,6 @@ export function ConsoleIcon({ size }: { readonly size: number; readonly active?:
   )
 }
 
-/** @param tone - the notice tone. @returns the class the stylesheet colours it with. */
-function toneClass(tone: ConsoleNoticeRecord['tone']): string {
-  if (tone === 'success') return CLS.noticeSuccess
-  if (tone === 'warn') return CLS.noticeWarn
-  if (tone === 'error') return CLS.noticeError
-  return ''
-}
 
 /**
  * 在新标签里打开一个地址。

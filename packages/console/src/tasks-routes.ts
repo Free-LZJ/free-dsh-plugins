@@ -14,7 +14,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: the `ctx.webServer` service merge these routes register on.
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type { ArchiveRhythm, RunningSession, TaskConnectorInfo } from './protocol.ts'
+import type { TaskConnectorInfo } from './protocol.ts'
 import { HEARTBEAT_MS, isMutationRequest, isSameOrigin, readJsonBody, respond } from './routes.ts'
 import { WORKBENCH_ACTION_PATH, WORKBENCH_EVENTS_PATH, WORKBENCH_STATE_PATH } from './paths.ts'
 
@@ -33,14 +33,16 @@ export interface TasksRouteHost {
    * 推的是信号，内容是那一次读的事。
    */
   readonly subscribe: (listener: () => void) => () => void
-  /** 正在跑的会话（首页与看板都用它判断「这条链还活着」）。 */
-  readonly running: () => readonly RunningSession[]
-  /** 归档节奏（用户偏好）。 */
-  readonly rhythm: () => ArchiveRhythm
-  /** 撤销一个任务。 */
-  readonly undo: (taskId: string) => Promise<{ readonly ok: boolean; readonly message: string }>
-  /** 记下「这个任务我看到了」。 */
-  readonly acknowledge: (taskId: string, acknowledged: boolean) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  /** 记下「这个任务我看过了」：它仍是待一看的一轮，只是不再算新。 */
+  readonly markSeen: (taskId: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  /** 把这条任务推到某个时刻再看。 */
+  readonly snooze: (taskId: string, until: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  /** 收起这条任务（人工结束它这一轮）。 */
+  readonly close: (taskId: string, reason?: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  /** 把收起的任务放回板上。 */
+  readonly reopen: (taskId: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  /** 取消还在途的一轮（取消延后动作、逆序回滚，然后记为「人取消」）。 */
+  readonly cancel: (taskId: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
   /** 重跑一条失败的任务。 */
   readonly retry: (taskId: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
   /** 批准一条排队中的建议。 */
@@ -122,11 +124,6 @@ export function registerTasksRoutes(ctx: Context, host: TasksRouteHost): void {
       respond(res, 200, {
         tasks: view.tasks,
         connectors: view.connectors,
-        // 旧字段：前端还有几处读它们（会话列表、连接器页）。留着比让页面炸好。
-        cards: [],
-        sessions: [],
-        running: host.running(),
-        archiveRhythm: host.rhythm(),
         revision: view.revision,
       })
     }, 'reading tasks'), 'console.tasks-state-route')
@@ -188,10 +185,13 @@ interface ActionResult {
 
 /**
  * 跑一个任务动作。
+ *
+ * 动作分两族：**处理**（看过 / 推迟 / 收起 / 放回 / 取消）改的是人这一轴，**重跑**
+ * 改的是执行那一轴。名字用连字符，与请求体里的 action 一字不差。
  * @param host - 引擎与宿主状态。
- * @param action - `undo` / `acknowledge` / `apply`。
+ * @param action - `mark-seen` / `snooze` / `close` / `reopen` / `cancel` / `retry` / `apply` / `toggle-connector`。
  * @param taskId - 目标任务。
- * @param body - 原始请求体（`acknowledge` 与 `apply` 要额外字段）。
+ * @param body - 原始请求体（`snooze` / `close` / `apply` / `toggle-connector` 要额外字段）。
  * @returns 结果。
  */
 async function runAction(
@@ -200,14 +200,28 @@ async function runAction(
   taskId: string | undefined,
   body: Readonly<Record<string, unknown>>,
 ): Promise<ActionResult> {
-  if (action === 'undo') {
-    if (taskId === undefined) return { ok: false, message: 'undo needs a taskId' }
-    return await host.undo(taskId)
+  if (action === 'mark-seen') {
+    if (taskId === undefined) return { ok: false, message: 'mark-seen needs a taskId' }
+    return await host.markSeen(taskId)
   }
-  if (action === 'acknowledge') {
-    if (taskId === undefined) return { ok: false, message: 'acknowledge needs a taskId' }
-    const acknowledged = body['acknowledged'] !== false
-    return await host.acknowledge(taskId, acknowledged)
+  if (action === 'snooze') {
+    if (taskId === undefined) return { ok: false, message: 'snooze needs a taskId' }
+    const until = typeof body['until'] === 'string' ? body['until'] : undefined
+    if (until === undefined) return { ok: false, message: 'snooze needs an until timestamp' }
+    return await host.snooze(taskId, until)
+  }
+  if (action === 'close') {
+    if (taskId === undefined) return { ok: false, message: 'close needs a taskId' }
+    const reason = typeof body['reason'] === 'string' ? body['reason'] : undefined
+    return await host.close(taskId, reason)
+  }
+  if (action === 'reopen') {
+    if (taskId === undefined) return { ok: false, message: 'reopen needs a taskId' }
+    return await host.reopen(taskId)
+  }
+  if (action === 'cancel') {
+    if (taskId === undefined) return { ok: false, message: 'cancel needs a taskId' }
+    return await host.cancel(taskId)
   }
   if (action === 'retry') {
     if (taskId === undefined) return { ok: false, message: 'retry needs a taskId' }

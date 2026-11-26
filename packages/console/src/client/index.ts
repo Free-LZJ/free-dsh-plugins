@@ -32,7 +32,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
 import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  ARCHIVE_RHYTHM_MS, CONSOLE_FOCUS_PANEL_ID, CONSOLE_PANEL_ID, type ArchiveRhythm, type ConsoleLayout,
+  CONSOLE_FOCUS_PANEL_ID, CONSOLE_PANEL_ID, type ConsoleLayout,
   type ConsoleNoticeRecord, type ConsoleView, type WorkbenchState,
 } from '../protocol.ts'
 import type { ConsoleClientService, ConsolePanelDescriptor } from './contract.ts'
@@ -160,22 +160,9 @@ export function apply(ctx: ClientContext): void {
     subscribe: (fn: () => void) => link.subscribe(fn),
   }
   const useNotices = bindSelector<readonly ConsoleNoticeRecord[]>(notices)
-  // 看板要读通知：一条链路的详情里，通知也是它的一步（同一件事别在两处各说一遍）。
+  // 看板数据面只有读：写动作全在 boardFace 上，按任务 id 一个一个来。
   const workbenchFace: WorkbenchFace = {
     useBoard,
-    useNotices,
-    dispatch: (cardId, executor) => workbenchLink.act({
-      action: 'dispatch',
-      cardId,
-      ...(executor === undefined ? {} : { executor }),
-    }),
-    move: (cardId, column) => workbenchLink.act({ action: 'move', cardId, column }),
-    interrupt: (sessionId, text) => workbenchLink.act({ action: 'interrupt', sessionId, text }),
-    pause: (sessionId) => workbenchLink.act({ action: 'pause', sessionId }),
-    resume: (sessionId) => workbenchLink.act({ action: 'resume', sessionId }),
-    end: (sessionId) => workbenchLink.act({ action: 'end', sessionId }),
-    confirm: (cardId) => workbenchLink.act({ action: 'confirm', cardId }),
-    detach: (cardId) => workbenchLink.act({ action: 'detach', cardId }),
     setConnector: async (id, enabled) => {
       const ok = await workbenchLink.act({ action: 'toggle-connector', connectorId: id, enabled })
       return ok ? { ok: true } : { ok: false, message: '连接器开关没有生效' }
@@ -199,26 +186,30 @@ export function apply(ctx: ClientContext): void {
    * 只读任务链：Host 已经把它们折好了（一个事件一个任务，链在 `nodes` 里），页面不再
    * 按事件 key 聚合——那是「同一件事变成好几张卡」的老病根。
    */
+  /**
+   * 一条任务上的写动作。
+   *
+   * 每个动作只发一条请求：Host 那边按 task id 改一个字段，成功与否都回一句话，
+   * 页面照着显示——不做「一次改一批」，因为那会把半个任务的状态留成谜。
+   */
+  const actOnTask = async (
+    action: 'mark-seen' | 'snooze' | 'close' | 'reopen' | 'cancel',
+    taskId: string,
+    extra?: Readonly<Record<string, unknown>>,
+  ): Promise<{ readonly ok: boolean; readonly message?: string }> => {
+    const ok = await workbenchLink.act({ action, taskId, ...extra })
+    return ok ? { ok: true } : { ok: false, message: '操作没有生效' }
+  }
   const boardFace: BoardFace = {
     tasks: () => workbenchLink.getSnapshot()?.tasks ?? [],
-    running: () => link.getSnapshot()?.running ?? [],
-    rhythm: () => link.getSnapshot()?.archiveRhythm ?? 'immediate',
-    setRhythm: (rhythm: ArchiveRhythm) => { link.setArchiveRhythm(rhythm) },
-    rhythmMs: (rhythm: ArchiveRhythm) => ARCHIVE_RHYTHM_MS[rhythm],
     canOpenSession,
     openSession,
-    undo: async (taskId) => {
-      const ok = await workbenchLink.act({ action: 'undo', taskId })
-      return ok ? { ok: true } : { ok: false, message: '撤销没有成功' }
-    },
+    markSeen: async (taskId) => await actOnTask('mark-seen', taskId),
+    snooze: async (taskId, until) => await actOnTask('snooze', taskId, { until }),
+    close: async (taskId) => await actOnTask('close', taskId),
+    reopen: async (taskId) => await actOnTask('reopen', taskId),
+    cancel: async (taskId) => await actOnTask('cancel', taskId),
     retry: async (taskId) => await workbenchLink.retry(taskId),
-    acknowledge: async (taskIds, acknowledged) => {
-      for (const taskId of taskIds) {
-        const ok = await workbenchLink.act({ action: 'acknowledge', taskId, acknowledged })
-        if (!ok) return { ok: false, message: '承认状态没有写进去' }
-      }
-      return { ok: true }
-    },
     // 看板与规则页都在 `main:console` 里，切视图是改一个记住的值，不是换面板。
     openRules: () => { link.setView('rules') },
     /**
@@ -248,6 +239,49 @@ export function apply(ctx: ClientContext): void {
     },
   }
 
+  /**
+   * 把工作台首页的「现在要你处理的」显示出来。
+   *
+   * 点通知之后总得落到某个地方：没有会话、没有任务、没有外链的条目，落点就是它自己
+   * 待着的那一屏。selectPanel 在页面还没注册时会抛，抛了也不该丢掉「已读」这一步，
+   * 所以这里只把原因交回去，让调用方决定要不要说。
+   * @returns 成功，或者一句能显示给人看的原因。
+   */
+  const revealAttention = (): { readonly ok: boolean; readonly message?: string } => {
+    try {
+      ctx.layout.selectPanel(CONSOLE_PANEL_ID as Parameters<typeof ctx.layout.selectPanel>[0])
+    } catch (error: unknown) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    link.setView('notify')
+    return { ok: true }
+  }
+
+  /**
+   * 打开一条通知的**来源**。
+   *
+   * 桌面通知是窗口不在前台时唯一看得见的东西，所以点它要一次做三件事：把窗口叫回前台
+   * （只 window.focus() 对一个收进托盘的桌面客户端无效，见 activate-window.ts）、记成
+   * 已读、再跳到它说的是哪件事。
+   *
+   * 落点按信息的强弱排：能精确打开的会话 > 看板上的那条任务 > 外链 > 通知列表本身。
+   * @param notice - 被点开的那一条。
+   * @returns 成功，或者一句能显示给人看的原因。
+   */
+  const openNotice = (notice: ConsoleNoticeRecord): { readonly ok: boolean; readonly message?: string } => {
+    if (notice.seenAt === undefined) link.markSeen(notice.id)
+    void link.activate()
+    if (notice.sessionId !== undefined && canOpenSession()) return openSession(notice.sessionId)
+    if (notice.task !== undefined) {
+      const jumped = boardFace.jumpTo(notice.task)
+      if (jumped.ok) return jumped
+    }
+    if (notice.link !== undefined) {
+      window.open(notice.link, '_blank', 'noreferrer')
+      return { ok: true }
+    }
+    return revealAttention()
+  }
   const views = {
     getSnapshot: (): ConsoleView => link.viewPreference(),
     subscribe: (fn: () => void) => link.subscribe(fn),
@@ -268,7 +302,7 @@ export function apply(ctx: ClientContext): void {
         title: notice.title,
         ...(notice.body === undefined ? {} : { body: notice.body }),
         ...(notice.tone === undefined ? {} : { tone: notice.tone }),
-      })
+      }, () => { openNotice(notice) })
     }
     if (notice.delivered.includes('sound')) face.chime(notice.tone)
   }), 'console: page channels')
@@ -384,6 +418,9 @@ export function apply(ctx: ClientContext): void {
     },
     actOnItem: (id: string, actionId: string) => link.actOnItem({ op: 'act', id, actionId }),
     dismissItem: (id: string) => link.actOnItem({ op: 'dismiss', id }),
+    markSeen: (id: string) => link.markSeen(id),
+    markAllSeen: () => link.markAllSeen(),
+    openNotice,
     liveNotices: () => liveNotices,
     canOpenSession,
     openSession,

@@ -124,7 +124,8 @@ function taskFixture(): Task {
     title: '第一条',
     at,
     updatedAt: at,
-    status: 'done',
+    phase: { phase: 'settled', at, outcome: { kind: 'succeeded' } },
+    handling: { kind: 'closed', at, by: 'human' },
     nodes: [
       { id: 'n1', kind: 'trigger', at, ok: true, detail: '收到' },
       { id: 'n2', kind: 'rule', at, ok: true, detail: '第一条', data: { ruleId: 'first', ruleName: '第一条' } },
@@ -155,11 +156,15 @@ function bench(overrides: Partial<RulesEngine> = {}): Bench {
       engaged.since.push(since)
       return [taskFixture()]
     },
-    acknowledge: (runId, acknowledged = true) => {
-      engaged.acked.push({ runId, acknowledged })
+    close: (runId) => {
+      engaged.acked.push({ runId, acknowledged: true })
       return Promise.resolve({ ok: true })
     },
-    undo: (runId) => {
+    reopen: (runId) => {
+      engaged.acked.push({ runId, acknowledged: false })
+      return Promise.resolve({ ok: true })
+    },
+    cancel: (runId) => {
       engaged.undo.push(runId)
       return Promise.resolve({ ok: true, message: '' })
     },

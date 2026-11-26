@@ -28,6 +28,15 @@ export const ITEM_PATH = `${ROUTE_PREFIX}/item`
 /** The event stream (SSE) every open workbench tails: notices and directory changes. */
 export const EVENTS_PATH = `${ROUTE_PREFIX}/events`
 
+/**
+ * 把桌面窗口叫到前台。
+ *
+ * 单独一条路由而不是混进 {@link ITEM_PATH}：它不改变任何一条记录，只是「让用户
+ * 看见这一页」。浏览器点了系统通知之后，页面自己 `window.focus()` 管不到别的
+ * 窗口，得由 Host 走一次操作系统的「再开一次本应用」。
+ */
+export const ACTIVATE_PATH = `${ROUTE_PREFIX}/activate`
+
 /** The board's full state: cards, sessions, connectors, routing version. */
 export const WORKBENCH_STATE_PATH = `${ROUTE_PREFIX}/workbench/state`
 

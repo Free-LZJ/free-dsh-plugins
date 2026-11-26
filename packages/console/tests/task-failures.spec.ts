@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import type { Task, TaskNodeRecord, TaskState, TaskStatus } from '@free-lzj/dsh-decision'
+import type { RunPhase, Task, TaskNodeRecord, TaskState } from '@free-lzj/dsh-decision'
 import type { ConsoleNotice } from '../src/protocol.ts'
 import { failureNotice, watchTaskFailures } from '../src/task-failures.ts'
 
@@ -32,11 +32,26 @@ function step(patch: {
   }
 }
 
+/** 旧名字到新相位的映射：用例仍在说「这条跑没跑成」，这里翻译成一轮的处境。 */
+function phaseOf(status: 'running' | 'failed' | 'done'): RunPhase {
+  const startedAt = '2026-11-23T09:00:00.000Z'
+  if (status === 'running') return { phase: 'running', startedAt }
+  const at = '2026-11-23T09:00:10.000Z'
+  if (status === 'failed') {
+    return {
+      phase: 'settled',
+      at,
+      outcome: { kind: 'failed', failure: { kind: 'internal', node: 'notify', message: '失败' } },
+    }
+  }
+  return { phase: 'settled', at, outcome: { kind: 'succeeded' } }
+}
+
 /** 一条任务。 */
 function task(patch: {
   id?: string
   title?: string
-  status?: TaskStatus
+  status?: 'running' | 'failed' | 'done'
   runId?: string
   nodes?: readonly TaskNodeRecord[]
 }): Task {
@@ -48,11 +63,12 @@ function task(patch: {
     title: patch.title ?? '一封信',
     at: '2026-11-23T09:00:00.000Z',
     updatedAt: '2026-11-23T09:00:10.000Z',
-    status: patch.status ?? 'running',
+    phase: phaseOf(patch.status ?? 'running'),
+    handling: { kind: 'unseen' },
     nodes: patch.nodes ?? [],
     event: { type: 'mail.received', source: 'mail', payload: {} },
     vars: {},
-    ...(patch.runId === undefined ? {} : { runId: patch.runId }),
+    ...(patch.runId === undefined ? {} : { activeRunId: patch.runId }),
   }
 }
 

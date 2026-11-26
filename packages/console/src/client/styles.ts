@@ -59,6 +59,19 @@ export const CLS = {
   noticeBody: 'dshc-notice-body',
   noticeTime: 'dshc-notice-time',
   noticeFoot: 'dshc-notice-foot',
+  noticeGroups: 'dshc-notice-groups',
+  noticeGroupNested: 'dshc-notice-group-nested',
+  noticeDayList: 'dshc-notice-day-list',
+  noticeRow: 'dshc-notice-row',
+  noticeRowUnread: 'dshc-notice-row-unread',
+  noticeRowHead: 'dshc-notice-row-head',
+  noticeRowMeta: 'dshc-notice-row-meta',
+  noticeUnreadDot: 'dshc-notice-unread-dot',
+  noticeDetailModal: 'dshc-notice-detail-modal',
+  noticeDetailContent: 'dshc-notice-detail-content',
+  noticeDetailText: 'dshc-notice-detail-text',
+  noticeDetailLink: 'dshc-notice-detail-link',
+  noticeDetailFoot: 'dshc-notice-detail-foot',
   openError: 'dshc-open-error',
   attention: 'dshc-attention',
   attentionHead: 'dshc-attention-head',
@@ -70,6 +83,8 @@ export const CLS = {
   attentionTitle: 'dshc-attention-title',
   attentionBody: 'dshc-attention-body',
   attentionMeta: 'dshc-attention-meta',
+  attentionMetaRow: 'dshc-attention-meta-row',
+  attentionMainButton: 'dshc-attention-main-button',
   attentionActions: 'dshc-attention-actions',
   attentionFailure: 'dshc-attention-failure',
   attentionArchive: 'dshc-attention-archive',
@@ -96,7 +111,6 @@ export const CLS = {
   statValue: 'dshc-stat-value',
   statLabel: 'dshc-stat-label',
   boardColumns: 'dshc-board-columns',
-  boardColumnsLive: 'dshc-board-columns-live',
   column: 'dshc-column',
   columnOver: 'dshc-column-over',
   columnHead: 'dshc-column-head',
@@ -232,8 +246,6 @@ export const CLS = {
   chainOut: 'dshc-chain-out',
   chainSpent: 'dshc-chain-spent',
   chainData: 'dshc-chain-data',
-  rhythmRow: 'dshc-rhythm-row',
-  rhythmLabel: 'dshc-rhythm-label',
   detail: 'dshc-detail',
   detailHead: 'dshc-detail-head',
   detailTitle: 'dshc-detail-title',
@@ -312,11 +324,11 @@ const CSS = `
 .${CLS.viewMeta}{margin:0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
 .${CLS.viewSubheading}{display:flex;align-items:center;gap:6px;margin:8px 0 0;font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary)}
 .${CLS.appsTools}{display:flex;align-items:center;gap:8px;margin-bottom:4px}
-/* The board: a summary strip, then three columns of cards. The strip is a line of
-   figures, not four controls — it carries no fill so it reads as a summary.
-   The board never steals height from the attention queue above it: it grows to its
-   content and the page scrolls. The body is the only scroll container, so a card
-   list is never clipped and the three columns are never squeezed into a sliver. */
+/* The board: a summary strip, then three columns of cards — the seats that need a
+   glance. The fourth seat (put away) is a folded row below them, because that is the
+   one that grows without bound. The strip is a line of figures, not four controls —
+   it carries no fill so it reads as a summary. The board never steals height from
+   the attention queue above it: it grows to its content and the page scrolls. */
 .${CLS.board}{display:flex;flex:none;flex-direction:column;gap:12px}
 .${CLS.statusBar}{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:4px 24px}
 .${CLS.stat}{display:flex;align-items:center;gap:6px}
@@ -324,9 +336,8 @@ const CSS = `
 .${CLS.statLabel}{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .${CLS.boardHint}{margin:0;flex:none;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
 .${CLS.boardFailure}{margin:0;flex:none;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
-.${CLS.boardColumns}{display:grid;grid-template-columns:minmax(0,860px) minmax(0,280px);gap:12px;align-items:start;justify-content:start}
-/* 进行中真的有人在跑时两列平分；空着的时候只给它一条窄带——半屏空地不值得看。 */
-.${CLS.boardColumnsLive}{grid-template-columns:repeat(2,minmax(0,1fr))}
+.${CLS.boardColumns}{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
+/* 三个座位是平的：没有哪个天然更重要；窄屏退成单列（见文件末的媒体查询）。 */
 .${CLS.column}{display:flex;flex-direction:column;gap:8px;min-width:0;padding:10px;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-2)}
 .${CLS.columnOver}{box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary)}
 .${CLS.columnHead}{display:flex;flex:none;flex-direction:column;gap:2px}
@@ -378,8 +389,6 @@ const CSS = `
 .${CLS.chainSpent}{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
 .${CLS.chainData}{margin:0;max-height:240px;overflow:auto;font-size:11px;line-height:16px;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary)}
 /* 归档节奏：四个一档的选择，当前那档是主按钮。 */
-.${CLS.rhythmRow}{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:6px}
-.${CLS.rhythmLabel}{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
 /* 详情弹窗：抬头、触发记录、链路、动作。
    弹窗要装得下一张流程图，所以撑到 80% 视口；内容列自己滚，弹窗本身不滚。 */
 .${CLS.detailModal}{width:80vw;height:80vh;max-height:100%}
@@ -551,7 +560,7 @@ const CSS = `
 /* The notice popover is portaled, so it carries its own fixed frame and the
    same layer the shared menu list uses to clear modal overlays (z 1000). */
 .${CLS.noticePanel}{position:fixed;top:auto;left:auto;z-index:1100}
-.${CLS.noticeList}{display:flex;flex-direction:column;width:320px;max-height:360px;overflow-y:auto;padding:8px}
+.${CLS.noticeList}{display:flex;flex-direction:column;width:360px;max-height:440px;overflow-y:auto;padding:8px}
 .${CLS.notice}{display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:var(--dsw-radius-md)}
 .${CLS.noticeTitle}{font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary)}
 .${CLS.noticeActions}{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
@@ -566,6 +575,10 @@ const CSS = `
 .${CLS.attentionTitle}{font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
 .${CLS.attentionBody}{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .${CLS.attentionMeta}{display:flex;align-items:center;gap:6px}
+.${CLS.attentionMetaRow}{display:flex;align-items:center;justify-content:space-between;gap:8px}
+/* 标题即入口：点它看全部交代，按钮留给「要做什么」，两件事不挤在一个按钮上。 */
+.${CLS.attentionMainButton}{display:flex;flex-direction:column;gap:2px;min-width:0;padding:0;border:0;background:transparent;font:inherit;text-align:left;cursor:pointer}
+.${CLS.attentionMainButton}:hover .${CLS.attentionTitle}{text-decoration:underline}
 .${CLS.attentionActions}{display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0}
 .${CLS.attentionFailure}{flex-basis:100%;margin:2px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 /* 归档默认收着：处理完的条目该离开视线，而不是留在原地被标成灰色。 */
@@ -581,6 +594,24 @@ const CSS = `
 .${CLS.noticeWarn} .${CLS.noticeTitle}{color:var(--dsw-alias-state-warn-primary)}
 .${CLS.noticeError} .${CLS.noticeTitle}{color:var(--dsw-alias-state-error-primary)}
 .${CLS.noticeFoot}{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:6px 8px 0;margin-top:6px;border-top:0.5px solid var(--dsw-alias-border-l2)}
+/* 通知列表按「月 > 周 > 日」三级折起来：靠缩进而不是靠多一层菜单表达嵌套。 */
+.${CLS.noticeGroups}{display:flex;flex-direction:column;gap:2px}
+.${CLS.noticeGroupNested}{display:flex;flex-direction:column;gap:2px;margin-left:4px;padding-left:10px;border-left:0.5px solid var(--dsw-alias-border-l2)}
+.${CLS.noticeDayList}{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none}
+.${CLS.noticeRow}{display:flex;flex-direction:column;gap:2px;width:100%;padding:8px;border:0;border-radius:var(--dsw-radius-md);background:transparent;font:inherit;text-align:left;cursor:pointer}
+.${CLS.noticeRow}:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.${CLS.noticeRowHead}{display:flex;align-items:baseline;gap:6px;min-width:0}
+.${CLS.noticeRowHead} .${CLS.noticeTitle}{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.${CLS.noticeRowMeta}{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:2px}
+/* 未读用一个小点，而不是整行加粗：一屏里全是粗体等于没有重点。 */
+.${CLS.noticeUnreadDot}{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-warn-primary)}
+.${CLS.noticeRowUnread} .${CLS.noticeTitle}{font-weight:600}
+.${CLS.noticeDetailModal}{width:560px;max-width:90vw}
+.${CLS.noticeDetailContent}{max-height:60vh;overflow-y:auto}
+.${CLS.noticeDetailText}{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary);white-space:pre-wrap}
+.${CLS.noticeDetailLink}{align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0;border:0;background:transparent;font:inherit;font-size:12px;line-height:18px;color:var(--dsw-alias-link);text-align:left;cursor:pointer}
+.${CLS.noticeDetailLink}:hover{text-decoration:underline}
+.${CLS.noticeDetailFoot}{display:flex;justify-content:flex-end}
 .${CLS.row}{display:flex;align-items:center;gap:8px;padding:16px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2)}
 .${CLS.rowText}{display:flex;flex:1;flex-direction:column;gap:4px;min-width:0;padding-right:48px}
 .${CLS.rowTitle}{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}
