@@ -1,5 +1,12 @@
 # BrowserSkill
 
+> **本目录是 fork，不是上游原文。** 由
+> [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill) 的 `dsh-plugin-v0.5.0`
+> （commit `361da1d`，protocol 1.9）fork 而来，供
+> [`packages/browser-use`](../../packages/browser-use/README.md) 使用：会话就地接管用户
+> 窗口里的标签页，不新建 Agent Window。下面的说明描述上游行为，与本目录实际行为
+> 不一致之处见 [`FORK.md`](FORK.md)。许可：MIT，`Copyright (c) 2026 Tencent`（见 `LICENSE`）。
+
 <p align="center">
   <img src="docs/assets/browserskill-readme-banner.png" alt="BrowserSkill — 将 AI Agent 连接到你的浏览器" />
 </p>

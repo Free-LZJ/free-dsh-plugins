@@ -32,7 +32,8 @@
     "lib/types/**/*.d.ts",
     "extension/**",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "license": "MIT",
   "publishConfig": {
