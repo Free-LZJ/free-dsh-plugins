@@ -76,7 +76,8 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.3",
     "@free-lzj/dsh-decision": "workspace:^",
-    "@xyflow/react": "^12.12.1"
+    "@xyflow/react": "^12.12.1",
+    "html-to-image": "^1.11.13"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.3",
