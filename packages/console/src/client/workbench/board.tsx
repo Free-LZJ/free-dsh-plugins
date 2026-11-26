@@ -40,7 +40,7 @@ import {
 import type {
   FailureKind, Handling, Task, TaskJump, TaskNodeRecord, TaskProgress, Wait, WorkbenchState,
 } from '../../protocol.ts'
-import { FlowCanvas, OVERVIEW_ZOOM } from '../flow-canvas.tsx'
+import { FlowCanvas, OVERVIEW_ZOOM, type CanvasBand } from '../flow-canvas.tsx'
 import type { Translate } from '../locales.ts'
 import type { TriageFlow, TriageNodeType } from '../rules.tsx'
 import { shortSessionId } from '../session-label.ts'
@@ -499,6 +499,8 @@ export interface BoardFace {
    */
   readonly flow: () => Promise<{
     readonly flows: readonly TriageFlow[]
+    /** 每张图的分区带，键是图 id。 */
+    readonly bands: Readonly<Record<string, readonly CanvasBand[]>>
     readonly nodeTypes: readonly TriageNodeType[]
     readonly error?: string
   }>
@@ -1172,6 +1174,7 @@ function ExecutionGraph(props: {
   const { task, face, t } = props
   const [catalogue, setCatalogue] = useState<{
     readonly flows: readonly TriageFlow[]
+    readonly bands: Readonly<Record<string, readonly CanvasBand[]>>
     readonly nodeTypes: readonly TriageNodeType[]
   } | undefined>(undefined)
   const [error, setError] = useState('')
@@ -1186,7 +1189,7 @@ function ExecutionGraph(props: {
         setError(answer.error)
         return
       }
-      setCatalogue({ flows: answer.flows, nodeTypes: answer.nodeTypes })
+      setCatalogue({ flows: answer.flows, bands: answer.bands, nodeTypes: answer.nodeTypes })
     }, (reason: unknown) => {
       if (alive) setError(reason instanceof Error ? reason.message : String(reason))
     })
@@ -1211,7 +1214,7 @@ function ExecutionGraph(props: {
   }, [full])
 
   const graph = useMemo(
-    () => (catalogue === undefined ? undefined : flatRunGraphOf(task, catalogue.flows, catalogue.nodeTypes)),
+    () => (catalogue === undefined ? undefined : flatRunGraphOf(task, catalogue.flows, catalogue.nodeTypes, catalogue.bands)),
     [catalogue, task],
   )
   const definition = selected === undefined || catalogue === undefined
@@ -1236,6 +1239,8 @@ function ExecutionGraph(props: {
             height={360}
             fullscreen={full}
             minZoom={OVERVIEW_ZOOM}
+            title={task.title}
+            bands={graph.bands}
             nodes={graph.nodes}
             edges={graph.edges}
             selected={selected}

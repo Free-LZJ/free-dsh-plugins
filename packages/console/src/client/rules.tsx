@@ -260,12 +260,30 @@ export interface TriageFlowPatch {
   readonly enabled?: boolean
 }
 
+/**
+ * 一堆节点在图上的范围：分区带。
+ *
+ * 与画布侧的 `CanvasBand` 同形，与决策包的 `LayoutBand` 也是同一件事——浏览器半边不
+ * import Host 侧模块，所以形状各抄一份，字段名必须一致。
+ */
+export interface TriageBand {
+  readonly group: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
 /** What the view needs from wherever the engine lives. */
 export interface TriageSource {
   rules(): Promise<TriageRules>
   runs(): Promise<readonly TriageRun[]>
-  /** 当前生效的图，坐标已算好。 */
-  flow(focus?: string): Promise<{ readonly flows: readonly TriageFlow[]; readonly error?: string }>
+  /** 当前生效的图，坐标已算好；分区带按图 id 分组。 */
+  flow(focus?: string): Promise<{
+    readonly flows: readonly TriageFlow[]
+    readonly bands: Readonly<Record<string, readonly TriageBand[]>>
+    readonly error?: string
+  }>
   /** 能放什么、每种要填什么。 */
   nodeTypes(): Promise<readonly TriageNodeType[]>
   /** 改一个节点；只写这一处。 */
@@ -385,7 +403,11 @@ export function createTriageSource(): TriageSource {
   return {
     rules: async () => await read<TriageRules>('/state'),
     runs: async () => (await read<{ runs: readonly TriageRun[] }>('/runs')).runs,
-    flow: async (focus) => await read<{ flows: readonly TriageFlow[]; error?: string }>(
+    flow: async (focus) => await read<{
+      flows: readonly TriageFlow[]
+      bands: Readonly<Record<string, readonly TriageBand[]>>
+      error?: string
+    }>(
       focus === undefined ? '/flow' : '/flow?focus=' + encodeURIComponent(focus),
     ),
     nodeTypes: async () => (await read<{ types: readonly TriageNodeType[] }>('/node-types')).types,

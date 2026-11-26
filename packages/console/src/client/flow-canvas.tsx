@@ -19,18 +19,24 @@ import {
   Controls,
   Handle,
   MiniMap,
+  Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  ViewportPortal,
   getStraightPath,
   useEdgesState,
   useNodesState,
   useReactFlow,
 } from '@xyflow/react'
 import type { Connection, Edge, EdgeProps, EdgeTypes, Node, NodeProps, NodeTypes } from '@xyflow/react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { toPng } from 'html-to-image'
 import { REACT_FLOW_CSS } from './flow-styles.ts'
+import { exportBoxOf, exportFileName } from './flow-export.ts'
 import { pathOf, routeEdges } from './flow-route.ts'
 import type { RoutePoint } from './flow-route.ts'
+import { SHAPE_LEGEND, insetOf, outlinePaths, shapeOf } from './flow-shape.tsx'
 import { useSurface } from './theme.ts'
 
 /** 一格（或一条线）此刻的处境。 */
@@ -80,35 +86,64 @@ export interface CanvasEdge {
 export const NODE_WIDTH = 280
 export const NODE_HEIGHT = 104
 
-/** 一类节点的配色。 */
-interface NodeLook {
-  readonly border: string
-  readonly background: string
-  readonly accent?: string | undefined
+/**
+ * 一团节点在画布上的范围：分区带。
+ *
+ * 由 Host 的布局算好下发（{@link LayoutResult.bands} 的镜像），画布只负责画。
+ * 取同一个包围盒：带必须圈住**当前画着的**卡片，人拖过之后也得跟着走。
+ */
+export interface CanvasBand {
+  readonly group: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
 }
 
-/** 分组 → 配色。用主题里的语义色，深色模式跟着走。 */
-function lookOf(group: string, sideEffect: boolean): NodeLook {
-  const accent = sideEffect ? 'var(--dsw-alias-state-warn-primary)' : undefined
-  if (group === 'trigger') {
-    return {
-      border: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent)',
-      background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, var(--dsw-alias-bg-layer-1))',
-      accent,
-    }
+/**
+ * 分组的中文名。
+ *
+ * 画布要它（分区带标题），属性面板要它（「触发 · 邮件触发」），两处必须同一份说法。
+ * @param group - `trigger` / `control` / `action`。
+ * @returns 中文名；不认识的组原样返回。
+ */
+export function groupLabel(group: string): string {
+  if (group === 'trigger') return '触发'
+  if (group === 'control') return '控制'
+  if (group === 'action') return '动作'
+  return group
+}
+
+/**
+ * 主路径：从入口出发，每个节点只跟第一条出边，一直走到没有出边为止。
+ *
+ * 一张图的门面是「它大体怎么走」，而三十条边同时都亮等于没有重点。选第一条出边而不是
+ * 别的：出边顺序就是用户在属性面板里看到的顺序，图上走的那条和他读到的一致。
+ * @param nodes - 画布节点。
+ * @param edges - 画布连线。
+ * @returns 主路径经过的边 id。
+ */
+export function primaryPathOf(nodes: readonly CanvasNode[], edges: readonly CanvasEdge[]): ReadonlySet<string> {
+  const out = new Map<string, CanvasEdge[]>()
+  for (const edge of edges) {
+    const list = out.get(edge.from)
+    if (list === undefined) out.set(edge.from, [edge])
+    else list.push(edge)
   }
-  if (group === 'control') {
-    return {
-      border: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent)',
-      background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, var(--dsw-alias-bg-layer-1))',
-      accent,
-    }
+  // 有触发器就从触发器起；没有就挑一个没人指向它的节点（入度 0）。
+  const entry = nodes.find(node => node.group === 'trigger')
+    ?? nodes.find(node => !edges.some(edge => edge.to === node.id))
+  const path = new Set<string>()
+  const seen = new Set<string>()
+  let current: string | undefined = entry?.id
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current)
+    const next = out.get(current)?.[0]
+    if (next === undefined) break
+    path.add(next.id)
+    current = next.to
   }
-  return {
-    border: 'var(--dsw-alias-border-l3)',
-    background: 'var(--dsw-alias-bg-layer-1)',
-    accent,
-  }
+  return path
 }
 
 /** 执行状态 → 小圆点的颜色。 */
@@ -161,38 +196,109 @@ const CARD_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .dsh-flow-card[data-state="running"] .dsh-flow-dot { animation: none; }
 }
-/* 走过的路径整条亮起来。这是这张图的主要读法：不是看单个绿点，而是看「从哪儿走到哪儿」。 */
-.dsh-flow-card { box-shadow: var(--dsw-elevation-soft); }
-.dsh-flow-card[data-selected="true"][data-state="none"] {
-  box-shadow: 0 0 0 1.5px var(--dsw-alias-state-business-primary);
+/* 卡片本体是**透明的**：底色与描边都画在 SVG 轮廓上。留一个矩形边框的话，菱形、
+   胶囊外面那圈空白的边界就又回来了——形状白换。 */
+.dsh-flow-card { background: transparent; }
+.dsh-flow-card .dsh-flow-plate { fill: var(--dsh-flow-plate); stroke: none; }
+.dsh-flow-card .dsh-flow-stroke {
+  fill: none;
+  stroke: var(--dsh-flow-outline);
+  stroke-width: 1;
+  stroke-linejoin: round;
 }
+/* 双框的内圈细一点：两条一样粗就成了一根管子。 */
+.dsh-flow-card .dsh-flow-stroke--inner { stroke-width: 0.75; opacity: 0.72; }
+/* 分组配色只在这里定义一次：填充与描边都从这两个变量取。 */
+.dsh-flow-card[data-group="trigger"] {
+  --dsh-flow-outline: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+  --dsh-flow-plate: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, var(--dsw-alias-bg-layer-1));
+}
+.dsh-flow-card[data-group="control"] {
+  --dsh-flow-outline: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent);
+  --dsh-flow-plate: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, var(--dsw-alias-bg-layer-1));
+}
+.dsh-flow-card[data-group="action"] {
+  --dsh-flow-outline: var(--dsw-alias-border-l3);
+  --dsh-flow-plate: var(--dsw-alias-bg-layer-1);
+}
+/* 有副作用的节点：标题前一道竖线。以前是贴着卡片左边的竖条，形状一改它就悬空了。 */
+.dsh-flow-card .dsh-flow-mark {
+  width: 3px;
+  height: 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-state-warn-primary);
+  flex: none;
+}
+/* 走过的路径整条亮起来。这是这张图的主要读法：不是看单个绿点，而是看「从哪儿走到哪儿」。 */
 .dsh-flow-card[data-state="ok"] { --dsh-glow: var(--dsw-alias-state-success-primary); }
 .dsh-flow-card[data-state="failed"] { --dsh-glow: var(--dsw-alias-state-error-primary); }
 .dsh-flow-card[data-state="running"] { --dsh-glow: var(--dsw-alias-state-business-primary); }
 .dsh-flow-card[data-state="suspended"] { --dsh-glow: var(--dsw-alias-state-warn-primary); }
 .dsh-flow-card[data-state="next"] { --dsh-glow: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent); }
-/* 深色背景吃**宽而柔的光晕**（大扩散、低透明度），浅色背景吃**紧描边 + 短投影**。
-   一套配方喂两个背景：深色上像块脏斑，浅色上根本看不见。 */
-.dsh-flow-surface[data-surface="dark"] .dsh-flow-card[data-state]:not([data-state="none"]) {
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--dsh-glow) 58%, transparent),
-    0 0 26px 2px color-mix(in srgb, var(--dsh-glow) 30%, transparent);
+/* 发光从 box-shadow 换成 SVG 的 drop-shadow：box-shadow 只会沿着矩形的边打光，
+   菱形与胶囊上就是一圈「方框里的幽灵影子」。 */
+.dsh-flow-surface[data-surface="dark"] .dsh-flow-card[data-state]:not([data-state="none"]) .dsh-flow-stroke {
+  filter:
+    drop-shadow(0 0 3px color-mix(in srgb, var(--dsh-glow) 58%, transparent))
+    drop-shadow(0 0 14px color-mix(in srgb, var(--dsh-glow) 26%, transparent));
 }
-.dsh-flow-surface[data-surface="light"] .dsh-flow-card[data-state]:not([data-state="none"]) {
-  box-shadow:
-    0 0 0 1.5px color-mix(in srgb, var(--dsh-glow) 72%, transparent),
-    0 8px 18px -8px color-mix(in srgb, var(--dsh-glow) 68%, transparent);
+.dsh-flow-surface[data-surface="light"] .dsh-flow-card[data-state]:not([data-state="none"]) .dsh-flow-stroke {
+  filter:
+    drop-shadow(0 0 1.5px color-mix(in srgb, var(--dsh-glow) 72%, transparent))
+    drop-shadow(0 6px 8px color-mix(in srgb, var(--dsh-glow) 30%, transparent));
 }
-/* 「下一步」还只是个预告，别跟走过的格子一个亮度。 */
-.dsh-flow-surface[data-surface="dark"] .dsh-flow-card[data-state="next"] {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsh-glow) 40%, transparent);
+/* 键盘在里面、鼠标停上来：描边加深一点，等于是形状版的 hover。 */
+.dsh-flow-card:hover .dsh-flow-stroke { stroke-width: 1.25; }
+.dsh-flow-card[data-selected="true"] .dsh-flow-stroke {
+  stroke: var(--dsw-alias-state-business-primary);
+  stroke-width: 1.5;
 }
-.dsh-flow-surface[data-surface="light"] .dsh-flow-card[data-state="next"] {
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dsh-glow) 42%, transparent);
+/* 分区带：跟着画布缩放平移走，所以画在视口坐标系里（ViewportPortal），而不是屏幕上。
+   放在卡片**后面**：z-index 负值让它沉到节点层之下，不会挡住点击。 */
+.dsh-flow-band {
+  position: absolute;
+  box-sizing: border-box;
+  border: 0.5px dashed var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-xl);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 45%, transparent);
+  pointer-events: none;
+  z-index: -1;
 }
-.dsh-flow-card[data-selected="true"] {
-  outline: 1.5px solid var(--dsw-alias-state-business-primary);
-  outline-offset: 0;
+.dsh-flow-band-label {
+  position: absolute;
+  left: 14px;
+  top: -9px;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+/* 图例：钉在屏幕上看不跟着缩放，形状小样用同一套轮廓函数画。 */
+.dsh-flow-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent);
+}
+.dsh-flow-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 14px;
+}
+.dsh-flow-legend-shape {
+  fill: none;
+  stroke: var(--dsw-alias-label-tertiary);
+  stroke-width: 1;
+  stroke-linejoin: round;
 }
 /* 连线跟着走：走过的线段加一点外发光，深色背景才看得出来。 */
 .dsh-flow-surface[data-surface="dark"] .dsh-edge--ok .react-flow__edge-path,
@@ -229,58 +335,92 @@ const CARD_CSS = `
 /** 节点卡片。信息全在这里，不用点开才知道它在干什么。 */
 function FlowNodeCard({ data, selected }: NodeProps): ReactNode {
   const node = data as unknown as CanvasNode
-  const look = lookOf(node.group, node.sideEffect)
+  const shape = shapeOf(node.group, node.type)
+  const outline = outlinePaths(shape, NODE_WIDTH, NODE_HEIGHT)
+  // 菱形上下都收尖，第二行 detail 会顶出边——那颗形状只留一行。
+  const detailLines = shape === 'diamond' ? 1 : 2
   return (
     <div
       className="dsh-flow-card"
       data-state={node.state ?? 'none'}
+      data-group={node.group}
+      data-shape={shape}
+      data-side-effect={node.sideEffect ? 'true' : 'false'}
       data-selected={selected === true ? 'true' : 'false'}
       style={{
         width: NODE_WIDTH,
-        minHeight: NODE_HEIGHT,
+        height: NODE_HEIGHT,
         boxSizing: 'border-box',
         display: 'flex',
-        flexDirection: 'column',
+        alignItems: 'center',
         justifyContent: 'center',
-        gap: 4,
-        padding: '8px 12px',
-        borderRadius: 'var(--dsw-radius-lg)',
-        border: `0.5px solid ${look.border}`,
-        background: look.background,
-        // 阴影（层级阴影 / 执行发光 / 选中环）全在 CARD_CSS 里按 data-* 选：
-        // 内联样式会盖掉样式表，而「走到哪」的发光必须能覆盖掉默认阴影。
+        // 底色、描边、发光、选中环全在 CARD_CSS 里按 data-* 选：
+        // 内联样式会盖掉样式表，而「走到哪」的发光必须能盖掉默认描边。
         opacity: node.enabled ? 1 : 0.5,
         position: 'relative',
-        overflow: 'hidden',
         cursor: 'grab',
       }}
     >
-      {look.accent === undefined ? null : (
-        <span style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, background: look.accent }} />
-      )}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-        {node.state === undefined ? null : (
+      {/* 轮廓画在 SVG 上：换形状就是换一条 path，不用去改盒模型。 */}
+      <svg
+        className="dsh-flow-outline"
+        width={NODE_WIDTH}
+        height={NODE_HEIGHT}
+        viewBox={`0 0 ${NODE_WIDTH} ${NODE_HEIGHT}`}
+        aria-hidden="true"
+        style={{ position: 'absolute', inset: 0, display: 'block', overflow: 'visible' }}
+      >
+        {outline.map((d, index) => index === 0 ? (
+          <g key="outline">
+            <path className="dsh-flow-plate" d={d} />
+            <path className="dsh-flow-stroke" d={d} />
+          </g>
+        ) : (
+          <path key={String(index)} className="dsh-flow-stroke dsh-flow-stroke--inner" d={d} />
+        ))}
+      </svg>
+      <div
+        className="dsh-flow-body"
+        style={{
+          width: '100%',
+          boxSizing: 'border-box',
+          // 轮廓是绝对定位的 SVG，按绘制顺序会盖在静态内容上：内容自己也得定位，
+          // 否则深色 plate 把标题和 detail 整个盖掉，只剩一个空形状。
+          position: 'relative',
+          // 形状越尖，能放字的宽度越小：内缩由形状决定，不靠卡片自己的 padding。
+          padding: `0 ${insetOf(shape)}px`,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'center',
+          gap: 4,
+          minWidth: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          {node.sideEffect ? <span className="dsh-flow-mark" /> : null}
+          {node.state === undefined ? null : (
+            <span
+              className="dsh-flow-dot"
+              title={node.state === 'running' ? '正在跑' : node.state === 'next' ? '下一步' : undefined}
+              style={{ width: 6, height: 6, borderRadius: 3, flex: 'none', background: stateColor(node.state) }}
+            />
+          )}
+          <span style={{ fontSize: 13, lineHeight: '18px', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
+            {node.label}
+          </span>
+          <span style={{ fontSize: 10, lineHeight: '14px', padding: '1px 5px', borderRadius: 'var(--dsw-radius-sm)', flex: 'none', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-tertiary)' }}>
+            {node.type}
+          </span>
+        </div>
+        {(node.detail ?? []).slice(0, detailLines).map((line, index) => (
           <span
-            className='dsh-flow-dot'
-            title={node.state === 'running' ? '正在跑' : node.state === 'next' ? '下一步' : undefined}
-            style={{ width: 6, height: 6, borderRadius: 3, flex: 'none', background: stateColor(node.state) }}
-          />
-        )}
-        <span style={{ fontSize: 13, lineHeight: '18px', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
-          {node.label}
-        </span>
-        <span style={{ fontSize: 10, lineHeight: '14px', padding: '1px 5px', borderRadius: 'var(--dsw-radius-sm)', flex: 'none', background: 'var(--dsw-alias-bg-layer-3)', color: 'var(--dsw-alias-label-tertiary)' }}>
-          {node.type}
-        </span>
+            key={String(index)}
+            style={{ fontSize: 11, lineHeight: '15px', color: index === 0 ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          >
+            {line}
+          </span>
+        ))}
       </div>
-      {(node.detail ?? []).slice(0, 2).map((line, index) => (
-        <span
-          key={String(index)}
-          style={{ fontSize: 11, lineHeight: '15px', color: index === 0 ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-        >
-          {line}
-        </span>
-      ))}
       <Handle type="target" position={Position.Top} />
       <Handle type="source" position={Position.Bottom} />
     </div>
@@ -346,8 +486,9 @@ function RoutedEdge(props: EdgeProps): ReactNode {
 const EDGE_TYPES = { routed: RoutedEdge } as unknown as EdgeTypes
 
 /** 边的颜色：走过的线按结局上色，没走过的保持低调。 */
-function edgeStyle(state: FlowState | undefined, highlighted: boolean, dash: boolean): CSSProperties {
-  const width = highlighted || state === 'running' ? 2.2 : 1.6
+function edgeStyle(state: FlowState | undefined, highlighted: boolean, dash: boolean, primary: boolean): CSSProperties {
+  const active = highlighted || state === 'running'
+  const width = active ? 2.2 : primary ? 2.2 : 1.6
   const stroke = state === 'ok'
     ? 'var(--dsw-alias-state-success-primary)'
     : state === 'failed'
@@ -359,6 +500,9 @@ function edgeStyle(state: FlowState | undefined, highlighted: boolean, dash: boo
     stroke,
     strokeWidth: width,
     ...(state === 'running' ? { strokeDasharray: '6 4' } : dash ? { strokeDasharray: '5 4' } : {}),
+    // 主路径以外、又没走过结局的线退成背景：十几条一样粗的灰线摆在图上，
+    // 等于告诉用户「这张图没有主干」。
+    ...(primary || state !== undefined || highlighted ? {} : { opacity: 0.5 }),
   }
 }
 
@@ -404,6 +548,61 @@ export interface FlowCanvasProps {
    * 直接被切到负坐标去。那里传 `OVERVIEW_ZOOM`。
    */
   readonly minZoom?: number
+  /**
+   * 分组分区带：把「这一段是触发、这一段是动作」直接写在图上。
+   *
+   * 由 Host 的布局算好下发（`LayoutResult.bands` 的镜像），画布只负责画。刷成背景色
+   * 比再加一层卡片靠谱——多一圈边框就是多一层噪声，而分区说的正是「这几张是一伙的」。
+   * 不传就没有带（分组不明确的图不该硬画）。
+   */
+  readonly bands?: readonly CanvasBand[] | undefined
+  /**
+   * 导出图片时的文件名主干（图名）。
+   *
+   * 不传就按「workflow」出片：导出是「把看到的这张图带走」，文件名的第一段得是
+   * 用户认得出的那张图，而不是一串 id。
+   */
+  readonly title?: string | undefined
+}
+
+/**
+ * 导出前要钉成内联的计算值。
+ *
+ * 颜色与描边优先：`html-to-image` 的克隆体里没有样式表，`var()` 一律失效，SVG 会
+ * 掉回默认填充（黑）并丢掉描边——一张全黑的图看着像导出坏了。
+ */
+const EXPORT_INLINE = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'filter', 'opacity', 'background-color', 'border-color', 'color'] as const
+
+/**
+ * 把「此刻看到的样子」写成内联样式，返回一个还原函数。
+ *
+ * 只钉计算值，不改结构：克隆体照抄 inline style 就不会丢样式，导出结束再把原来的
+ * 内联值（多数为空）还回去，屏幕上不留痕。
+ * @param root - 要导出的子树根（画布视口）。
+ * @returns 还原函数，调用一次即恢复原状。
+ */
+function inlineVisuals(root: HTMLElement): () => void {
+  const touched: { element: HTMLElement | SVGElement; before: [string, string, string][] }[] = []
+  for (const element of [root, ...root.querySelectorAll('*')]) {
+    if (!(element instanceof HTMLElement) && !(element instanceof SVGElement)) continue
+    const computed = getComputedStyle(element)
+    const before: [string, string, string][] = []
+    for (const name of EXPORT_INLINE) {
+      const value = computed.getPropertyValue(name)
+      if (value === '') continue
+      before.push([name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)])
+      element.style.setProperty(name, value)
+    }
+    touched.push({ element, before })
+  }
+  return () => {
+    for (const { element, before } of touched) {
+      for (const [name, value, priority] of before) {
+        if (value === '') element.style.removeProperty(name)
+        else element.style.setProperty(name, value, priority)
+      }
+    }
+  }
 }
 
 /**
@@ -477,7 +676,7 @@ const FIT_MAX_ZOOM = 1
 const fitLimitsOf = (minZoom: number): { minZoom: number; maxZoom: number } => ({ minZoom, maxZoom: FIT_MAX_ZOOM })
 
 function FlowCanvasInner(props: FlowCanvasProps): ReactNode {
-  const { nodes: sourceNodes, edges: sourceEdges, selected, onSelect, onMove, onOpen, onConnect, onEdgeClick, fullscreen, height, fitToken } = props
+  const { nodes: sourceNodes, edges: sourceEdges, selected, onSelect, onMove, onOpen, onConnect, onEdgeClick, fullscreen, height, fitToken, title } = props
   useFlowStyles()
   /** 画布底下是深色还是浅色：发光配方两套，判断靠量一次背景色。 */
   const surface = useSurface()
@@ -497,6 +696,59 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactNode {
    * 不说一声的话，用户会以为图被裁坏了——所以画布左下角给一句提示。
    */
   const [clamped, setClamped] = useState(false)
+
+  /** 分区带：Host 算好下发，画布只画。 */
+  const bands = props.bands ?? []
+  /** 主路径：从入口沿第一条出边走到底的那条线，其余边退成背景。 */
+  const primary = useMemo(() => primaryPathOf(sourceNodes, sourceEdges), [sourceNodes, sourceEdges])
+
+  /** 导出这件事有三态：静置、正在出图、上一次失败了。 */
+  const [exporting, setExporting] = useState<'idle' | 'busy' | 'failed'>('idle')
+  /**
+   * 把看到的这张图存成 PNG。
+   *
+   * 光栅化交给 `html-to-image`：它把视口这棵子树克隆进 foreignObject 再画进 canvas——
+   * 这正是「所见即所得」唯一靠谱的做法，自己拿 2D context 重画一遍必然和屏幕上有出入。
+   * 但克隆体里没有样式表，`var()` 会整条失效，所以出图前先把计算值钉成内联样式。
+   *
+   * 取景框按卡片的外接矩形算，所以导出的是**整张图**，而不是当前视口里露出来的那一块。
+   */
+  const handleExport = useCallback(() => {
+    const host = shell.current
+    if (host === null) return
+    const viewport = host.querySelector('.react-flow__viewport')
+    if (!(viewport instanceof HTMLElement)) return
+    setExporting('busy')
+    const box = exportBoxOf(sourceNodes, { width: NODE_WIDTH, height: NODE_HEIGHT })
+    const background = getComputedStyle(host).getPropertyValue('--dsw-alias-bg-layer-1').trim()
+    // 扁平图动辄 2900 宽：2 倍会到 5800px，聊天窗口和文档都吃不下，这种就出 1 倍。
+    const pixelRatio = box.width > 2000 ? 1 : 2
+    // 克隆体没有样式表：先把此刻的颜色与描边钉成内联样式，出完图再还原。
+    const restore = inlineVisuals(viewport)
+    void toPng(viewport, {
+      ...(background === '' ? {} : { backgroundColor: background }),
+      width: box.width,
+      height: box.height,
+      pixelRatio,
+      // 端点圆点是编辑时的抓手，出现在分享图里只会显得突兀。
+      filter: (node) => !(node instanceof Element && node.classList.contains('react-flow__handle')),
+      style: {
+        width: `${String(box.width)}px`,
+        height: `${String(box.height)}px`,
+        // 视口原来那套 translate/scale 一律作废：取景框左上角对准原点，按原始尺寸出图。
+        transform: `translate(${String(-box.x)}px, ${String(-box.y)}px)`,
+        transformOrigin: '0 0',
+      },
+    }).then((dataUrl) => {
+      const anchor = document.createElement('a')
+      anchor.href = dataUrl
+      anchor.download = exportFileName(title ?? '', new Date())
+      anchor.click()
+      setExporting('idle')
+    }, () => {
+      setExporting('failed')
+    }).finally(restore)
+  }, [sourceNodes, title])
 
   const signature = useMemo(() => canvasSignature(sourceNodes, sourceEdges, props.highlightEdge), [sourceNodes, sourceEdges, props.highlightEdge])
   const lastSignature = useRef('')
@@ -537,9 +789,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactNode {
       ...(edge.label === undefined ? {} : { label: edge.label }),
       className: `dsh-edge${edge.state === undefined ? '' : ` dsh-edge--${edge.state}`}`,
       data: { points: routes.get(edge.id) ?? [] },
-      style: edgeStyle(edge.state, edge.id === props.highlightEdge, edge.mode === 'fork'),
+      style: edgeStyle(edge.state, edge.id === props.highlightEdge, edge.mode === 'fork', primary.has(edge.id)),
     })))
-  }, [signature, sourceNodes, sourceEdges, selected, setFlowNodes, setFlowEdges])
+  }, [signature, sourceNodes, sourceEdges, selected, primary, setFlowNodes, setFlowEdges])
 
   /** 选中态跟着外部走（外部可能从属性面板反过来清掉选中）。 */
   useEffect(() => {
@@ -709,6 +961,45 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactNode {
         style={{ background: 'transparent' }}
       >
         <Background gap={16} size={1} color="var(--dsw-alias-border-l2)" />
+        {/* 分区带画在视口坐标系里：跟着缩放平移一起走，缩小时还看得出「哪儿是一段」。 */}
+        {bands.length === 0
+          ? null
+          : (
+            <ViewportPortal>
+              {bands.map(band => (
+                <div
+                  key={band.group}
+                  className="dsh-flow-band"
+                  style={{ left: band.x, top: band.y, width: band.width, height: band.height }}
+                >
+                  <span className="dsh-flow-band-label">{groupLabel(band.group)}</span>
+                </div>
+              ))}
+            </ViewportPortal>
+          )}
+        {/* 导出：把看到的这张图带走，贴进周报或发给同事时不用再截图。 */}
+        <Panel position="top-right" className="dsh-flow-export">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={exporting === 'busy'}
+            title={exporting === 'failed' ? '这张图没导出成功，再点一次试试' : '把这张图存成 PNG'}
+            onClick={handleExport}
+          >
+            {exporting === 'busy' ? '导出中…' : exporting === 'failed' ? '导出失败，重试' : '导出图片'}
+          </Button>
+        </Panel>
+        {/* 图例钉在屏幕上：形状的意思不跟着缩放变小，缩到看全图时它是唯一的说明书。 */}
+        <Panel position="bottom-center" className="dsh-flow-legend">
+          {SHAPE_LEGEND.map(item => (
+            <span key={item.shape} className="dsh-flow-legend-item">
+              <svg width={22} height={12} viewBox="0 0 22 12" aria-hidden="true">
+                <path className="dsh-flow-legend-shape" d={outlinePaths(item.shape, 20, 10)[0] ?? ''} transform="translate(1,1)" />
+              </svg>
+              {item.label}
+            </span>
+          ))}
+        </Panel>
         <Controls showInteractive={false} />
         <MiniMap
           pannable

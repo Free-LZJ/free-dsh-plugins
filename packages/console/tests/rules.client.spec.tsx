@@ -104,7 +104,7 @@ function engine(overrides: Partial<TriageSource> = {}) {
   const source: TriageSource = {
     rules,
     runs: async () => runs(),
-    flow: overrides.flow ?? (async () => ({ flows: [] })),
+    flow: overrides.flow ?? (async () => ({ flows: [], bands: {} })),
     nodeTypes: overrides.nodeTypes ?? (async () => []),
     saveFlowNode: overrides.saveFlowNode ?? (async () => ({ ok: true })),
     saveFlowParams: overrides.saveFlowParams ?? (async () => ({ ok: true })),

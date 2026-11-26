@@ -97,7 +97,7 @@ function engine(overrides: Partial<TriageSource> = {}) {
       unassigned: 0,
     }),
     runs: async () => [],
-    flow: async () => ({ flows: [EVENT_FLOW, SUB_FLOW] }),
+    flow: async () => ({ flows: [EVENT_FLOW, SUB_FLOW], bands: {} }),
     nodeTypes: async () => TYPES,
     saveFlowNode: async () => ({ ok: true }),
     saveFlowParams: async () => ({ ok: true }),
@@ -306,7 +306,7 @@ describe('删除', () => {
   it('点中一根线就能删掉它，也要确认一次', async () => {
     const cut: { from: string; index?: number }[] = []
     await draw(engine({
-      flow: async () => ({ flows: [CONFLICT_FLOW] }),
+      flow: async () => ({ flows: [CONFLICT_FLOW], bands: {} }),
       relinkFlowEdge: async (input) => { cut.push(input); return { ok: true } },
       moveFlowEdge: async () => ({ ok: true }),
     }).source)
@@ -336,7 +336,7 @@ describe('删除', () => {
 
 describe('冲突提示', () => {
   it('点一句警告就选中被挡住的那个分支', async () => {
-    await draw(engine({ flow: async () => ({ flows: [CONFLICT_FLOW] }) }).source)
+    await draw(engine({ flow: async () => ({ flows: [CONFLICT_FLOW], bands: {} }) }).source)
     fireEvent.click(screen.getByRole('button', { name: /永远不会命中/ }))
     await waitFor(() => {
       expect(document.querySelector('.react-flow__node.selected')?.getAttribute('data-id')).toBe('call-a')
@@ -374,7 +374,7 @@ describe('改条件', () => {
   it('保存成功后出声，并让冲突提示跟着重算', async () => {
     const saved: { from: string; index: number; when?: readonly unknown[] }[] = []
     await draw(engine({
-      flow: async () => ({ flows: [CONFLICT_FLOW] }),
+      flow: async () => ({ flows: [CONFLICT_FLOW], bands: {} }),
       saveFlowEdge: async (input) => { saved.push(input); return { ok: true } },
     }).source)
 
@@ -421,7 +421,7 @@ describe('调用方对账', () => {
         { id: 'end__0', type: 'end', pos: { x: 0, y: 200 } },
       ],
     }
-    await draw(engine({ flow: async () => ({ flows: [caller, target] }) }).source)
+    await draw(engine({ flow: async () => ({ flows: [caller, target], bands: {} }) }).source)
     pick('call-a')
 
     await waitFor(() => { expect(screen.getByText(/它调用的「推广归档」需要/)).toBeTruthy() })
@@ -450,7 +450,7 @@ describe('子工作流列表', () => {
       connector: 'mail',
       nodes: [{ id: 'b__0', type: 'markRead', config: { kind: 'markRead' } }],
     }
-    await draw(engine({ flow: async () => ({ flows: [EVENT_FLOW, withEnds, missing] }) }).source)
+    await draw(engine({ flow: async () => ({ flows: [EVENT_FLOW, withEnds, missing], bands: {} }) }).source)
     fireEvent.click(screen.getByRole('button', { name: /子工作流/ }))
 
     await waitFor(() => {
@@ -464,7 +464,7 @@ describe('子工作流列表', () => {
 describe('抬头摘要', () => {
   it('一行里说清节点数、连线数和冲突数', async () => {
     // CONFLICT_FLOW：4 节点、4 条边（trigger→route、route→catch-all、route→call-a）、1 处冲突。
-    await draw(engine({ flow: async () => ({ flows: [CONFLICT_FLOW] }) }).source)
+    await draw(engine({ flow: async () => ({ flows: [CONFLICT_FLOW], bands: {} }) }).source)
     await waitFor(() => { expect(screen.getByText(/4 个节点 · 3 条连线/)).toBeTruthy() })
     expect(screen.getByText(/1 处冲突/)).toBeTruthy()
   })
@@ -564,7 +564,7 @@ describe('入参表单', () => {
       },
     ]
     await draw(engine({
-      flow: async () => ({ flows: [withStart] }),
+      flow: async () => ({ flows: [withStart], bands: {} }),
       nodeTypes: async () => types,
       saveFlowNode: async (patch) => { saved.push(patch as unknown as Record<string, unknown>); return { ok: true } },
     }).source)
@@ -615,7 +615,7 @@ describe('冲突展开', () => {
         })),
       ],
     }
-    await draw(engine({ flow: async () => ({ flows: [crowded] }) }).source)
+    await draw(engine({ flow: async () => ({ flows: [crowded], bands: {} }) }).source)
 
     expect(screen.getAllByRole('button', { name: /同时命中/ })).toHaveLength(4)
     fireEvent.click(screen.getByRole('button', { name: /还有 6 处/ }))
@@ -658,7 +658,7 @@ describe('读得懂（中文名与简介）', () => {
   }
 
   const source = (overrides: Partial<TriageSource> = {}): TriageSource => engine({
-    flow: async () => ({ flows: [CALLER, PROMO] }),
+    flow: async () => ({ flows: [CALLER, PROMO], bands: {} }),
     ...overrides,
   }).source
 
