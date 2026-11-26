@@ -172,7 +172,7 @@ function bench(overrides: Partial<RulesEngine> = {}): Bench {
       engaged.tests.push(ref)
       return Promise.resolve({ ok: true, result: { ruleId: 'first', ruleName: '第一条', actions: [], reason: '命中第一条。', attempts: [] } })
     },
-    flowView: () => ({ flows: [] }),
+    flowView: () => ({ flows: [], bands: {} }),
     saveFlowNode: (input) => {
       engaged.flowSaves.push(input)
       return Promise.resolve({ ok: true })

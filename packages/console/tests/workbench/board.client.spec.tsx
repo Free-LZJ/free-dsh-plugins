@@ -141,7 +141,7 @@ function face(overrides: Partial<BoardFace> = {}): BoardFace {
     cancel: async () => ({ ok: true }),
     retry: async () => ({ ok: true }),
     openRules: () => {},
-    flow: async () => ({ flows: [], nodeTypes: [] }),
+    flow: async () => ({ flows: [], bands: {}, nodeTypes: [] }),
     canJumpTo: () => false,
     jumpTo: () => ({ ok: false }),
     ...overrides,

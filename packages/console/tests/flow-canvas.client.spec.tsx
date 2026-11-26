@@ -9,11 +9,25 @@
  * @module @free-dsh-plugins/dsh-console/tests/flow-canvas-client
  */
 
-import { describe, expect, it } from 'vitest'
-import { render } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
 import './support/dom-stubs.ts'
 import { NODE_SIZE } from '@free-lzj/dsh-decision'
-import { FlowCanvas, NODE_HEIGHT, NODE_WIDTH, READABLE_ZOOM, canvasSignature, type CanvasEdge, type CanvasNode } from '../src/client/flow-canvas.tsx'
+import {
+  FlowCanvas,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  READABLE_ZOOM,
+  canvasSignature,
+  groupLabel,
+  primaryPathOf,
+  type CanvasBand,
+  type CanvasEdge,
+  type CanvasNode,
+} from '../src/client/flow-canvas.tsx'
+
+/** 每个用例一张干净的画布：卡片是按 id 复用的，残留的旧卡会让查询拿到上一张。 */
+afterEach(() => { cleanup() })
 
 /** 一个节点；只写用例关心的字段。 */
 function node(over: Partial<CanvasNode> = {}): CanvasNode {
@@ -122,5 +136,121 @@ describe('试跑的点亮', () => {
     expect(lit).not.toBe(plain)
     // 同一条边再算一次还是同一个签名：不能每轮都逼画布重建。
     expect(canvasSignature(nodes, edges, 'a->b#0')).toBe(lit)
+  })
+})
+
+/**
+ * 形状：缩到全貌时颜色只剩色块，轮廓还认得出「这是入口、分支还是循环」。
+ *
+ * 回归点：卡片早先只有矩形一种形状，全貌视图下 14 个方块只有颜色深浅之差，
+ * 分支和动作在缩略图里长得一模一样。
+ */
+describe('节点形状', () => {
+  it('分支画成菱形，主轮廓单独有一条', () => {
+    render(<FlowCanvas nodes={[node({ id: 'a', type: 'if', group: 'control' })]} edges={[]} />)
+    const card = document.querySelector('.dsh-flow-card')
+    expect(card?.getAttribute('data-shape')).toBe('diamond')
+    expect(card?.querySelector('svg.dsh-flow-outline')).not.toBeNull()
+    // 底色画在 plate 上，描边画在 stroke 上：两笔分开，选中/发光才能只改描边。
+    expect(card?.querySelector('.dsh-flow-plate')).not.toBeNull()
+    expect(card?.querySelector('.dsh-flow-stroke')).not.toBeNull()
+  })
+
+  it('子流程是双框：内外两条轮廓', () => {
+    render(<FlowCanvas nodes={[node({ id: 'a', type: 'workflow', group: 'control' })]} edges={[]} />)
+    const card = document.querySelector('.dsh-flow-card')
+    expect(card?.getAttribute('data-shape')).toBe('double')
+    expect(card?.querySelectorAll('.dsh-flow-stroke').length).toBe(2)
+  })
+
+  it('内容压在轮廓之上——轮廓是绝对定位的 SVG，静态内容会被它整个盖掉', () => {
+    render(<FlowCanvas nodes={[node({ id: 'a', type: 'workflow', group: 'control' })]} edges={[]} />)
+    const body = document.querySelector('.dsh-flow-body')
+    // 回归点：内容层早先是 static，深色 plate 一填就把标题和 detail 遮死，
+    // 画布上只剩一个空形状——而且 textContent 还在，查 DOM 看不出问题。
+    expect((body as HTMLElement | null)?.style.position).toBe('relative')
+  })
+
+  it('动作节点还是方块', () => {
+    render(<FlowCanvas nodes={[node({ id: 'a', type: 'mail', group: 'action' })]} edges={[]} />)
+    expect(document.querySelector('.dsh-flow-card')?.getAttribute('data-shape')).toBe('rect')
+  })
+
+  it('有副作用的节点在标题前竖一根线——不再是贴边那条，贴边的会被形状裁掉', () => {
+    const { unmount } = render(<FlowCanvas nodes={[node({ id: 'a', sideEffect: true })]} edges={[]} />)
+    expect(document.querySelector('.dsh-flow-mark')).not.toBeNull()
+    unmount()
+    render(<FlowCanvas nodes={[node({ id: 'b', sideEffect: false })]} edges={[]} />)
+    expect(document.querySelector('.dsh-flow-mark')).toBeNull()
+  })
+})
+
+/** 分区带：一伙人站在一起，比逐格读标题更快看懂一张图。 */
+describe('分区带', () => {
+  it('图上给了带就画出来，并标上分组名', () => {
+    const bands: readonly CanvasBand[] = [{ group: 'trigger', x: 0, y: 0, width: 400, height: 200 }]
+    render(<FlowCanvas nodes={[node({ id: 'a' })]} edges={[]} bands={bands} />)
+    const band = document.querySelector('.dsh-flow-band')
+    expect(band).not.toBeNull()
+    expect(band?.textContent).toBe('触发')
+    expect((band as HTMLElement).style.width).toBe('400px')
+  })
+
+  it('没给带就一条都不画——没有分组的图不该凭空多出灰框', () => {
+    render(<FlowCanvas nodes={[node({ id: 'a' })]} edges={[]} />)
+    expect(document.querySelector('.dsh-flow-band')).toBeNull()
+  })
+
+  it('分组名认得三种，其它原样写出来', () => {
+    expect([groupLabel('trigger'), groupLabel('control'), groupLabel('action')]).toEqual(['触发', '控制', '动作'])
+    expect(groupLabel('custom')).toBe('custom')
+  })
+})
+
+describe('形状图例', () => {
+  it('五种形状都在图例里，且都带轮廓示例', () => {
+    render(<FlowCanvas nodes={[node({ id: 'a' })]} edges={[]} />)
+    const items = [...document.querySelectorAll('.dsh-flow-legend-item')]
+    expect(items).toHaveLength(5)
+    for (const item of items) expect(item.querySelector('svg path')?.getAttribute('d') ?? '').toContain('M')
+    expect(items.map((item) => item.textContent)).toEqual(['入口', '分支', '循环', '子流程', '动作'])
+  })
+})
+
+/** 导出：把看到的这张图带走，贴进周报或发给同事时不用再截图。 */
+describe('导出图片', () => {
+  it('画布上有导出按钮，静置时写着「导出图片」', () => {
+    render(<FlowCanvas nodes={[node({ id: 'a' })]} edges={[]} />)
+    expect(screen.getByRole('button', { name: '导出图片' })).toBeTruthy()
+  })
+})
+
+/** 主路径：一条图里读者最该顺着看的那条线。 */
+describe('primaryPathOf', () => {
+  const chain = (specs: readonly (readonly [string, string])[]): CanvasEdge[] =>
+    specs.map(([from, to], index) => ({ id: `${from}->${to}#${String(index)}`, from, to }))
+
+  it('从触发器沿第一条出边走到底', () => {
+    const nodes = [node({ id: 'a' }), node({ id: 'b', x: 320 }), node({ id: 'c', x: 640 })]
+    const edges = chain([['a', 'b'], ['b', 'c']])
+    expect([...primaryPathOf(nodes, edges)].sort()).toEqual(edges.map((edge) => edge.id).sort())
+  })
+
+  it('分叉只跟第一条出边：主路径是一条线，不是一张网', () => {
+    const nodes = [node({ id: 'a' }), node({ id: 'b', x: 320 }), node({ id: 'c', x: 320, y: 200 })]
+    const edges = chain([['a', 'b'], ['a', 'c']])
+    expect([...primaryPathOf(nodes, edges)]).toEqual([edges[0]?.id])
+  })
+
+  it('没有触发器时从入度为 0 的节点起步', () => {
+    const nodes = [node({ id: 'a', group: 'action' }), node({ id: 'b', group: 'action', x: 320 })]
+    const edges = chain([['a', 'b']])
+    expect([...primaryPathOf(nodes, edges)]).toEqual([edges[0]?.id])
+  })
+
+  it('环里不会转不停', () => {
+    const nodes = [node({ id: 'a' }), node({ id: 'b', x: 320 })]
+    const edges = chain([['a', 'b'], ['b', 'a']])
+    expect(primaryPathOf(nodes, edges).size).toBeLessThanOrEqual(2)
   })
 })

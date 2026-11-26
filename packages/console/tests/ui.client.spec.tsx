@@ -216,7 +216,7 @@ function shellFace(
         undo: async () => ({ ok: true }),
     acknowledge: async () => ({ ok: true }),
         testRun: async () => ({ ok: true as const, result: { ruleId: '(none)', ruleName: '没有规则命中', actions: [], reason: '试跑' } }),
-    flow: async () => ({ flows: [] }),
+    flow: async () => ({ flows: [], bands: {} }),
     nodeTypes: async () => [],
     saveFlowNode: async () => ({ ok: true }),
     saveFlowParams: async () => ({ ok: true }),
@@ -472,7 +472,7 @@ describe('the workbench on screen', () => {
       cancel: async () => ({ ok: true }),
       retry: async () => ({ ok: true }),
       openRules: () => {},
-      flow: async () => ({ flows: [], nodeTypes: [] }),
+      flow: async () => ({ flows: [], bands: {}, nodeTypes: [] }),
       canJumpTo: () => false,
       jumpTo: () => ({ ok: false }),
     } satisfies BoardFace

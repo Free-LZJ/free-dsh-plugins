@@ -1,7 +1,7 @@
 /** * 编排视图：左边画布，右边属性面板。 * * 它只管「看见图」和「改一个节点」——**结构编辑（增删节点、连线）还没做**，所以这一版 * 的定位是：能看懂现在是什么样、能改每个节点填什么、能挪位置。比只读树多说了一半， * 但没到「从零画一张流程」。 * * 保存是**按节点**的：拖完一个节点只发那一个节点的坐标，不会把整张图交上去覆盖别人的改动。 * * @module @free-lzj/dsh-console/client/flow-view */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { FlowCanvas, type CanvasEdge, type CanvasNode } from './flow-canvas.tsx'
+import { FlowCanvas, groupLabel, type CanvasBand, type CanvasEdge, type CanvasNode } from './flow-canvas.tsx'
 import { ConditionEditor, conditionIssues } from './condition-editor.tsx'
 import type { LayoutAlign, LayoutDirection, LayoutStrategy } from '@free-lzj/dsh-decision'
 import { detectConflicts } from './flow-conflicts.ts'
@@ -153,12 +153,6 @@ function formatRecordData(data: Readonly<Record<string, unknown>>): string {
   return text.length > 4000 ? text.slice(0, 4000) + '\n…（已截断）' : text
 }
 
-function groupLabel(group: string): string {
-  if (group === 'trigger') return '触发'
-  if (group === 'control') return '控制'
-  if (group === 'action') return '动作'
-  return group
-}
 /** 节点第二行说明：节点自己的 `desc` → 被调用工作流的 `description`。 */
 function nodeDesc(node: TriageFlowNode, workflowOf: ReadonlyMap<string, TriageFlow>): string | undefined {
   return node.desc ?? referencedWorkflow(node, workflowOf)?.description
@@ -494,6 +488,8 @@ export interface FlowViewProps {
 /** * 编排视图。 * @param props - 数据源。 * @returns 画布与属性面板。 */
 export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn }: FlowViewProps): ReactNode {
   const [flows, setFlows] = useState<readonly TriageFlow[]>([])
+  /** 每张图的分区带：Host 按分组算好，键是图 id。 */
+  const [bands, setBands] = useState<Readonly<Record<string, readonly CanvasBand[]>>>({})
   const [types, setTypes] = useState<readonly TriageNodeType[]>([])
   const [error, setError] = useState('')
   const [failure, setFailure] = useState('')
@@ -619,6 +615,7 @@ export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn
           return byGlobal !== 0 ? byGlobal : left.name.localeCompare(right.name)
         }),
       )
+      setBands(graph.bands)
       setTypes(catalogue)
       setError(graph.error ?? '')
       setLoading(false)
@@ -2205,6 +2202,8 @@ export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn
             fullscreen={full}
             height={canvasHeight}
             highlightEdge={dryEdgeId}
+            title={flow?.name}
+            bands={flow === undefined ? undefined : bands[flow.id]}
             nodes={canvasNodes}
             edges={canvas.edges}
             selected={selected}

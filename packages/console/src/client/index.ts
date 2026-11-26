@@ -220,7 +220,7 @@ export function apply(ctx: ClientContext): void {
      */
     flow: async () => {
       const [graph, nodeTypes] = await Promise.all([triage.flow(), triage.nodeTypes()])
-      return { flows: graph.flows, nodeTypes, ...(graph.error === undefined ? {} : { error: graph.error }) }
+      return { flows: graph.flows, bands: graph.bands, nodeTypes, ...(graph.error === undefined ? {} : { error: graph.error }) }
     },
     canJumpTo: (target) => registry.findTaskOpener(target) !== undefined,
     /** 切到认领它的面板，再让它自己定位那条记录（邮件面板按 `mail:...` 找那封信）。 */

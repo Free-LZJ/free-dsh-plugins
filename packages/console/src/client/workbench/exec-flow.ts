@@ -16,7 +16,7 @@
  */
 
 import type { Task, TaskNodeRecord } from '../../protocol.ts'
-import type { CanvasEdge, CanvasNode } from '../flow-canvas.tsx'
+import type { CanvasBand, CanvasEdge, CanvasNode } from '../flow-canvas.tsx'
 import { NODE_HEIGHT, NODE_WIDTH } from '../flow-canvas.tsx'
 import { toCanvas } from '../flow-view.tsx'
 import type { TriageFlow, TriageNodeType } from '../rules.tsx'
@@ -151,6 +151,8 @@ export function flowIdsOf(task: Task, flows: readonly TriageFlow[]): string[] {
 export interface FlatGraph {
   readonly nodes: readonly CanvasNode[]
   readonly edges: readonly CanvasEdge[]
+  /** 每张图的分区带，已平移到它在该图里的位置。 */
+  readonly bands: readonly CanvasBand[]
   /** 主图 id：详情里要区分「这格属于哪张图」。 */
   readonly primary: string
 }
@@ -194,6 +196,7 @@ export function flatRunGraphOf(
   task: Task,
   flows: readonly TriageFlow[],
   nodeTypes: readonly TriageNodeType[],
+  bands: Readonly<Record<string, readonly CanvasBand[]>>,
 ): FlatGraph | undefined {
   const byId = new Map(flows.map(flow => [flow.id, flow]))
   const types = new Map(nodeTypes.map(type => [type.type, type]))
@@ -203,6 +206,8 @@ export function flatRunGraphOf(
 
   const nodes: CanvasNode[] = []
   const edges: CanvasEdge[] = []
+  /** 分区带跟着各自的图平移：带是「这几张是一伙的」，挪了位置的节点还得在带里。 */
+  const flatBands: CanvasBand[] = []
   /** 扁平 id → 原来的节点，用来给父节点找子图入口。 */
   const flatOf = new Map<string, string>()
   const canvasOf = new Map<string, { nodes: CanvasNode[]; edges: CanvasEdge[] }>()
@@ -243,6 +248,9 @@ export function flatRunGraphOf(
         ...(state === undefined ? {} : { state }),
       })
     }
+    for (const band of bands[id] ?? []) {
+      flatBands.push({ ...band, x: band.x + dx, y: band.y + dy })
+    }
     if (id !== primary) cursorY += boundsOf(canvas.nodes).height + GAP_Y
   }
 
@@ -264,7 +272,7 @@ export function flatRunGraphOf(
     edges.push({ id: `bridge#${from}->${to}`, from, to, label: flow.name, mode: 'fork' })
   }
 
-  return { nodes, edges, primary }
+  return { nodes, edges, bands: flatBands, primary }
 }
 
 /** 一条边走过没有：为了让整条路径发光，得把节点状态搬到边上。 */
