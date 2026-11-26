@@ -55,7 +55,7 @@ export function rulesHome(dshHome: string): string {
  */
 export type RulesEngine = Pick<
   TaskEngine,
-  | 'rules' | 'setEnabled' | 'setConditionValues' | 'movePriority' | 'listRuns' | 'undo' | 'acknowledge' | 'test'
+  | 'rules' | 'setEnabled' | 'setConditionValues' | 'movePriority' | 'listRuns' | 'cancel' | 'close' | 'reopen' | 'test'
   | 'flowView' | 'nodeTypes' | 'saveFlowNode' | 'saveFlowParams' | 'addFlowNode' | 'removeFlowNode' | 'relinkFlowEdge' | 'moveFlowEdge' | 'addFlowEdge' | 'saveFlowEdge' | 'addRule' | 'autoLayout' | 'addFlowScaffold' | 'scaffoldFlows' | 'addWorkflow'
   // 画布要实时，靠这里订阅；路由本身不挑内容，只推「变了」。
   | 'subscribe'
@@ -456,20 +456,25 @@ export function registerRulesRoutes(ctx: Context, host: RulesRouteHost): void {
       return { ok: true, command: async engine => await engine.movePriority(ruleId, direction) }
     })
 
-    registerWrite(RULES_UNDO_PATH, 'undoing a hit', (body) => {
+    registerWrite(RULES_UNDO_PATH, 'cancelling a hit', (body) => {
       const runId = textOf(body, 'runId')
       if (runId === undefined) return { ok: false, error: 'runId must not be empty' }
-      return { ok: true, command: async engine => await engine.undo(runId) }
+      // 这一页把一条命中记录的 id 直接复用成任务 id（见 toRunView），所以「撤销」
+      // 落到任务引擎就是「取消这一轮」。
+      return { ok: true, command: async engine => await engine.cancel(runId) }
     })
 
     registerWrite(RULES_ACK_PATH, 'acknowledging a hit', (body) => {
       const runId = textOf(body, 'runId')
       if (runId === undefined) return { ok: false, error: 'runId must not be empty' }
       // 只认显式的 false 为「取消标记」，其余一律当作标记：一个手抖打成 null 的请求
-      // 不该把一条人刚收起来的记录又弹回待办。
+      // 不该把一条人刚收起来的记录又弹回待办。收掉是 handling.closed，放回是 unseen。
       const raw = (body ?? {}) as Record<string, unknown>
       const acknowledged = raw['acknowledged'] !== false
-      return { ok: true, command: async engine => await engine.acknowledge(runId, acknowledged) }
+      return {
+        ok: true,
+        command: async engine => acknowledged ? await engine.close(runId) : await engine.reopen(runId),
+      }
     })
 
     // 试跑成功时回答的是试跑结果本身，不是 `{ ok: true }`，所以不走上面那个包装。
@@ -513,6 +518,22 @@ export function registerRulesRoutes(ctx: Context, host: RulesRouteHost): void {
  * @param task - 一个任务。
  * @returns 旧前端认识的记录。
  */
+/**
+ * 把一条任务现在的相位折成旧页面认识的字符串。
+ * @param phase - 任务这一轮的相位。
+ * @returns 旧 `RunStatus` 里的一个值。
+ */
+function legacyStatusOf(phase: Task['phase']): string {
+  if (phase.phase === 'queued' || phase.phase === 'running') return 'running'
+  if (phase.phase === 'waiting') return 'suspended'
+  switch (phase.outcome.kind) {
+    case 'succeeded': return 'done'
+    case 'skipped': return 'skipped'
+    case 'abandoned': return 'undone'
+    case 'failed': return 'failed'
+  }
+}
+
 function toRunView(task: Task): Record<string, unknown> {
   const rule = task.nodes.find(node => node.kind === 'rule')
   const classify = task.nodes.find(node => node.kind === 'classify')
@@ -572,11 +593,13 @@ function toRunView(task: Task): Record<string, unknown> {
      * 画布也据此只标自己那张图里跑过的方块。
      */
     flows: [...new Set(task.nodes.map(node => node.flowId).filter((id): id is string => id !== undefined))],
-    status: task.status,
+    // 过渡投影：这一页还按旧的 run 形状画，所以把两轴折回它认的那几个字符串。
+    // 真相只有一份（任务链），这个函数不改状态，前端切到 TaskState 之后整段可删。
+    status: legacyStatusOf(task.phase),
     // 跑到哪了：画布靠 running 点亮正在跑的方块，靠 ready 知道下一步是谁。
     ...(task.progress === undefined ? {} : { progress: task.progress }),
     ...(task.undoableUntil === undefined ? {} : { undoableUntil: task.undoableUntil }),
-    ...(task.acknowledged === true ? { acknowledged: true } : {}),
+    ...(task.handling.kind === 'closed' ? { acknowledged: true } : {}),
   }
 }
 

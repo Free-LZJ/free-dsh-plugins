@@ -14,7 +14,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   ChannelInfo, ConsoleLogEntry, ConsoleNoticeRecord, ConsoleView, RunningSession,
@@ -153,6 +153,12 @@ function shellFace(
     /** 点击过的 (条目 id, 动作 id)。 */
     acted: [] as string[],
     dismissed: [] as string[],
+    /** 被记成已读的条目 id。 */
+    seen: [] as string[],
+    /** 「全部标为已读」被点了几次。 */
+    seenAll: 0,
+    /** 从详情跳过去源的条目 id。 */
+    opened: [] as string[],
   }
   const views = viewStore(options.view ?? 'board')
   const openOutcome = options.openOutcome ?? { ok: true }
@@ -188,6 +194,12 @@ function shellFace(
       },
       dismissItem: async (id: string) => {
         calls.dismissed.push(id)
+        return { ok: true }
+      },
+      markSeen: (id: string) => { calls.seen.push(id) },
+      markAllSeen: () => { calls.seenAll += 1 },
+      openNotice: (notice: ConsoleNoticeRecord) => {
+        calls.opened.push(notice.id)
         return { ok: true }
       },
       liveNotices: () => [],
@@ -453,12 +465,11 @@ describe('the workbench on screen', () => {
     const { face } = shellFace([])
     const boards = {
       tasks: () => [],
-      running: () => [],
-      rhythm: () => 'immediate' as const,
-      setRhythm: () => {},
-      rhythmMs: () => 0,
-      undo: async () => ({ ok: true }),
-      acknowledge: async () => ({ ok: true }),
+      markSeen: async () => ({ ok: true }),
+      snooze: async () => ({ ok: true }),
+      close: async () => ({ ok: true }),
+      reopen: async () => ({ ok: true }),
+      cancel: async () => ({ ok: true }),
       retry: async () => ({ ok: true }),
       openRules: () => {},
       flow: async () => ({ flows: [], nodeTypes: [] }),
@@ -564,9 +575,10 @@ describe('the workbench on screen', () => {
     const { face, calls } = shellFace([row('mail', '邮件')], [item])
     render(<ConsoleShell {...face} />)
     fireEvent.click(screen.getByRole('button', { name: t('noticeBadge', { count: 1 }) }))
-    // 同一个条目现在会在两处出现（首页的注意力队列、通知面板），所以按面板作用域查。
+    // 列表只放摘要；动作在详情里，所以先点开那一行。
     const panel = screen.getByRole('dialog')
-    fireEvent.click(within(panel).getByRole('button', { name: '执行' }))
+    fireEvent.click(within(panel).getByText('建议归档这封推广邮件'))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '执行' }))
     // 页面不认识动作的含义，只把 (条目 id, 动作 id) 交出去。
     expect(calls.acted).toEqual(['run-1:apply'])
   })
@@ -593,10 +605,47 @@ describe('the workbench on screen', () => {
     fireEvent.click(screen.getByRole('button', { name: t('noticeBadge', { count: 1 }) }))
 
     const panel = screen.getByRole('dialog')
-    fireEvent.click(within(panel).getByRole('button', { name: t('noticeDismiss') }))
+    fireEvent.click(within(panel).getByText('要处理一下'))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: t('noticeDismiss') }))
     expect(calls.dismissed).toEqual(['run-2'])
-    // 已处理的条目不画动作按钮，只标一个状态（两处都会标，所以用 getAllByText）。
-    expect(screen.getAllByText(t('noticeDone')).length).toBeGreaterThan(0)
+    // 动作被收下之后详情自己关掉，回到列表：留在弹层上会让人不知道下一步该看什么。
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    fireEvent.click(screen.getByRole('button', { name: t('noticeBadge', { count: 1 }) }))
+    // 已处理的条目不画动作按钮，只标一个状态。
+    expect(within(screen.getByRole('dialog')).getAllByText(t('noticeDone')).length).toBeGreaterThan(0)
+  })
+
+  it('opens a notice\'s source from the detail, and counts it as read on the way in', async () => {
+    const item: ConsoleNoticeRecord = {
+      id: 'run-4',
+      title: '邮件规则命中了',
+      createdAt: 10,
+      delivered: [],
+      state: 'new',
+      kind: 'mail',
+      link: 'https://example.com/mail/1',
+    }
+    const { face, calls } = shellFace([row('mail', '邮件')], [item])
+    render(<ConsoleShell {...face} />)
+    fireEvent.click(screen.getByRole('button', { name: t('noticeBadge', { count: 1 }) }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('邮件规则命中了'))
+    // 看过就是看过：详情一打开就记上，不必等用户再点「标为已读」。
+    await waitFor(() => { expect(calls.seen).toEqual(['run-4']) })
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: t('jumpToSource') }))
+    // 页面把「去哪儿」的判断交给注入的 openNotice：详情只负责把这一下交回去。
+    expect(calls.opened).toEqual(['run-4'])
+  })
+
+  it('marks every unread notice as read from the panel footer', () => {
+    const first: ConsoleNoticeRecord = { id: 'run-5', title: '一条', createdAt: 10, delivered: [], state: 'new' }
+    const second: ConsoleNoticeRecord = { id: 'run-6', title: '两条', createdAt: 20, delivered: [], state: 'new' }
+    const { face, calls } = shellFace([row('mail', '邮件')], [first, second])
+    render(<ConsoleShell {...face} />)
+    fireEvent.click(screen.getByRole('button', { name: t('noticeBadge', { count: 2 }) }))
+    const panel = screen.getByRole('dialog')
+    expect(within(panel).getByText(t('noticeUnreadCount', { count: 2 }))).toBeDefined()
+    fireEvent.click(within(panel).getByRole('button', { name: t('noticeMarkAllSeen') }))
+    expect(calls.seenAll).toBe(1)
   })
 
   it('portals the notice panel out of the header, on the shared fixed frame', () => {

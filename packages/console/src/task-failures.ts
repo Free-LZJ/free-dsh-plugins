@@ -38,7 +38,12 @@ export interface TaskFailureWatch {
 
 /** 一条任务「失败过」的身份：重跑是新一轮，该再喊一次。 */
 function failureKey(task: Task): string {
-  return `${task.id}@${task.runId ?? ''}`
+  return `${task.id}@${task.activeRunId ?? ''}`
+}
+
+/** 这一轮是不是以失败收场。 */
+function isFailed(task: Task): boolean {
+  return task.phase.phase === 'settled' && task.phase.outcome.kind === 'failed'
 }
 
 /** 这一格的记录算不算当前轮：没有 `runId` 的（触发器那一格）一律算。 */
@@ -55,7 +60,7 @@ function inRun(node: TaskNodeRecord, runId: string | undefined): boolean {
 function failedNode(task: Task): TaskNodeRecord | undefined {
   for (let index = task.nodes.length - 1; index >= 0; index -= 1) {
     const node = task.nodes[index]
-    if (node === undefined || node.ok || !inRun(node, task.runId)) continue
+    if (node === undefined || node.ok || !inRun(node, task.activeRunId)) continue
     return node
   }
   return undefined
@@ -65,7 +70,7 @@ function failedNode(task: Task): TaskNodeRecord | undefined {
 function sessionOf(task: Task): string | undefined {
   for (let index = task.nodes.length - 1; index >= 0; index -= 1) {
     const node = task.nodes[index]
-    if (node === undefined || node.sessionId === undefined || !inRun(node, task.runId)) continue
+    if (node === undefined || node.sessionId === undefined || !inRun(node, task.activeRunId)) continue
     return node.sessionId
   }
   return undefined
@@ -108,7 +113,7 @@ export function watchTaskFailures(options: TaskFailureWatch): () => void {
   /** 正在投递的，挡住同一轮的第二次 bump。 */
   const sending = new Set<string>()
   for (const task of options.view().tasks) {
-    if (task.status === 'failed') seen.add(failureKey(task))
+    if (isFailed(task)) seen.add(failureKey(task))
   }
   const shout = (task: Task): void => {
     const key = failureKey(task)
@@ -127,7 +132,7 @@ export function watchTaskFailures(options: TaskFailureWatch): () => void {
   }
   return options.subscribe(state => {
     for (const task of state.tasks) {
-      if (task.status === 'failed') shout(task)
+      if (isFailed(task)) shout(task)
     }
   })
 }

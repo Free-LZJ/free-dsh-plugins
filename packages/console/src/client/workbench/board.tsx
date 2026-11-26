@@ -15,10 +15,18 @@
  * more: the old `chain.ts` guessed by string similarity, and a guess is exactly
  * what the user was looking at when they said the board was wrong.
  *
- * **Three zones.** `todo` (waiting on a human: a failed action, a suggestion, or
- * a task inside its archive window), `running` (a session it opened is alive
- * right now), `archived` (done and out of the way). The archive rhythm is a
- * preference, not a data lifetime: the record stays in `runs.json` either way.
+ * **Four seats, two axes.** The engine writes `phase` (queued / running / waiting /
+ * settled); only a human writes `handling` (unseen / seen / snoozed / closed). A
+ * card's seat is derived from those two — never from `progress`, and never from
+ * "some session happens to be alive":
+ *
+ * - 要我处理 (`act`): waiting on a human, or settled in a way only a human can
+ *   unblock (a config / input failure);
+ * - 在途 (`live`): queued, running, or waiting on anything other than a human;
+ * - 待一看 (`fresh`): settled, and not looked at yet;
+ * - 已收 (`done`): handled, or looked at with nothing left for a human to do.
+ *
+ * A snooze is not a fifth seat: it parks the card out of every column until due.
  *
  * @module @free-dsh-plugins/dsh-console/client/workbench/board
  */
@@ -30,7 +38,7 @@ import {
   Pill, StateDot, Tag, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  ArchiveRhythm, ConsoleNoticeRecord, Task, TaskJump, TaskNodeRecord, TaskProgress, WorkbenchColumn, WorkbenchState,
+  FailureKind, Handling, Task, TaskJump, TaskNodeRecord, TaskProgress, Wait, WorkbenchState,
 } from '../../protocol.ts'
 import { FlowCanvas, OVERVIEW_ZOOM } from '../flow-canvas.tsx'
 import type { Translate } from '../locales.ts'
@@ -42,39 +50,35 @@ import {
 } from './exec-flow.ts'
 import type { FlowMark, FlowScope, NodeDefinition } from './exec-flow.ts'
 
+/** 一次写操作的回执：成功且无话可说时只有 `ok`。 */
+export interface ActionResult {
+  readonly ok: boolean
+  readonly message?: string
+}
+
 /**
- * 旧看板的面：卡片、会话、连接器。
+ * 旧看板的面：只给「读一眼」的两个视图用。
  *
- * 看板自己已经不渲染卡片了——链路来自引擎的命中记录，那是它亲手写下的证据，
- * 比按标题猜出来的分组可信。但连接器页与聚焦页仍在读这份快照：它们问的是
- * 「哪些连接器可用」「这台机器上跑着什么」，与链路无关，也就不必换数据源。
+ * 看板自己读 {@link BoardFace}——那是任务链，Host 折好的一份。但连接器页问
+ * 「哪些连接器可用」、聚焦页问「这台机器上跑着什么」，问的都与链路无关，读同一份
+ * 快照就够，不必把任务模型摊给它们。
  */
 export interface WorkbenchFace {
-  /** Selector hook over the board state. */
+  /** Selector hook over the board state (tasks + connectors). */
   readonly useBoard: SnapshotSelectorHook<WorkbenchState | undefined>
-  /** Selector hook over the workbench items. */
-  readonly useNotices: SnapshotSelectorHook<readonly ConsoleNoticeRecord[]>
-  readonly dispatch: (cardId: string, executor?: string) => Promise<boolean>
-  readonly move: (cardId: string, column: WorkbenchColumn) => Promise<boolean>
-  readonly interrupt: (sessionId: string, text: string) => Promise<boolean>
-  readonly pause: (sessionId: string) => Promise<boolean>
-  readonly resume: (sessionId: string) => Promise<boolean>
-  readonly end: (sessionId: string) => Promise<boolean>
-  readonly confirm: (cardId: string) => Promise<boolean>
-  readonly detach: (cardId: string) => Promise<boolean>
   /**
    * 打开或关掉一个连接器的规则参与。
    *
    * 可选：一个没有任务引擎的部署（或更旧的宿主）没有这个动作，连接器页据此把开关
    * 画成锁住的，而不是给一个点了没反应的按钮。
    */
-  readonly setConnector?: (id: string, enabled: boolean) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  readonly setConnector?: (id: string, enabled: boolean) => Promise<ActionResult>
 }
 
 /* ─────────────────────────────── 数据类型 ─────────────────────────────── */
 
-/** Which zone a task sits in. */
-export type TaskZone = 'todo' | 'running' | 'archived'
+/** Which seat a task occupies on the board. */
+export type TaskZone = 'act' | 'live' | 'fresh' | 'done'
 
 /** One step of a chain, already worded. */
 export interface ChainStep {
@@ -99,13 +103,13 @@ export interface ChainStep {
   /** Present on a `session` step: the conversation this task opened. */
   readonly sessionId?: string
   /** 失败的性质；页面据此给出「去改规则」或「再试一次」。 */
-  readonly failure?: RunFailure
+  readonly failure?: FailureKind
   /** 这一步的产出（引擎落下的结构化证据）；点开才看得见。 */
   readonly data?: Readonly<Record<string, unknown>>
 }
 
-/** The three kinds of failure, mirrored from the decision core. */
-export type RunFailure = 'config' | 'transient' | 'fatal'
+/** 失败的性质就是核心的那个枚举：这里只 re-export，不另立一套。 */
+export type RunFailure = FailureKind
 
 /**
  * 人还能对一次失败做什么。
@@ -132,14 +136,16 @@ export interface TaskChain {
   readonly label: string
   /** Epoch ms of the newest activity. */
   readonly updatedAt: number
-  /** True when any run in the task ended with a failed action. */
+  /** 这一轮是不是以失败收场。 */
   readonly failed: boolean
-  /** 第一个失败的步骤是什么性质；没有失败时 undefined。 */
-  readonly failure?: RunFailure
+  /** 失败的性质；只有 `failed` 时有，由引擎写，页面不猜。 */
+  readonly failure?: FailureKind
   /** 人还能做什么：改配置、重试、还是只能承认它。 */
   readonly remedy: Remedy
-  /** 人已经说过「这条我看到了」。 */
-  readonly acknowledged: boolean
+  /** 这一轮怎么收场的；归档区按它分组。 */
+  readonly outcome: 'succeeded' | 'skipped' | 'abandoned' | 'failed' | 'unsettled'
+  /** 正在等什么；只有 `waiting` 时有，卡片上直说在等谁。 */
+  readonly wait?: Wait
   /** 这一轮跑到哪了；没有进度（旧记录、已跑完）时不传。 */
   readonly progress?: TaskProgress
 }
@@ -262,13 +268,58 @@ function labelOf(task: Task): string {
  * @param failure - the kind the engine recorded, when it recorded one.
  * @returns what the page may offer.
  */
-export function remedyOf(failure: RunFailure | undefined): Remedy {
+export function remedyOf(failure: FailureKind | undefined): Remedy {
   switch (failure) {
-    case 'config': return 'fix-config'
-    case 'transient': return 'retry'
+    // 配置错与缺信息都不是「再跑一遍」能好的：前者要改事件流，后者要人补上。
+    case 'config': case 'input': return 'fix-config'
+    case 'transient': case 'internal': return 'retry'
     // 没标性质的失败按「只能承认」处理：给一个点不动的按钮比不给更糟。
     default: return 'none'
   }
+}
+
+/**
+ * 人这一侧的处理状态，把 `snoozed` 折进三态。
+ *
+ * 推迟不是第五种处理：没到点的先离开所有列，到点自动回到「没看过」，于是它会被
+ * 重新分到「要我处理」或「待一看」。这样列数不随处理方式增长，到点也不必有人提醒。
+ * @param task - one task.
+ * @param now - the reading moment.
+ * @returns closed / seen / unseen.
+ */
+function handlingOf(task: Task, now: number): 'unseen' | 'seen' | 'closed' {
+  const handling: Handling = task.handling
+  switch (handling.kind) {
+    case 'closed': return 'closed'
+    case 'seen': return 'seen'
+    case 'snoozed': return Date.parse(handling.until) > now ? 'closed' : 'unseen'
+    default: return 'unseen'
+  }
+}
+
+/**
+ * 这条任务该坐哪一列。
+ *
+ * **在途优先**：还在跑的任务永远进「在途」，不看人有没有收起过它——否则人收起一次，
+ * 后面重试跑起来的东西就再也不出现了，那正是「运行中的几乎看不到」的老病根。
+ * 收场之后才轮到处不处理：配置/缺信息这类只有人能解开的失败回到「要我处理」，其余
+ * 没看过的进「待一看」，看过的进「已收」。
+ * @param task - one task.
+ * @param now - the reading moment, so a due snooze is back on the board.
+ * @returns the seat.
+ */
+export function zoneOf(task: Task, now: number): TaskZone {
+  const phase = task.phase
+  if (phase.phase !== 'settled') {
+    return phase.phase === 'waiting' && phase.wait.on === 'human' ? 'act' : 'live'
+  }
+  const handling = handlingOf(task, now)
+  if (handling === 'closed') return 'done'
+  const outcome = phase.outcome
+  if (outcome.kind === 'failed' && (outcome.failure.kind === 'config' || outcome.failure.kind === 'input')) {
+    return 'act'
+  }
+  return handling === 'unseen' ? 'fresh' : 'done'
 }
 
 /** 归档可以按哪个维度分组。 */
@@ -336,14 +387,18 @@ export function groupArchived(
   }
   for (const task of tasks) {
     switch (dimension) {
-      case 'outcome':
-        put(
-          task.failed ? 'failed' : task.acknowledged ? 'dismissed' : 'done',
-          task.failed ? t('archiveFailed') : task.acknowledged ? t('archiveDismissed') : t('archiveDone'),
-          task.failed ? 0 : task.acknowledged ? 1 : 2,
-          task,
-        )
+      case 'outcome': {
+        // 按这一轮怎么收场分组；「推迟」不是结局，它不在这里出现。
+        const bucket = task.outcome === 'failed'
+          ? { key: 'failed', label: t('archiveFailed'), rank: 0 }
+          : task.outcome === 'abandoned'
+            ? { key: 'abandoned', label: t('archiveAbandoned'), rank: 1 }
+            : task.outcome === 'skipped'
+              ? { key: 'skipped', label: t('archiveSkipped'), rank: 2 }
+              : { key: 'done', label: t('archiveDone'), rank: 3 }
+        put(bucket.key, bucket.label, bucket.rank, task)
         break
+      }
       case 'source':
         put(task.source, task.source, 0, task)
         break
@@ -368,52 +423,45 @@ export function groupArchived(
 }
 
 /**
- * Fold hit records into tasks and place each one in a zone.
+ * Fold the tasks into cards and seat each one.
  *
- * A task is `running` when a session it opened is alive right now — that is the
- * only claim the data can back. Otherwise a failed action or a held suggestion
- * makes it `todo`; a task inside its archive window also stays `todo` so a
- * rhythm of "after 15 minutes" means what it says; everything else is
- * `archived`.
- * @param runs - the hit records, any order.
- * @param runningIds - sessions the Host says are working right now.
- * @param archiveAfterMs - how long a settled task keeps its board seat.
+ * 纯函数：同一批任务 + 同一个时刻，永远得到同一批卡片。座位由 {@link zoneOf} 说了算，
+ * 这里只把任务自己的节点折成链、把「正在跑」与「下一步」补成链尾的活格。
+ * @param tasks - the tasks, any order.
  * @param now - the reading moment, so the whole render agrees on "now".
  * @param t - the translate seat.
- * @returns the tasks, newest activity first.
+ * @returns the cards, newest activity first.
  */
 export function buildTasks(
   tasks: readonly Task[],
-  runningIds: ReadonlySet<string>,
-  archiveAfterMs: number,
   now: number,
   t: Translate,
 ): readonly TaskChain[] {
   const chains: TaskChain[] = []
   for (const task of tasks) {
     const steps = withProgress(stepsOf(task, t), task.progress)
-    const failed = task.status === 'partial' || task.status === 'failed'
-    const sessionAlive = steps.some(step => step.sessionId !== undefined && runningIds.has(step.sessionId))
-    const updatedAt = steps.reduce((newestAt, step) => Math.max(newestAt, step.at), 0)
-    const failure = steps.find(step => !step.ok)?.failure
-    const acknowledged = task.acknowledged === true
-    const settled = !failed && (task.status === 'done' || task.status === 'skipped' || task.status === 'undone')
-    // 「我看到了」优先于一切：人已经把它从待办里拿走了，失败与节奏都不该再把它弹回来。
-    const zone: TaskZone = sessionAlive ? 'running' : acknowledged ? 'archived' : settled && now - updatedAt >= archiveAfterMs ? 'archived' : 'todo'
+    const recordedAt = Date.parse(task.updatedAt)
+    const updatedAt = steps.reduce(
+      (newestAt, step) => Math.max(newestAt, step.at),
+      Number.isFinite(recordedAt) ? recordedAt : 0,
+    )
+    const outcome = task.phase.phase === 'settled' ? task.phase.outcome : undefined
+    const failure = outcome?.kind === 'failed' ? outcome.failure.kind : undefined
     chains.push({
       key: task.id,
       tasks: [task],
       steps,
-      zone,
+      zone: zoneOf(task, now),
       title: titleOf(task, t),
       source: sourceOf(task),
       label: labelOf(task),
       updatedAt,
-      failed,
+      failed: outcome?.kind === 'failed',
       remedy: remedyOf(failure),
-      acknowledged,
-      ...(failure === undefined ? {} : { failure }),
+      outcome: outcome?.kind ?? 'unsettled',
+      ...(task.phase.phase === 'waiting' ? { wait: task.phase.wait } : {}),
       ...(task.progress === undefined ? {} : { progress: task.progress }),
+      ...(failure === undefined ? {} : { failure }),
     })
   }
   return chains.sort((left, right) => right.updatedAt - left.updatedAt)
@@ -425,28 +473,22 @@ export function buildTasks(
 export interface BoardFace {
   /** 任务链——看板唯一的真相（Host 折好的一份，页面不再聚合）。 */
   readonly tasks: () => readonly Task[]
-  /** Sessions the Host says are working right now. */
-  readonly running: () => readonly { readonly sessionId: string; readonly title: string }[]
-  /** How long a settled task keeps its seat; from the stored preference. */
-  readonly rhythm: () => ArchiveRhythm
-  /** Persist a new archive rhythm. */
-  readonly setRhythm: (rhythm: ArchiveRhythm) => void
-  /** 撤销一个任务：窗口内取消，窗口外回滚。 */
-  readonly undo: (taskId: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  /** 记下「这一条我看过了」：它从「待一看」挪进「已收」。 */
+  readonly markSeen: (taskId: string) => Promise<ActionResult>
+  /** 推迟到某个时刻：到点之前不占任何一列，到点自动回列。 */
+  readonly snooze: (taskId: string, until: string) => Promise<ActionResult>
+  /** 收起这一条：不再占看板的位子，记录仍在。 */
+  readonly close: (taskId: string) => Promise<ActionResult>
+  /** 放回：撤销「收起」，回到「待一看」。 */
+  readonly reopen: (taskId: string) => Promise<ActionResult>
+  /** 取消一个在途任务：窗口内撤掉，窗口外回滚已经做过的事。 */
+  readonly cancel: (taskId: string) => Promise<ActionResult>
   /** 重跑一条失败的任务：同一个事件再开一轮，历史那一轮留着。 */
-  readonly retry: (taskId: string) => Promise<{ readonly ok: boolean; readonly message?: string }>
+  readonly retry: (taskId: string) => Promise<ActionResult>
   /** Open a session in the conversation page, when the deployment composes one. */
-  readonly openSession?: (sessionId: string) => { readonly ok: boolean; readonly message?: string }
+  readonly openSession?: (sessionId: string) => ActionResult
   /** Whether {@link openSession} can reach a real service. */
   readonly canOpenSession?: () => boolean
-  /** 这一档节奏对应的窗口毫秒数。 */
-  readonly rhythmMs: (rhythm: ArchiveRhythm) => number
-  /**
-   * 记下「这些命中记录我看到了」，或撤销这个标记。
-   *
-   * 一次任务可能由多次命中组成，所以按 id 列表收：只标记一部分会让它下次又冒出来。
-   */
-  readonly acknowledge: (runIds: readonly string[], acknowledged: boolean) => Promise<{ readonly ok: boolean; readonly message?: string }>
   /** 跳到规则页：配置错唯一的出路是改规则。 */
   readonly openRules: () => void
   /**
@@ -496,14 +538,15 @@ export interface BoardRead {
 }
 
 /**
- * Read the hit records and fold them into tasks.
+ * Read the tasks and seat them.
  *
- * A poll rather than a stream: `runs.json` is written by the engine when an
- * action finishes, so the page only ever needs "what has it done since I last
- * looked". Five seconds is short enough to see a chain grow and long enough that
- * an idle board costs nothing noticeable — and a write the page itself made
- * re-reads immediately through {@link BoardRead.reload}.
- * @param face - the engine, the session roster and the stored rhythm.
+ * A poll rather than a stream: the engine writes a task when a node finishes, so
+ * the page only ever needs "what has changed since I last looked". Five seconds
+ * is short enough to watch a chain grow — and, because a snooze comes due on the
+ * clock, short enough that a parked card returns to its column on time without a
+ * separate timer. A write the page itself made re-reads immediately through
+ * {@link BoardRead.reload}.
+ * @param face - the task engine.
  * @param t - the translate seat.
  * @returns the snapshot, plus whether a read has ever landed.
  */
@@ -511,31 +554,18 @@ export function useBoardData(face: BoardFace, t: Translate): BoardRead {
   const [data, setData] = useState<BoardData>({ tasks: [], loaded: false, error: '' })
   /** 每加一次就跑一遍读：手动刷新走它，不必等定时器。 */
   const [generation, setGeneration] = useState(0)
-  // Read through refs so a new render's closures never restart the timer; the
-  // rhythm is the one input that must re-read, because it changes the zones.
+  // 读经 ref 走：新渲染的闭包不该重开定时器。座位只随「现在」变，而每轮 poll 自带新的「现在」。
   const faceRef = useRef(face)
   faceRef.current = face
   const tRef = useRef(t)
   tRef.current = t
-  const rhythm = face.rhythm()
   useEffect(() => {
     let disposed = false
     const read = (): void => {
       try {
         const tasks = faceRef.current.tasks()
         if (disposed) return
-        const runningIds = new Set(faceRef.current.running().map(session => session.sessionId))
-        setData({
-          tasks: buildTasks(
-            tasks,
-            runningIds,
-            faceRef.current.rhythmMs(faceRef.current.rhythm()),
-            Date.now(),
-            tRef.current,
-          ),
-          loaded: true,
-          error: '',
-        })
+        setData({ tasks: buildTasks(tasks, Date.now(), tRef.current), loaded: true, error: '' })
       } catch {
         // 读不到与「还没有任何任务」是两件事：前者是故障，后者是正常的空。
         if (disposed) return
@@ -548,7 +578,7 @@ export function useBoardData(face: BoardFace, t: Translate): BoardRead {
       disposed = true
       clearInterval(timer)
     }
-  }, [rhythm, generation])
+  }, [generation])
   return {
     data,
     reload: () => { setGeneration(current => current + 1) },
@@ -558,12 +588,15 @@ export function useBoardData(face: BoardFace, t: Translate): BoardRead {
 /**
  * Draw the board.
  *
- * One read, three zones. The read is a hook the page owns (`useBoardData`),
- * because the modal and the zone counts must agree on the same snapshot.
- * @param props.face - the engine and the session roster.
+ * One read, four seats. A seat is where a task sits `now`: whether it needs you,
+ * is on its way, is done but unread, or is put away. Only the "put away" seat is
+ * folded, because that is the one that grows without bound — the three live ones
+ * are always one glance away. The read is a hook the page owns (`useBoardData`),
+ * because the modal and the seat counts must agree on the same snapshot.
+ * @param props.face - the task engine.
  * @param props.t - the translate seat.
  * @param props.data - the snapshot the page already read.
- * @returns the zones.
+ * @returns the seats.
  */
 export function BoardView(props: {
   readonly face: BoardFace
@@ -574,11 +607,12 @@ export function BoardView(props: {
 }): ReactNode {
   const { t, data } = props
   const [openKey, setOpenKey] = useState<string | undefined>(undefined)
-  const [archiveOpen, setArchiveOpen] = useState(false)
-  /** 归档里哪一组被展开；默认都收着——展开归档是为了找，不是为了再滚一遍。 */
+  /** 「已收」默认收着：它只会越来越长，铺开会把还在跑的东西挤出屏幕。 */
+  const [doneOpen, setDoneOpen] = useState(false)
+  /** 已收里哪一组被展开；默认都收着——展开是为了找，不是为了再滚一遍。 */
   const [openedGroups, setOpenedGroups] = useState<Readonly<Record<string, boolean>>>({})
-  /** 归档按哪个维度分组；换维度只重排同一批数据，不动任何记录。 */
-  const [archiveDimension, setArchiveDimension] = useState<ArchiveDimension>('outcome')
+  /** 已收按哪个维度分组；换维度只重排同一批数据，不动任何记录。 */
+  const [doneDimension, setDoneDimension] = useState<ArchiveDimension>('outcome')
   /** 正在等哪一条任务的写请求回来：那一张卡的按钮先锁住，免得连点。 */
   const [busyKey, setBusyKey] = useState<string | undefined>(undefined)
   const [failure, setFailure] = useState('')
@@ -587,31 +621,21 @@ export function BoardView(props: {
   if (data.tasks.length === 0) return <p className={CLS.empty}>{t('boardEmpty')}</p>
 
   const open = data.tasks.find(task => task.key === openKey)
-  const zone = (which: TaskZone): readonly TaskChain[] => data.tasks.filter(task => task.zone === which)
-  const todo = zone('todo')
-  const running = zone('running')
-  const archived = zone('archived')
+  const seat = (which: TaskZone): readonly TaskChain[] => data.tasks.filter(task => task.zone === which)
+  const act = seat('act')
+  const live = seat('live')
+  const fresh = seat('fresh')
+  const done = seat('done')
 
   /**
-   * 把一个任务的全部命中记录一起标记/取消标记，写完立刻重读。
+   * 跑一次写操作：按钮锁住、回执放同一处、成功才重读。
    *
    * 重读是必须的：不然按钮点下去到页面变样之间要等下一次轮询（最多五秒），
    * 那五秒就是用户说的「卡」。
    */
-  const acknowledge = (task: TaskChain, value: boolean): void => {
+  const run = (task: TaskChain, action: (face: BoardFace) => Promise<ActionResult>): void => {
     setBusyKey(task.key)
-    void props.face.acknowledge(task.tasks.map(item => item.id), value)
-      .then((result) => {
-        setFailure(result.ok ? '' : result.message ?? t('boardActionFailed'))
-        if (result.ok) props.reload?.()
-      })
-      .finally(() => { setBusyKey(undefined) })
-  }
-
-  /** 重跑一条：跟承认共用一把锁和一个报错位，点下去到页面变样之间不许连点。 */
-  const retry = (task: TaskChain): void => {
-    setBusyKey(task.key)
-    void props.face.retry(task.key)
+    void action(props.face)
       .then((result) => {
         setFailure(result.ok ? '' : result.message ?? t('boardActionFailed'))
         if (result.ok) props.reload?.()
@@ -634,77 +658,90 @@ export function BoardView(props: {
   return (
     <div className={CLS.board}>
       <div className={CLS.statusBar} role="group" aria-label={t('boardTitle')}>
-        <Stat label={t('boardStatTodo')} value={todo.length} dot={todo.some(task => task.failed) ? 'error' : 'idle'} />
-        <Stat label={t('boardStatRunning')} value={running.length} dot="ongoing" />
-        <Stat label={t('boardStatDone')} value={archived.length} dot="done" />
+        <Stat label={t('boardStatAct')} value={act.length} dot={act.some(task => task.failed) ? 'error' : 'idle'} />
+        <Stat label={t('boardStatLive')} value={live.length} dot="ongoing" />
+        <Stat label={t('boardStatFresh')} value={fresh.length} dot="idle" />
+        <Stat label={t('boardStatDone')} value={done.length} dot="done" />
       </div>
       {failure === '' ? null : <p className={CLS.boardFailure} role="status">{failure}</p>}
-      <RhythmRow face={props.face} t={t} />
-      <div className={running.length === 0 ? CLS.boardColumns : `${CLS.boardColumns} ${CLS.boardColumnsLive}`}>
+      <div className={CLS.boardColumns}>
         <Zone
-          zone="todo"
-          title={t('boardTodo')}
-          hint={t('boardTodoHint')}
-          tasks={todo}
-          empty={t('boardTodoEmpty')}
+          zone="act"
+          title={t('boardAct')}
+          hint={t('boardActHint')}
+          tasks={act}
+          empty={t('boardActEmpty')}
           t={t}
+          face={props.face}
           onOpen={setOpenKey}
-          onAck={task => { acknowledge(task, true) }}
-          onRetry={retry}
+          onRun={run}
           onRules={props.face.openRules}
           busyKey={busyKey}
           {...(boardOpenSession === undefined ? {} : { onOpenSession: boardOpenSession })}
         />
         <Zone
-          zone="running"
-          title={t('boardProcessing')}
-          hint={t('boardProcessingHint')}
-          tasks={running}
-          empty={t('boardProcessingEmpty')}
+          zone="live"
+          title={t('boardLive')}
+          hint={t('boardLiveHint')}
+          tasks={live}
+          empty={t('boardLiveEmpty')}
           t={t}
+          face={props.face}
           onOpen={setOpenKey}
-          onAck={task => { acknowledge(task, true) }}
-          onRetry={retry}
+          onRun={run}
+          onRules={props.face.openRules}
+          busyKey={busyKey}
+          {...(boardOpenSession === undefined ? {} : { onOpenSession: boardOpenSession })}
+        />
+        <Zone
+          zone="fresh"
+          title={t('boardFresh')}
+          hint={t('boardFreshHint')}
+          tasks={fresh}
+          empty={t('boardFreshEmpty')}
+          t={t}
+          face={props.face}
+          onOpen={setOpenKey}
+          onRun={run}
           onRules={props.face.openRules}
           busyKey={busyKey}
           {...(boardOpenSession === undefined ? {} : { onOpenSession: boardOpenSession })}
         />
       </div>
-      {archived.length === 0 ? null : (
+      {done.length === 0 ? null : (
         <DisclosureRow
           icon={<IconChevronDownOutlineRegular />}
-          title={`${t('boardArchive')} · ${String(archived.length)}`}
+          title={`${t('boardDone')} · ${String(done.length)}`}
           expandable
           expandOnRowClick
-          open={archiveOpen}
-          onToggle={() => { setArchiveOpen(value => !value) }}
+          open={doneOpen}
+          onToggle={() => { setDoneOpen(value => !value) }}
         >
-          <p className={CLS.viewMeta}>{t('boardArchiveHint')}</p>
+          <p className={CLS.viewMeta}>{t('boardDoneHint')}</p>
           <div className={CLS.dimRow} role="group" aria-label={t('archiveBy')}>
             <span className={CLS.dimLabel}>{t('archiveBy')}</span>
             {ARCHIVE_DIMENSIONS.map(dimension => (
               <Pill
                 key={dimension}
-                active={dimension === archiveDimension}
-                onClick={() => { setArchiveDimension(dimension) }}
+                active={dimension === doneDimension}
+                onClick={() => { setDoneDimension(dimension) }}
               >
                 {dimensionLabel(dimension, t)}
               </Pill>
             ))}
           </div>
           {(() => {
-            const groups = groupArchived(archived, archiveDimension, t)
+            const groups = groupArchived(done, doneDimension, t)
             // 只有一组时不再套一层折叠：底下就一种东西，再点一下才看得见是白费的。
             if (groups.length <= 1) {
               return (
                 <TaskList
-                  tasks={archived}
+                  tasks={done}
                   t={t}
+                  face={props.face}
                   onOpen={setOpenKey}
-                  onAck={task => { acknowledge(task, false) }}
-                  onRetry={retry}
+                  onRun={run}
                   onRules={props.face.openRules}
-                  archived
                   {...(boardOpenSession === undefined ? {} : { onOpenSession: boardOpenSession })}
                 />
               )
@@ -729,11 +766,10 @@ export function BoardView(props: {
                     <TaskList
                       tasks={group.tasks}
                       t={t}
+                      face={props.face}
                       onOpen={setOpenKey}
-                      onAck={task => { acknowledge(task, false) }}
-                      onRetry={retry}
+                      onRun={run}
                       onRules={props.face.openRules}
-                      archived
                     />
                   </DisclosureRow>
                 ))}
@@ -750,9 +786,8 @@ export function BoardView(props: {
           face={props.face}
           onClose={() => { setOpenKey(undefined) }}
           onFailure={message => { setFailure(message) }}
-          onAck={value => { acknowledge(open, value) }}
+          onRun={action => { run(open, action) }}
           busy={busyKey === open.key}
-          onRetry={() => { retry(open) }}
         />
       )}
     </div>
@@ -768,17 +803,21 @@ function Zone(props: {
   readonly empty: string
   readonly t: Translate
   readonly onOpen: (key: string) => void
-  readonly onAck: (task: TaskChain) => void
-  readonly onRetry: (task: TaskChain) => void
+  readonly onRun: (task: TaskChain, action: (face: BoardFace) => Promise<ActionResult>) => void
   readonly onRules: () => void
+  readonly face: BoardFace
   readonly onOpenSession?: (sessionId: string) => void
   readonly busyKey?: string | undefined
 }): ReactNode {
+  // 列头的点是这一列整体状况的一眼判断：有人要处理就先红，在跑就是在跑。
+  const dot = props.tasks.some(task => task.failed)
+    ? 'error'
+    : props.zone === 'live' ? 'ongoing' : props.zone === 'done' ? 'done' : 'idle'
   return (
     <section className={CLS.column} aria-label={props.title} data-zone={props.zone}>
       <header className={CLS.columnHead}>
         <div className={CLS.columnTitleRow}>
-          <StateDot state={props.zone === 'running' ? 'ongoing' : 'idle'} />
+          <StateDot state={dot} />
           <h3 className={CLS.columnTitle}>{props.title}</h3>
           <span className={CLS.columnCount}>{props.tasks.length}</span>
         </div>
@@ -790,9 +829,9 @@ function Zone(props: {
           <TaskList
             tasks={props.tasks}
             t={props.t}
+            face={props.face}
             onOpen={props.onOpen}
-            onAck={props.onAck}
-            onRetry={props.onRetry}
+            onRun={props.onRun}
             onRules={props.onRules}
             grid
             {...(props.busyKey === undefined ? {} : { busyKey: props.busyKey })}
@@ -803,18 +842,15 @@ function Zone(props: {
   )
 }
 
-/** The cards of one zone. */
+/** The cards of one seat. */
 function TaskList(props: {
   readonly tasks: readonly TaskChain[]
   readonly t: Translate
+  readonly face: BoardFace
   readonly onOpen: (key: string) => void
-  readonly onAck: (task: TaskChain) => void
-  /** 失败过就再跑一遍；跑完是成功还是再失败，看引擎。 */
-  readonly onRetry: (task: TaskChain) => void
+  readonly onRun: (task: TaskChain, action: (face: BoardFace) => Promise<ActionResult>) => void
   readonly onRules: () => void
-  /** 归档区里的卡：「忽略」变成「恢复」，因为它们本来就不在待办里。 */
-  readonly archived?: boolean
-  /** 待办/进行中铺成网格：一列八百多像素太宽，一行读下来眼睛要跑。 */
+  /** 待办/在跑/待看的卡铺成网格：一列八百多像素太宽，一行读下来眼睛要跑。 */
   readonly grid?: boolean
   /** 正在等写请求的那一条：它的按钮先锁住。 */
   readonly busyKey?: string
@@ -834,6 +870,8 @@ function TaskList(props: {
         const sessionStep = props.onOpenSession === undefined
           ? undefined
           : task.steps.find(step => step.sessionId !== undefined)
+        // 在跑的卡不给动作：唯一能做的「取消」不该长在手边，它放在详情里。
+        const actionable = task.zone !== 'live'
         return (
           <li key={task.key} className={CLS.taskCard}>
             <button
@@ -876,25 +914,49 @@ function TaskList(props: {
                 </Button>
               )}
               <CopyTaskIdButton id={task.key} t={props.t} />
-              {task.failed && (
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => { props.onRetry(task) }}>
+              {actionable && task.remedy === 'fix-config' && (
+                <Button size="sm" variant="ghost" onClick={props.onRules}>{props.t('remedyFixConfig')}</Button>
+              )}
+              {actionable && task.remedy === 'retry' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => { props.onRun(task, async face => await face.retry(task.key)) }}
+                >
                   {props.t('remedyRetry')}
                 </Button>
               )}
-              {task.remedy === 'fix-config' && (
-                <Button size="sm" variant="ghost" onClick={props.onRules}>{props.t('remedyFixConfig')}</Button>
+              {task.zone === 'fresh' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => { props.onRun(task, async face => await face.markSeen(task.key)) }}
+                >
+                  {props.t('remedySeen')}
+                </Button>
               )}
-              {props.archived === true
-                ? (task.acknowledged && (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => { props.onAck(task) }}>
-                    {props.t('remedyRestore')}
-                  </Button>
-                ))
-                : (
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => { props.onAck(task) }}>
-                    {props.t('remedyDismiss')}
-                  </Button>
-                )}
+              {(task.zone === 'act' || task.zone === 'fresh') && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => { props.onRun(task, async face => await face.close(task.key)) }}
+                >
+                  {props.t('remedyClose')}
+                </Button>
+              )}
+              {task.zone === 'done' && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => { props.onRun(task, async face => await face.reopen(task.key)) }}
+                >
+                  {props.t('remedyRestore')}
+                </Button>
+              )}
             </span>
           </li>
         )
@@ -938,20 +1000,17 @@ function CopyTaskIdButton(props: { readonly id: string; readonly t: Translate })
 
 /** 失败的性质，一句话说清人该做什么；没失败就不画。 */
 function RemedyBadge(props: { readonly task: TaskChain; readonly t: Translate }): ReactNode {
-  if (!props.task.failed) {
-    return <StateDot state={props.task.zone === 'running' ? 'ongoing' : 'done'} />
-  }
-  // 老记录没有性质：说「失败」是诚实的，说「目标已失效」是替它编一个原因。
-  if (props.task.failure === undefined) {
-    return <Tag tone="danger">{props.t('boardStatFailed')}</Tag>
-  }
-  switch (props.task.remedy) {
+  const task = props.task
+  // 在跑与待看都不需要「补救」标签：一个是正常在途，一个只是还没被人看见。
+  if (task.zone === 'live') return <StateDot state="ongoing" />
+  if (!task.failed) return <StateDot state={task.zone === 'done' ? 'done' : 'idle'} />
+  switch (task.remedy) {
     case 'fix-config':
-      return <Tag tone="info">{props.t('remedyConfig')}</Tag>
+      return <Tag tone="info">{task.failure === 'input' ? props.t('remedyInput') : props.t('remedyConfig')}</Tag>
     case 'retry':
       return <Tag tone="danger">{props.t('remedyTransient')}</Tag>
     default:
-      return <Tag tone="danger">{props.t('remedyFatal')}</Tag>
+      return <Tag tone="danger">{props.t('boardStatFailed')}</Tag>
   }
 }
 
@@ -1068,35 +1127,6 @@ export function ChainLine(props: {
   )
 }
 
-/** The archive-rhythm picker: four one-click choices, the current one marked. */
-function RhythmRow(props: { readonly face: BoardFace; readonly t: Translate }): ReactNode {
-  const current = props.face.rhythm()
-  const options: readonly ArchiveRhythm[] = ['immediate', 'fifteen', 'hour', 'day']
-  const labelOf = (rhythm: ArchiveRhythm): string => {
-    switch (rhythm) {
-      case 'immediate': return props.t('archiveImmediate')
-      case 'fifteen': return props.t('archiveFifteen')
-      case 'hour': return props.t('archiveHour')
-      case 'day': return props.t('archiveDay')
-    }
-  }
-  return (
-    <div className={CLS.rhythmRow} role="group" aria-label={props.t('archiveRhythm')}>
-      <span className={CLS.rhythmLabel}>{props.t('archiveRhythm')}</span>
-      {options.map(rhythm => (
-        <Button
-          key={rhythm}
-          size="sm"
-          variant={rhythm === current ? 'primary' : 'ghost'}
-          onClick={() => { props.face.setRhythm(rhythm) }}
-        >
-          {labelOf(rhythm)}
-        </Button>
-      ))}
-    </div>
-  )
-}
-
 /** 一格的处境 → 一行字。 */
 function markText(mark: FlowMark, t: Translate): string {
   switch (mark) {
@@ -1210,7 +1240,7 @@ function ExecutionGraph(props: {
             edges={graph.edges}
             selected={selected}
             onSelect={setSelected}
-            fitToken={`${graph.primary}#${String(task.runId ?? '')}`}
+            fitToken={`${graph.primary}#${String(task.activeRunId ?? '')}`}
           />
         </div>
       </div>
@@ -1346,10 +1376,9 @@ function TaskDetail(props: {
   readonly face: BoardFace
   readonly onClose: () => void
   readonly onFailure: (message: string) => void
-  readonly onAck: (acknowledged: boolean) => void
-  /** 这条正在跑重试：按钮先锁住，别连点两轮。 */
+  readonly onRun: (action: (face: BoardFace) => Promise<ActionResult>) => void
+  /** 这条正在跑写请求：按钮先锁住，别连点两轮。 */
   readonly busy?: boolean
-  readonly onRetry: () => void
 }): ReactNode {
   const { t, task } = props
   const canOpen = props.face.canOpenSession?.() === true
@@ -1371,7 +1400,6 @@ function TaskDetail(props: {
           <div className={CLS.detailMeta}>
             <Tag tone="quiet">{task.source}</Tag>
             {task.label === '' ? null : <Tag tone="info">{task.label}</Tag>}
-            
             {task.failed && <Tag tone="danger">{t('boardStatFailed')}</Tag>}
           </div>
         </header>
@@ -1427,8 +1455,8 @@ function TaskDetail(props: {
         {task.failed && task.failure !== undefined && (
           <p className={CLS.detailNote}>
             {task.remedy === 'fix-config'
-              ? t('remedyFixHint')
-              : task.remedy === 'retry' ? t('remedyRetryHint') : t('remedyFatalHint')}
+              ? task.failure === 'input' ? t('remedyInputHint') : t('remedyFixHint')
+              : t('remedyRetryHint')}
           </p>
         )}
         <div className={CLS.detailActions}>
@@ -1453,17 +1481,79 @@ function TaskDetail(props: {
           {canOpen || sessions.length === 0 ? null : (
             <span className={CLS.chainDetail}>{t('sessionNavMissing')}</span>
           )}
-          {task.remedy === 'fix-config' && (
+          {task.zone === 'live' && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={props.busy === true}
+              onClick={() => { props.onRun(async face => await face.cancel(task.key)) }}
+            >
+              {t('remedyCancel')}
+            </Button>
+          )}
+          {task.zone !== 'live' && task.remedy === 'fix-config' && (
             <Button size="sm" variant="ghost" onClick={props.face.openRules}>{t('remedyFixConfig')}</Button>
           )}
-          {task.failed && (
-            <Button size="sm" variant="outline" disabled={props.busy === true} onClick={props.onRetry}>
+          {task.zone !== 'live' && task.remedy === 'retry' && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={props.busy === true}
+              onClick={() => { props.onRun(async face => await face.retry(task.key)) }}
+            >
               {t('remedyRetry')}
             </Button>
           )}
-          {task.acknowledged
-            ? <Button size="sm" variant="ghost" onClick={() => { props.onAck(false) }}>{t('remedyRestore')}</Button>
-            : <Button size="sm" variant="outline" onClick={() => { props.onAck(true) }}>{t('remedyDismiss')}</Button>}
+          {task.zone === 'fresh' && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={props.busy === true}
+              onClick={() => { props.onRun(async face => await face.markSeen(task.key)) }}
+            >
+              {t('remedySeen')}
+            </Button>
+          )}
+          {(task.zone === 'fresh' || task.zone === 'done') && (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={props.busy === true}
+                onClick={() => { props.onRun(async face => await face.snooze(task.key, new Date(Date.now() + 3_600_000).toISOString())) }}
+              >
+                {t('remedySnoozeHour')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={props.busy === true}
+                onClick={() => { props.onRun(async face => await face.snooze(task.key, new Date(Date.now() + 86_400_000).toISOString())) }}
+              >
+                {t('remedySnoozeDay')}
+              </Button>
+            </>
+          )}
+          {(task.zone === 'act' || task.zone === 'fresh') && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={props.busy === true}
+              onClick={() => { props.onRun(async face => await face.close(task.key)) }}
+            >
+              {t('remedyClose')}
+            </Button>
+          )}
+          {task.zone === 'done' && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={props.busy === true}
+              onClick={() => { props.onRun(async face => await face.reopen(task.key)) }}
+            >
+              {t('remedyRestore')}
+            </Button>
+          )}
         </div>
       </div>
     </Modal>

@@ -12,8 +12,9 @@
  */
 
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector'
-import { CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from '../paths.ts'
-import type { ArchiveRhythm, ConsoleLayout, ConsoleNoticeRecord, ConsoleState, ConsoleView } from '../protocol.ts'
+import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from '../paths.ts'
+import type { ActivateAnswer } from '../activate-window.ts'
+import type { ConsoleLayout, ConsoleNoticeRecord, ConsoleState, ConsoleView } from '../protocol.ts'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 
 /** Header a mutating request must carry; the Host refuses to write without it. */
@@ -81,17 +82,6 @@ export class ConsoleLink {
     void this.configure({ layout })
   }
 
-  /**
-   * 换一档归档节奏，先本地生效再交给 Host 存。
-   * @param rhythm - 新的节奏。
-   */
-  setArchiveRhythm(rhythm: ArchiveRhythm): void {
-    const current = this.snapshot
-    if (current !== undefined) this.snapshot = { ...current, archiveRhythm: rhythm }
-    this.publish()
-    void this.configure({ archiveRhythm: rhythm })
-  }
-
   /** @param fn - invalidation callback. @returns the unsubscribe function. */
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn)
@@ -154,6 +144,66 @@ export class ConsoleLink {
       this.publish()
     }
     return this.configure({ notices: 'clear' })
+  }
+
+  /**
+   * 把一条通知记成「看过了」，先在本地生效再交给 Host。
+   *
+   * 本地先亮是刻意的：用户点开的那一下，列表上的未读点必须立刻灭掉，而不是等一次
+   * 往返。Host 的下一份状态是权威——它拒绝时这次乐观修改会被覆盖回去。
+   * @param id - 通知 id。
+   */
+  markSeen(id: string): void {
+    const now = Date.now()
+    const current = this.snapshot
+    if (current !== undefined) {
+      this.snapshot = {
+        ...current,
+        notices: current.notices.map(record => (
+          record.id === id && record.seenAt === undefined ? { ...record, seenAt: now } : record
+        )),
+      }
+      this.publish()
+    }
+    void this.actOnItem({ op: 'seen', id })
+  }
+
+  /**
+   * 把整个列表记成「看过了」。
+   */
+  markAllSeen(): void {
+    const now = Date.now()
+    const current = this.snapshot
+    if (current !== undefined) {
+      this.snapshot = {
+        ...current,
+        notices: current.notices.map(record => (record.seenAt === undefined ? { ...record, seenAt: now } : record)),
+      }
+      this.publish()
+    }
+    void this.actOnItem({ op: 'seen', all: true })
+  }
+
+  /**
+   * 请 Host 把桌面窗口叫到前台。
+   *
+   * 只有桌面客户端里才办得到，所以这里永远不抛错：做不到就是一句原因，页面自己
+   * 退回到 `window.focus()`。
+   * @returns 是否叫到，以及没叫到时为什么。
+   */
+  async activate(): Promise<ActivateAnswer> {
+    try {
+      const response = await fetch(ACTIVATE_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [MUTATION_HEADER]: '1' },
+        body: '{}',
+      })
+      const payload = await response.json().catch(() => undefined) as ActivateAnswer | undefined
+      if (payload !== undefined && typeof payload.ok === 'boolean') return payload
+      return { ok: false, reason: 'spawn-failed' }
+    } catch {
+      return { ok: false, reason: 'spawn-failed' }
+    }
   }
 
   /**
@@ -221,12 +271,14 @@ export class ConsoleLink {
    *
    * The Host routes the click back to whichever plugin raised it, so the page never
    * knows what an action means — it only knows the item's id and the action's id.
-   * @param body - `{op, id}` plus `actionId` for `act` or `until` for `snooze`.
+   * @param body - `{op, id}` plus `actionId` for `act` or `until` for `snooze`;
+   *   `seen` with `all: true` marks the whole list instead of one item.
    * @returns ok, or the Host's reason (shown next to the item).
    */
   async actOnItem(body: {
-    readonly op: 'act' | 'dismiss' | 'snooze'
-    readonly id: string
+    readonly op: 'act' | 'seen' | 'dismiss' | 'snooze'
+    readonly id?: string
+    readonly all?: boolean
     readonly actionId?: string
     readonly until?: number
   }): Promise<{ ok: boolean; message?: string }> {

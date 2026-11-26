@@ -12,7 +12,7 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { RunningSession } from '../src/protocol.ts'
+import type { RunningSession, Task } from '../src/protocol.ts'
 import { FocusPage } from '../src/client/focus.tsx'
 import { zh, type Translate } from '../src/client/locales.ts'
 
@@ -76,9 +76,24 @@ describe('the focus page', () => {
 
 
   it('lists the finished runs that are waiting for a human', () => {
-    // 第三档状态（已结束未读）来自看板的 `awaitingConfirmation`，不是自造的状态。
+    // 「待一看」来自看板的 `zoneOf`（收场且没看过），不是自造的状态。
+    const task: Task = {
+      id: 'c1',
+      connector: 'mail',
+      triggerId: 'mail:new',
+      key: 'k1',
+      title: '看板重构',
+      at: '2026-11-23T09:00:00.000Z',
+      updatedAt: '2026-11-23T09:00:00.000Z',
+      phase: { phase: 'settled', at: '2026-11-23T09:00:00.000Z', outcome: { kind: 'succeeded' } },
+      handling: { kind: 'unseen' },
+      nodes: [],
+      event: { type: 'mail.received', source: 'mail', payload: {} },
+      vars: {},
+    }
+    const board = { tasks: [task], connectors: [], revision: 0 }
     const face = {
-      useBoard: () => [{ id: 'c1', title: '看板重构', awaitingConfirmation: true }],
+      useBoard: (select: (state: typeof board | undefined) => unknown) => select(board),
     } as unknown as Parameters<typeof FocusPage>[0]['workbench']
     render(<FocusPage t={t} running={() => []} waitingOn={() => []} {...(face === undefined ? {} : { workbench: face })} />)
     expect(screen.getByText('看板重构')).toBeTruthy()

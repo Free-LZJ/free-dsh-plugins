@@ -116,9 +116,12 @@ await ctx.console?.notify({
 ```ts
 const item = await ctx.console?.raise({
   title: '建议归档这封推广邮件',
-  body: '规则「推广与电子报」把 1 封邮件移到了「推广」',
+  body: '规则「推广与电子报」把 1 封邮件移到了「推广」',  // 列表里那一行摘要
+  detail: '命中的是 rule:v3「推广与电子报」；这封信来自 newsletter@…。归档后可在「推广」文件夹找回。',
   source: 'mail',
   kind: 'mail',                     // 谁举起的：点按钮时路由回它
+  sessionId: '…',                   // 点通知时落到这个会话（可选）
+  task: { connector: 'dsh', key: '…' },  // 或者落到看板上的这张卡（可选）
   actions: [
     { id: 'apply', label: '执行', style: 'primary' },
     { id: 'skip', label: '不用' },
@@ -142,13 +145,15 @@ ctx.console?.onAction('mail', async (item, actionId) => {
 | `actOn(id, actionId)` | 用户点了某个动作。**处理器成功才标 `resolved`**——失败必须留在队列里 |
 | `dismiss(id)` | 用户说「不是我的事」 |
 | `snooze(id, until)` | 到某个时刻之后再出现 |
+| `markSeen(id)` / `markAllSeen()` | 记「看过了」（`seenAt`），**不动 `state`**：还在等你的条目仍然算待处理 |
 | `state().awaiting` | 还等着用户的**工作台条目**数（Host 算的，被 snooze 的不算；会话层面的「等你回答」没有接入本版本，所以不在这个数里） |
 
 三条设计上不肯让步的地方：
 
 1. **工作台不知道任何动作的含义**：它只把 `(条目 id, 动作 id)` 交回举起它的插件。所以加一种新动作不需要改工作台。
 2. **动作失败时条目不消失**：否则界面会告诉用户「处理了」，而实际没有；失败原因显示在条目旁边。
-3. **`awaiting` 由 Host 算，且只数工作台条目**：每个界面显示同一个数，也不会把 snooze 到明天的算成待处理。**不声称它是「工作台条目 + 会话待回答」的并集**——那是另一件事，没有接入就不假装有。
+3. **读过不是处理过**：`seenAt` 只让列表不再标未读，`state` 与 `awaiting` 一动不动。把打开过当成已处理，队列就会骗人。
+4. **`awaiting` 由 Host 算，且只数工作台条目**：每个界面显示同一个数，也不会把 snooze 到明天的算成待处理。**不声称它是「工作台条目 + 会话待回答」的并集**——那是另一件事，没有接入就不假装有。
 
 首页的第一块从「插件目录」换成了**注意力队列**（下面是 `state().running` 提供的「进行中的会话」）：工作台要回答的第一个问题是「现在需要我决定什么」，插件目录是手段不是目的。
 
@@ -244,7 +249,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 - **页头 + 视图导航**：页头左侧页面标题 16/24、字重 500，右侧是通知按钮；导航条 1:1 复刻对话页页签——`gap: 36px`、13/16 字重 500、tertiary，选中项用 `--dsw-alias-state-business-primary` + 2px 底条，底部一条 0.5px 发丝线（`--dsw-alias-border-l3`）。导航是 `Button` + `aria-current="page"`，不声明 `role="tablist"`（那是 `ui-primitives` 的语义）。页头、导航与内容区共用同一层 `bg-layer-1`，整页读起来是一张纸，不是「页头透壁纸、内容区实底」的色带。
 - **看板**：状态条与三列卡片，卡片用 DSH 的设置卡片材质（R20 + `--dsw-alias-settings-card-fill` / `--dsw-alias-settings-card-stroke`）；状态永远带文字，不只靠色点。三列等高于看板可用高度，卡片多了各自滚动；<1080px 时降为单列。
 - **应用**：已接入的插件卡片。标题 14/20 字重 500、说明 12/18 tertiary；卡片末尾的「⋯」`Menu` 里是**置顶 / 取消置顶**。搜索与三种布局的 `SegmentedControl` 收在这一视图里，不再占页头。
-- **通知中心**：通知按钮上的角标 + 下拉列表，可清空。
+- **通知中心**：角标数的是**还需要你决定的**条目（与状态条同一个数）；面板里按「月 / 周 / 日」三级分节、逐级展开，默认只展开最新的一月一周一日，未读的条目带一个圆点，底部可以「全部标为已读」或清空。**列表只给一行摘要**——点开是详情弹层：发生了什么、什么时候、正文与 `detail` 全文，然后才是「能做什么」（跳来源 / 条目的动作 / 标为已读 / 忽略）。打开详情即记已读。
 - **设置 → 通用 → 通知**：渠道从多选下拉里选（`Menu` 的 `selectedIds`）。设置行用 DSH 的设置行几何——标题 14/22、说明 12/18 tertiary、`padding: 16px 0`、`border-bottom: 0.5px solid var(--dsw-alias-border-l2)`。
 - **宽度**：内容区最大 1440px 并居中，2560px 的窗口不会被拉成一条横贯全屏的表格；<720px 时页头与内容留白收窄。空态只有一种排版（一个共用的 `dshc-empty`）。
 
@@ -265,10 +270,11 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 
 ## 数据边界
 
-- **路由**：`/dsh-console/state`（读快照）、`/dsh-console/events`（SSE：状态与通知）、`/dsh-console/config`（写配置）。读路由只回答同源请求；写路由额外要求 `x-dsh-console: 1` 与 JSON content-type——跨站表单发不出这个自定义头。看板另有三条：`/dsh-console/workbench/state`（读看板）、`/dsh-console/workbench/ingest`（投递事件）、`/dsh-console/workbench/action`（派单 / 移卡 / 插话 / 暂停 / 继续 / 结束），同一套守卫；其中 ingest 目前只接受同源请求，外部 webhook 接入要先补签名校验。事件流引擎另有七条（路由名沿用 `rules`，改的是文件不是路径）：`/dsh-console/rules/state`、`/rules/runs`、`/rules/enable`、`/rules/condition`、`/rules/priority`、`/rules/undo`、`/rules/test`，同一套守卫。
+- **路由**：`/dsh-console/state`（读快照）、`/dsh-console/events`（SSE：状态与通知）、`/dsh-console/config`（写配置）、`/dsh-console/activate`（把 DSH 窗口带到前台，见下）。读路由只回答同源请求；写路由额外要求 `x-dsh-console: 1` 与 JSON content-type——跨站表单发不出这个自定义头。看板另有三条：`/dsh-console/workbench/state`（读看板）、`/dsh-console/workbench/ingest`（投递事件）、`/dsh-console/workbench/action`（派单 / 移卡 / 插话 / 暂停 / 继续 / 结束），同一套守卫；其中 ingest 目前只接受同源请求，外部 webhook 接入要先补签名校验。事件流引擎另有七条（路由名沿用 `rules`，改的是文件不是路径）：`/dsh-console/rules/state`、`/rules/runs`、`/rules/enable`、`/rules/condition`、`/rules/priority`、`/rules/undo`、`/rules/test`，同一套守卫。
 - **状态**：`$DSH_HOME/dsh-console/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。当前视图只有四个值住在 `main:console` 里，`focus` 对应第二个 `main` 面板 `console-focus`——切到它是 `ctx.layout.selectPanel`，而布局不持久化，所以刷新后靠这个字段恢复。看板另有 `$DSH_HOME/dsh-console/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）。
 - **事件流状态**：`$DSH_HOME/dsh-console/rules/` 下的 `events/*.yml`（事件流：触发器 + 判定图）、`workflows/*.yml`（子工作流）、`runs.json`（命中记录）、`pending.json`（待确认队列：撤销窗口里的动作与等人批准的建议）。都是 `0600`、原子写；坏 JSON 回落成空，图解析失败时**保留上一份可用的图**并报错。目录被监听，改完下一件事就用新图，不用重启。旧格式的 `rules.yml` 仍读得懂（只在没有事件流时生效），首次启动时上一版的 `$DSH_HOME/mail/triage/` 或更早的 `$DSH_HOME/mailflow/` 里的状态文件也会被搬过来（**只搬不删**，旧目录留着）。
-- **通知**：条目与自动化日志落在 `records.json`（最多 50 条条目、100 条日志，旧的被挤出），重启后原样读回；不对外发送。
+- **通知**：条目与自动化日志落在 `records.json`（最多 50 条条目、100 条日志，旧的被挤出），重启后原样读回（含 `seenAt`）；不对外发送。
+- **点通知回前台**：桌面通知被点中时，页面先记已读，再 POST `/dsh-console/activate` 请 Host 把窗口带到前台，然后按 `sessionId` → `task` → `link` → 通知中心的顺序落到来源。Host 侧不 import Electron：Windows 上先用 `reg query` 确认 `dsh://` 协议已注册，再 `cmd /c start dsh://open`，交给桌面客户端的单实例逻辑聚焦窗口；子进程的环境变量里会摘掉 `ELECTRON_RUN_AS_NODE`（宿主自己带着它以 node 模式运行，不摘的话协议处理器也会跑成 node、什么都不做，这条是实测出来的）；协议没注册就**什么都不做**（否则系统会弹「找不到应用」），非 Windows 或非桌面客户端直接回答「这里没有窗口可唤」，页面照旧 `window.focus()` 降级。
 - **卡片审计**：每张卡存着路由决策（动作、执行器、路由 id、路由表版本、分类与理由），路由改了可以拿同一批事件重放对照。
 
 ## 已知限制
@@ -301,6 +307,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 - **snooze 是延迟，不是忽略**：到点后条目自己回到「待处理」并重新计数；队列里不会把 `seen` 渲染成「已忽略」。实现是 Host 的一个定时器（`state()` 读取时也兜底扫一次），所以不会出现「到点了但界面不动」。
 - **条目有上限，没有归档**：`records.json` 只留最近 50 条条目与 100 条日志，再往前的被挤出；清空队列会落盘，清掉的不再回来。
 - **桌面通知需要授权**：浏览器拒绝后 `desktop` 渠道投递失败（仅影响它自己），设置行会说明原因。授权只能由用户在浏览器里给。
+- **「带窗口到前台」只在 Windows 桌面客户端成立**：Web 里打开时浏览器不允许页面把别的窗口抬到前面，Host 会回答 `unsupported-platform` / `not-desktop`，页面只做到 `window.focus()`；Windows 上还要求 `dsh://` 协议已注册（桌面客户端启动时会注册）。
 - **`plan()` 需要页面在场**：`desktop` / `inapp` / `sound` 都要求至少一个工作台页面在流式接收事件；没有页面时投递为空（通知仍进内存）。这是「页面才能弹通知」的物理限制，不是遗漏。
 - **契约是内联的**：改契约（`src/client/contract.ts`）之后，消费方要**重新构建**才拿到新版；契约的产物形状有测试兜底，但版本对齐靠各自发版。
 

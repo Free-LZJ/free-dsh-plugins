@@ -33,7 +33,12 @@ function task(): Task {
     title: '一件事',
     at: '2026-11-21T00:00:00.000Z',
     updatedAt: '2026-11-21T00:00:00.000Z',
-    status: 'suspended',
+    phase: {
+      phase: 'waiting',
+      since: '2026-11-21T00:00:00.000Z',
+      wait: { on: 'session', token: 'session:session-1', sessionId: 'session-1', detail: '等会话 session-1 干完' },
+    },
+    handling: { kind: 'unseen' },
     nodes: [{
       id: 'node-1',
       nodeId: 'call-github',
@@ -52,7 +57,7 @@ function step(): ChainStep {
 
 /** 只差还没落记录的那一份进度。 */
 function progress(patch: Partial<TaskProgress>): TaskProgress {
-  return { done: [], satisfied: [], ready: [], ...patch }
+  return { done: [], satisfied: [], ready: [], suspends: 0, ...patch }
 }
 
 describe('看板链的进度点亮', () => {

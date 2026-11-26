@@ -56,6 +56,13 @@ export interface ConsoleNotice {
   readonly title: string
   /** Optional supporting sentence. */
   readonly body?: string
+  /**
+   * 详情正文：详情弹层里读的完整交代（发生了什么、影响谁、该怎么做）。
+   *
+   * 与 `body` 分开：`body` 是一行摘要，随时都在列表里露脸；`detail` 只在用户
+   * 主动点开时才出现，可以写得多，但不要重复 `body` 已经说完的那句。
+   */
+  readonly detail?: string
   /** Defaults to `info`. */
   readonly tone?: NoticeTone
   /** Panel or plugin id the notice is about; shown as the source line. */
@@ -83,6 +90,13 @@ export interface ConsoleNotice {
    * 不给时 Host 会按 `sessionId` 自己找；找不到就自成一链。
    */
   readonly rootId?: string
+  /**
+   * 看板上的一端：这条通知说的是哪条任务（`connector` + 连接器自己的 `key`）。
+   *
+   * 有了它，通知不必只是「某件事出问题了」——可以点开直接落到那条任务上，和
+   * 看板里看到的是同一件事。不给就只当作一条独立通知。
+   */
+  readonly task?: TaskJump
 }
 
 /** One delivered notice, with the identity and instant the workbench gave it. */
@@ -96,6 +110,14 @@ export interface ConsoleNoticeRecord extends ConsoleNotice {
   readonly resolvedAction?: string
   /** Epoch ms until which this item stays out of the queue. */
   readonly snoozedUntil?: number
+  /**
+   * 用户第一次把这条看明白的时刻；缺省 = 还没读过。
+   *
+   * 与 `state` 并存而不是复用它：`state` 回答「处理到哪一步」，`seenAt` 只回答
+   * 「看没看过」。读过不等于处理过，所以看过之后仍然可以是 `new`（等待中），
+   * 队列照样把它算在 `awaiting` 里，只是列表上不再标未读。
+   */
+  readonly seenAt?: number
 }
 
 /** One notification channel as the settings row and the Host describe it. */
@@ -144,29 +166,6 @@ export type ConsoleView = 'board' | 'notify' | 'rules' | 'focus' | 'connectors' 
 export const CONSOLE_VIEWS: readonly ConsoleView[] = ['board', 'notify', 'rules', 'focus', 'connectors', 'apps']
 
 /**
- * 归档节奏：一个任务走完以后多久离开看板。
- *
- * 这是**展示策略**，不是数据生命周期——记录永远留在 `runs.json` 里，
- * 变的只是它还占不占板面。所以它属于偏好而不是配置项里的能力开关。
- */
-export type ArchiveRhythm = 'immediate' | 'fifteen' | 'hour' | 'day'
-
-/** 可选的归档节奏，按界面上的顺序。 */
-export const ARCHIVE_RHYTHMS: readonly ArchiveRhythm[] = ['immediate', 'fifteen', 'hour', 'day']
-
-/**
- * 一档归档节奏对应的毫秒数：任务最后一次活动过去这么久就进归档。
- *
- * `immediate` 是 0——走完当场归档，板面只留还在动的东西。
- */
-export const ARCHIVE_RHYTHM_MS: Readonly<Record<ArchiveRhythm, number>> = {
-  immediate: 0,
-  fifteen: 15 * 60 * 1000,
-  hour: 60 * 60 * 1000,
-  day: 24 * 60 * 60 * 1000,
-}
-
-/**
  * One thing an automation did on its own.
  *
  * Deliberately **not** a queue item: a plugin that files away twenty promotions a day
@@ -205,13 +204,6 @@ export interface ConsoleState {
   readonly availableChannels: readonly ChannelInfo[]
   /** The view the user last saved. */
   readonly layout: ConsoleLayout
-  /**
-   * 任务走完之后多久离开看板。
-   *
-   * Host 持有而不是页面自己存：它和 `layout` 一样是一份跟着用户走的偏好，
-   * 换个标签页打开应该看到同一档节奏。
-   */
-  readonly archiveRhythm: ArchiveRhythm
   /**
    * The view the workbench was last showing.
    *
@@ -254,226 +246,224 @@ export const CONSOLE_PANEL_ID = 'console'
 export const CONSOLE_FOCUS_PANEL_ID = 'console-focus'
 
 /**
- * The workbench board's vocabulary: what crosses the wire between its two
- * halves. Same rule as above — types only, no `node:*`, no React, nothing from
- * either half's runtime — so the Host and the browser stay in step.
- *
- * What is **not** here, on purpose: any diff-review gate. The user shelved diff
- * review for v0, so a finished card lands in `done` with
- * `awaitingConfirmation` set and no write-back happens until a later decision
- * says otherwise. A card's `decision` is the audit trail: which rule version
- * and which classification routed it, so a routing change can be replayed
- * against the same events.
- *
- * @module @free-lzj/dsh-console/protocol/workbench
- */
-
-/** Which outside system an inbound work event came from. */
-export type WorkbenchSource = 'mail' | 'webhook' | 'dingtalk' | 'jira' | 'manual'
-
-/** How urgently a card wants attention; the classifier derives it, the board renders it. */
-export type WorkbenchPriority = 'low' | 'normal' | 'high' | 'urgent'
-
-/** The three columns of the board. */
-export type WorkbenchColumn = 'todo' | 'processing' | 'done'
-
-/** What a card is doing, rendered on the card itself. */
-export type WorkbenchCardStatus = 'idle' | 'running' | 'waiting-input' | 'paused' | 'done' | 'failed'
-
-/** What a session is doing, rendered in the focus view. */
-export type WorkbenchSessionStatus = 'running' | 'paused' | 'done' | 'failed' | 'ended'
-
-/** One inbound work event: a connector's trigger, normalized. */
-export interface WorkbenchEvent {
-  /** The connector the event arrived through. */
-  readonly source: WorkbenchSource
-  /** The source system's own id, when it has one; the dedupe key with `source`. */
-  readonly externalId?: string
-  /** Short headline, already trimmed by the caller. */
-  readonly title: string
-  /** Supporting text, used by the classifier. */
-  readonly body?: string
-  /**
-   * 这件事的根卡 id：同一件事派生出来的后续事件（子会话、子派单）带上它，
-   * 看板就把它们合并成一张卡。不给时这张卡自成一链。
-   */
-  readonly rootId?: string
-}
-
-/**
- * One line of a card's audit trail.
- *
- * The Host says **what happened** (`code` + `params`); the page says **how to
- * word it**, through its own locales. A pre-rendered `text` only exists for cards
- * written by an older build, where the Host spelled the sentence out — showing
- * that is better than dropping the line.
- */
-export interface WorkbenchReason {
-  /** Machine-readable id; the page renders the locale key registered for it. */
-  readonly code: string
-  /** Values the sentence needs (a kind, a count, an executor id). */
-  readonly params?: Readonly<Record<string, string | number>>
-  /** Sentence from an older build; shown when the page does not know `code`. */
-  readonly text?: string
-}
-
-/** What the classification core decided about one event. */
-export interface WorkbenchClassification {
-  /** Task kind: `bug`, `requirement`, `consult`, or `unknown`. */
-  readonly kind: string
-  /** Project the event looks like it belongs to, when one could be read off it. */
-  readonly project?: string
-  readonly priority: WorkbenchPriority
-  /** Executor the classification suggests, when it has an opinion. */
-  readonly executor?: string
-  /** 0–1; below the routing threshold the card is held for a human. */
-  readonly confidence: number
-  /** Why, as codes the page words; shown on the card. */
-  readonly reasons: readonly WorkbenchReason[]
-}
-
-/** What routing does with a classified event. */
-export type WorkbenchAction = 'dispatch' | 'hold' | 'reply-only'
-
-/** The auditable routing decision stored on every card. */
-export interface RoutingDecision {
-  readonly action: WorkbenchAction
-  /** Executor the decision routes to, when it dispatches. */
-  readonly executor?: string
-  /** Id of the routing-table rule that matched, or the fallback name. */
-  readonly routeId: string
-  /** Version of the routing table that decided. */
-  readonly ruleVersion: string
-  readonly classification: WorkbenchClassification
-  /** Why, as codes the page words; shown on the card. */
-  readonly reasons: readonly WorkbenchReason[]
-}
-
-/** One card on the board. */
-export interface WorkbenchCard {
-  readonly id: string
-  readonly source: WorkbenchSource
-  readonly externalId?: string
-  /** `source:externalId`, or `source:title:…` when the source has no id. */
-  readonly dedupeKey: string
-  /**
-   * 同一件事的根卡 id；等于自己的 `id` 时这张卡就是链路的起点。
-   *
-   * 看板按它分组：一张链路卡展开是「创建 → 派单 → 子会话 → 子派单 → 完成」，
-   * 而不是五张互不相干的卡。
-   */
-  readonly rootId: string
-  /**
-   * 这条链是**推断**出来的（标题相似 + 时间相近），不是调用方声明的。
-   *
-   * 存量卡没有根，不推断就永远是散卡；推断就可能合错，所以界面要说清并给「拆开」。
-   */
-  readonly chainInferred?: boolean
-  /** 用户把这个成员从推断出来的链里拆开过：下次启动别再把它推回去。 */
-  readonly chainDetached?: boolean
-  readonly title: string
-  readonly body?: string
-  readonly column: WorkbenchColumn
-  readonly status: WorkbenchCardStatus
-  readonly priority: WorkbenchPriority
-  readonly kind: string
-  /** The classification confidence that routed it. */
-  readonly confidence: number
-  readonly executor?: string
-  readonly sessionId?: string
-  /** True once work finished and the result waits for a human before any write-back. */
-  readonly awaitingConfirmation: boolean
-  readonly createdAt: number
-  readonly updatedAt: number
-  readonly decision: RoutingDecision
-}
-
-/** One log line of a session. */
-export interface WorkbenchLogLine {
-  readonly at: number
-  readonly text: string
-}
-
-/**
- * New session log lines since the page's cursor.
- *
- * Sent when the board's structure did not move but a running session printed
- * more: the poll then costs the new lines only, not the whole document. The page
- * sends the newest `at` it already has as `logsSince`.
- */
-export interface WorkbenchLogDelta {
-  readonly revision: number
-  readonly logs: readonly {
-    readonly sessionId: string
-    readonly lines: readonly WorkbenchLogLine[]
-  }[]
-}
-
-/** One agent session, focused in the session view. */
-export interface WorkbenchSession {
-  readonly id: string
-  readonly cardId: string
-  readonly executor: string
-  readonly status: WorkbenchSessionStatus
-  readonly logs: readonly WorkbenchLogLine[]
-  readonly createdAt: number
-  readonly updatedAt: number
-}
-
-
-
-/**
  * 任务与节点：工作台看板读的那份真相。
  *
  * 与 `@free-lzj/dsh-decision` 的 `Task` 逐字段对应，但**故意复制一份**：那个包是
  * Node 库（读文件、跑链），浏览器半边不能 import 它。两份定义靠这一句约定绑住：
  * 改任何一个字段，两边一起改，否则看板会静默少一列。
+ *
+ * 状态是两条互不覆盖的轴：{@link RunPhase} 是引擎写的「这一轮走到哪」，
+ * {@link Handling} 是人写的「我看过了吗」。看板的列由这两条轴推出；`progress`
+ * 只是执行器的流程位置（画布点亮、挂起续跑），不参与分列。
  */
 
 /**
- * 一条任务走到哪了。
+ * 一次失败的性质——它决定人**还能做什么**。
  *
- * `suspended` 是引擎真会写进去的状态（挂起等信号/等会话），漏了它看板只能落到兜底，
- * 卡片上看不出「在等」和「跑着」的区别。
+ * - `config`：重试没用，必须去改配置（没有挂载的能力、缺的字段、没实现的动作）；
+ * - `transient`：外部世界暂时不配合（连接断了、文件被占用），重试有意义；
+ * - `input`：这条事件本身的内容不足以继续（认不出来的载荷），要人补或换一条；
+ * - `internal`：上面的都不是——执行器自己的意外。**判不准时落这里**。
  */
-export type TaskStatus = 'running' | 'suspended' | 'done' | 'partial' | 'skipped' | 'failed' | 'undone'
+export type FailureKind = 'config' | 'transient' | 'input' | 'internal'
+
+/** 一次失败的完整证据：哪一格、什么原因、属于哪类。 */
+export interface Failure {
+  readonly kind: FailureKind
+  /** 失败的格子（图上的节点 id，或 `trigger` / `rule` 这类链上位置）。 */
+  readonly node: string
+  /** 原话；界面直接展示，不再加工。 */
+  readonly message: string
+}
+
+/** 在等什么。判别字段是 `on`，不是若干可空的平铺字段。 */
+export interface WaitBase {
+  /** 唤醒令牌。 */
+  readonly token: string
+  /** 给人看的一句话。 */
+  readonly detail: string
+  /** 超时时间（ISO）。到点仍没等到 → 这一轮以 `failed.transient` 收场。 */
+  readonly deadline?: string
+}
+
+/** 等一个会话干完。 */
+export interface SessionWait extends WaitBase {
+  readonly on: 'session'
+  /** 在等的会话；点了能跳过去看它在说什么。 */
+  readonly sessionId: string
+}
+
+/** 等人回答/确认。**只有这一种等待会让看板把人叫过来。** */
+export interface HumanWait extends WaitBase {
+  readonly on: 'human'
+  /** 停在哪一格；画布靠它点亮方块。 */
+  readonly nodeId: string
+  /** 要人回答什么。 */
+  readonly question: string
+}
+
+/** 等时间到（定时唤醒）。到点即继续，不是失败。 */
+export interface TimeWait extends WaitBase {
+  readonly on: 'time'
+  /** 到点时间（ISO）。 */
+  readonly dueAt: string
+}
+
+/** 等一个不认识的外部信号（工单、CI、第三方系统）。 */
+export interface ExternalWait extends WaitBase {
+  readonly on: 'external'
+}
+
+/** 这一轮在等什么。 */
+export type Wait = SessionWait | HumanWait | TimeWait | ExternalWait
+
+/** 这一轮怎么收场的。 */
+export interface SucceededOutcome {
+  readonly kind: 'succeeded'
+}
+
+/** 跳过：这件事没人接、或分诊关着。**不是失败**，红色只留给真错。 */
+export interface SkippedOutcome {
+  readonly kind: 'skipped'
+  readonly reason: string
+}
+
+/** 放弃：人取消的，或等到超时。 */
+export interface AbandonedOutcome {
+  readonly kind: 'abandoned'
+  readonly by: 'human' | 'timeout'
+  readonly reason: string
+  /** 人取消时，已执行动作的回滚窗口截止时间（过了就只能手工收拾）。 */
+  readonly undoableUntil?: string
+}
+
+/** 失败。 */
+export interface FailedOutcome {
+  readonly kind: 'failed'
+  readonly failure: Failure
+}
+
+/** 这一轮的结果。 */
+export type Outcome = SucceededOutcome | SkippedOutcome | AbandonedOutcome | FailedOutcome
+
+/** 排队中（刚被事件选中，还没开始跑）。 */
+export interface QueuedPhase {
+  readonly phase: 'queued'
+}
+
+/** 正在跑。 */
+export interface RunningPhase {
+  readonly phase: 'running'
+  readonly startedAt: string
+  /** 当前这一格（能取到就填）；画布点亮用。 */
+  readonly node?: string
+}
+
+/** 停在某处等信号。 */
+export interface WaitingPhase {
+  readonly phase: 'waiting'
+  readonly since: string
+  readonly wait: Wait
+}
+
+/** 收场了。 */
+export interface SettledPhase {
+  readonly phase: 'settled'
+  readonly at: string
+  readonly outcome: Outcome
+}
+
+/** 一轮执行走到哪了。**引擎写、其他人只读**。 */
+export type RunPhase = QueuedPhase | RunningPhase | WaitingPhase | SettledPhase
+
+/** 还没看一眼。 */
+export interface UnseenHandling {
+  readonly kind: 'unseen'
+}
+
+/** 看过了，但还没收拾。仍占「待一看」那一列。 */
+export interface SeenHandling {
+  readonly kind: 'seen'
+  readonly at: string
+}
+
+/** 先放一放，到点自动回到「要我处理 / 待一看」。 */
+export interface SnoozedHandling {
+  readonly kind: 'snoozed'
+  readonly at: string
+  readonly until: string
+}
+
+/** 收拾完了：从看板出队（仍可在归档里查到）。 */
+export interface ClosedHandling {
+  readonly kind: 'closed'
+  readonly at: string
+  readonly by: 'human'
+  readonly reason?: string
+}
+
+/** 人对一条任务的处理态度。**只有人的操作会改它**——引擎永远不写。 */
+export type Handling = UnseenHandling | SeenHandling | SnoozedHandling | ClosedHandling
 
 /** 链上的一格。 */
 export interface TaskNodeRecord {
   readonly id: string
-  /** `trigger` | `classify` | `rule` | 动作 kind | `session`。 */
+  /** `trigger` | `switch` | `classify` | 动作 kind | `session`。 */
   readonly kind: string
   /**
-   * 它在事件流图上是哪个节点；旧链式任务没有。
+   * 它在**图上的节点 id**（不是类型）。
    *
    * 看板靠这一对把执行记录贴回画布：`flowId` 决定画哪张图（子工作流不一样），
    * `nodeId` 决定点亮哪一个方块。
    */
   readonly nodeId?: string
+  /** 这一格是在哪张图里跑的（事件流 / 子工作流）。 */
   readonly flowId?: string
   readonly at: string
   readonly ok: boolean
   readonly detail: string
-  readonly failure?: 'config' | 'transient' | 'fatal'
+  readonly failure?: FailureKind
   readonly actionIndex?: number
   /** 只有会话节点（与建了会话的动作）才有。 */
   readonly sessionId?: string
   /**
-   * 这是哪一轮的记录。
+   * 这一格属于第几轮执行。
    *
-   * 同一个任务会重跑（重试、追问），记录全留在 `nodes` 里；画布点亮只看本轮，
-   * 否则上一轮的失败会一直红着。旧记录没有这个字段，按「都算」处理。
+   * 同一件事会重跑（重试、追问），记录全留在 `nodes` 里；画布点亮只看本轮，
+   * 否则上一轮的失败会一直红着。
    */
   readonly runId?: string
+  /** 结构化证据：事件摘要、分类标签、规则 id、动作配置、会话状态。 */
   readonly data?: Readonly<Record<string, unknown>>
+}
+
+/** 触发这个任务的事件（可序列化，重放用）。 */
+export interface TaskEvent {
+  readonly type: string
+  readonly source: string
+  /** 连接器自己的形状；核心只透传。 */
+  readonly payload: unknown
+  readonly dedupeKey?: string
+}
+
+/** 落盘的「在等什么」——流程位置的一部分，只给画布与续跑用。 */
+export interface PendingWait {
+  readonly nodeId: string
+  readonly on: 'event' | 'human' | 'timer'
+  readonly token: string
+  readonly dueAt?: string
+  readonly resume?: Readonly<Record<string, unknown>>
+  readonly detail: string
+  /** 子工作流停在里面：恢复时先让它续跑，跑完再回到这一格。 */
+  readonly nested?: { readonly flowId: string; readonly progress: TaskProgress }
 }
 
 /**
  * 一次执行走到哪了。
  *
  * 节点图执行器的 `FlowProgress` 在页面这一侧的最小投影：页面只需要知道
- * 「哪些已经跑过、正在跑哪一格、下一步是哪一格、卡在哪一格」，其余字段
- * （满足的边、等多久、挂起几次）由引擎自己用，不必过桥。
+ * 「哪些已经跑过、正在跑哪一格、下一步是哪一格、卡在哪一格」。
+ * **看板不从它推状态**——那是 `phase` 的职责。
  */
 export interface TaskProgress {
   readonly done: readonly string[]
@@ -484,6 +474,18 @@ export interface TaskProgress {
   readonly running?: readonly string[]
   /** 挂在这个节点上等外部结果。 */
   readonly suspendedAt?: string
+  /** 在等什么；与 `suspendedAt` 同生同灭。 */
+  readonly pending?: PendingWait
+  /** 这一轮挂起过几次。 */
+  readonly suspends: number
+}
+
+/** 一条任务原本是什么形状（迁移留痕；界面可展示，逻辑不得据此判定）。 */
+export interface MigratedFrom {
+  /** 旧模型里的 `TaskStatus`。 */
+  readonly status: string
+  /** 旧模型里人有没有点过「看到了」。 */
+  readonly acknowledged?: boolean
 }
 
 /** 一个任务：一个事件被触发器选中后的整条链。 */
@@ -496,17 +498,23 @@ export interface Task {
   readonly title: string
   readonly at: string
   readonly updatedAt: string
-  readonly status: TaskStatus
+  /** 轴一：这一轮走到哪了。引擎写。 */
+  readonly phase: RunPhase
+  /** 轴二：人处理了没。只有人的操作会改。 */
+  readonly handling: Handling
   readonly nodes: readonly TaskNodeRecord[]
-  /** 这一轮的执行进度；跑完且没有后续时缺省。 */
-  readonly progress?: TaskProgress
-  /** 这一轮的事件与上游出参，节点配置里的 `{键}` 就查它。 */
-  readonly vars?: Readonly<Record<string, string>>
-  /** 这一轮的 id；节点记录上的 `runId` 指向它。 */
-  readonly runId?: string
-  readonly awaitingConfirmation?: boolean
-  readonly acknowledged?: boolean
+  /** 延迟动作的撤销窗口截止时间；窗口内可以取消，之后只能回滚。 */
   readonly undoableUntil?: string
+  /** 触发它的事件（可序列化），重放用。 */
+  readonly event: TaskEvent
+  /** 动作模板里能用的变量。 */
+  readonly vars: Readonly<Record<string, string>>
+  /** 当前这一轮的流程位置；只服务画布与续跑。 */
+  readonly progress?: TaskProgress
+  /** 当前这一轮的 id；节点记录上的 `runId` 指向它。 */
+  readonly activeRunId?: string
+  /** 只由迁移写入；告诉我它原本是旧模型的哪种状态。 */
+  readonly migratedFrom?: MigratedFrom
 }
 
 /**
@@ -537,9 +545,6 @@ export interface TaskConnectorInfo {
 export interface WorkbenchState {
   /** 看板的真相：每个任务是一条节点链。 */
   readonly tasks: readonly Task[]
-  /** 已废弃（旧卡片管线）：留着字段是为了旧页面不炸，值恒为空。 */
-  readonly cards: readonly WorkbenchCard[]
-  readonly sessions: readonly WorkbenchSession[]
   readonly connectors: readonly TaskConnectorInfo[]
   readonly revision: number
 }

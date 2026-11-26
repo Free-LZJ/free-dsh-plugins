@@ -57,8 +57,10 @@ function task(): Task {
     title: 'PROJ-1 崩了',
     at: '2026-11-06T10:00:00.000Z',
     updatedAt: '2026-11-06T10:00:02.000Z',
-    status: 'running',
-    runId: 'run-1',
+    phase: { phase: 'running', startedAt: '2026-11-06T10:00:00.000Z', node: 'step' },
+    handling: { kind: 'unseen' },
+    activeRunId: 'run-1',
+    event: { type: 'mail.received', source: 'mail', payload: {} },
     vars: { subject: 'PROJ-1 崩了' },
     nodes: [
       rec({ id: 'n1', kind: 'trigger', nodeId: 'trigger', flowId: 'mail/new', runId: 'run-1', detail: '收到' }),
@@ -67,7 +69,7 @@ function task(): Task {
         at: '2026-11-06T10:00:02.000Z', detail: '发出去了', data: { status: 200 },
       }),
     ],
-    progress: { done: ['trigger', 'step'], satisfied: [], ready: ['end'], running: [] },
+    progress: { done: ['trigger', 'step'], satisfied: [], ready: ['end'], running: [], suspends: 0 },
   }
 }
 
@@ -75,12 +77,11 @@ function task(): Task {
 function face(): BoardFace {
   return {
     tasks: () => [],
-    running: () => [],
-    rhythm: () => 'immediate',
-    setRhythm: () => {},
-    rhythmMs: () => 0,
-    undo: async () => ({ ok: true }),
-    acknowledge: async () => ({ ok: true }),
+    markSeen: async () => ({ ok: true }),
+    snooze: async () => ({ ok: true }),
+    close: async () => ({ ok: true }),
+    reopen: async () => ({ ok: true }),
+    cancel: async () => ({ ok: true }),
     retry: async () => ({ ok: true }),
     openRules: () => {},
     flow: async () => ({ flows: [FLOW], nodeTypes: TYPES }),
@@ -99,7 +100,7 @@ async function openDetail(): Promise<void> {
     <BoardView
       face={face()}
       t={t}
-      data={{ tasks: buildTasks([one], new Set(), 60_000, now, t), loaded: true, error: '' }}
+      data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }}
     />,
   )
   fireEvent.click(screen.getByLabelText('PROJ-1 崩了'))

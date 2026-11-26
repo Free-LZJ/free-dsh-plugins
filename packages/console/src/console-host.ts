@@ -31,7 +31,7 @@ import type { TaskEngine } from '@free-lzj/dsh-decision'
 import { PresenceGate } from './builtin-channels.ts'
 import { ChannelRegistry, type NoticeDelivery } from './channels.ts'
 import type {
-  ArchiveRhythm, ChannelInfo, ConsoleLayout, ConsoleLogEntry, ConsoleNotice, ConsoleNoticeRecord, ConsoleState, ConsoleView,
+  ChannelInfo, ConsoleLayout, ConsoleLogEntry, ConsoleNotice, ConsoleNoticeRecord, ConsoleState, ConsoleView,
   NoticeTone, RunningSession,
 } from './protocol.ts'
 import { emptyPrefs, readPrefs, readRecords, writePrefs, writeRecords, type ConsolePrefs, type ConsoleRecords } from './store.ts'
@@ -51,14 +51,6 @@ export const LOG_LIMIT = 100
 
 /** The view a profile that never navigated opens on. */
 export const DEFAULT_VIEW: ConsoleView = 'board'
-
-/**
- * 没配置过时的归档节奏。
- *
- * 默认「结束即归」：看板是拿来看还在动的东西的，走完的任务留在板上只会把它
- * 变成一份日志。想多看一会儿的人自己调宽。
- */
-export const DEFAULT_ARCHIVE_RHYTHM: ArchiveRhythm = 'immediate'
 
 /**
  * What a plugin does when the user picks one of its item's actions.
@@ -333,6 +325,13 @@ export class ConsoleHost extends Service {
     const rootId = typeof notice.rootId === 'string' && notice.rootId !== ''
       ? notice.rootId
       : notice.sessionId === undefined ? undefined : this.rootOfSession(notice.sessionId)
+    // 两端都齐了才算一条可跳转的来源：缺一半的 `task` 比没有更容易骗人。
+    const task = notice.task !== undefined
+      && typeof notice.task.connector === 'string' && notice.task.connector !== ''
+      && typeof notice.task.key === 'string' && notice.task.key !== ''
+      ? { connector: notice.task.connector, key: notice.task.key }
+      : undefined
+    const detail = typeof notice.detail === 'string' && notice.detail.trim() !== '' ? notice.detail : undefined
     const record: ConsoleNoticeRecord = {
       ...envelope,
       delivered,
@@ -342,6 +341,8 @@ export class ConsoleHost extends Service {
       ...(actions === undefined ? {} : { actions }),
       ...(notice.sessionId === undefined ? {} : { sessionId: notice.sessionId }),
       ...(rootId === undefined ? {} : { rootId }),
+      ...(detail === undefined ? {} : { detail }),
+      ...(task === undefined ? {} : { task }),
     }
     this.notices.unshift(record)
     if (this.notices.length > NOTICE_LIMIT) this.notices.length = NOTICE_LIMIT
@@ -392,6 +393,44 @@ export class ConsoleHost extends Service {
   dismiss(id: string): ItemResult {
     if (!this.replace(id, { state: 'dismissed' })) return { ok: false, message: '这个条目已经不在了' }
     return { ok: true }
+  }
+
+  /**
+   * 用户把这条看过了，但还没决定怎么处理。
+   *
+   * 与 `snooze` 的区别是这里没有任何后续动作：`seenAt` 只让列表不再标未读，
+   * `state` 一动不动 —— 等待中的条目仍然是 `new`，仍然计入 `awaiting`。把「看过」
+   * 当成「处理过」会让队列骗人，所以这两件事分开记。
+   * @param id - the item.
+   * @returns ok, or why not.
+   */
+  markSeen(id: string): ItemResult {
+    const current = this.notices.find(record => record.id === id)
+    if (current === undefined) return { ok: false, message: '这个条目已经不在了' }
+    // 已经读过就不再写盘：重复点开同一条不该一直产生状态推送。
+    if (current.seenAt !== undefined) return { ok: true }
+    if (!this.replace(id, { seenAt: Date.now() })) return { ok: false, message: '这个条目已经不在了' }
+    return { ok: true }
+  }
+
+  /**
+   * 把还没读过的全部标记成读过。
+   * @returns 改了多少条。
+   */
+  markAllSeen(): { readonly ok: true; readonly changed: number } {
+    const now = Date.now()
+    let changed = 0
+    for (let index = 0; index < this.notices.length; index += 1) {
+      const record = this.notices[index]
+      if (record === undefined || record.seenAt !== undefined) continue
+      this.notices[index] = { ...record, seenAt: now }
+      changed += 1
+    }
+    if (changed > 0) {
+      void this.saveRecords()
+      this.bump()
+    }
+    return { ok: true, changed }
   }
 
   /**
@@ -563,7 +602,6 @@ export class ConsoleHost extends Service {
       awaiting: this.awaiting(),
       availableChannels: this.channelInfos(),
       layout: this.layout,
-      archiveRhythm: this.prefs.archiveRhythm ?? DEFAULT_ARCHIVE_RHYTHM,
       currentView: this.prefs.currentView ?? DEFAULT_VIEW,
       pinned: this.prefs.pinned,
       running: this.running,
@@ -610,16 +648,6 @@ export class ConsoleHost extends Service {
     await this.ready
     if ((this.prefs.currentView ?? DEFAULT_VIEW) === view) return
     await this.save({ ...this.prefs, currentView: view })
-  }
-
-  /**
-   * 记住归档节奏：任务走完多久离开看板。
-   * @param rhythm - 新的节奏。
-   */
-  async setArchiveRhythm(rhythm: ArchiveRhythm): Promise<void> {
-    await this.ready
-    if ((this.prefs.archiveRhythm ?? DEFAULT_ARCHIVE_RHYTHM) === rhythm) return
-    await this.save({ ...this.prefs, archiveRhythm: rhythm })
   }
 
   /**

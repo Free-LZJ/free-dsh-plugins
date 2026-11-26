@@ -29,6 +29,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { TaskEngine } from '@free-lzj/dsh-decision'
 import { createDshConnector } from './abilities/connector.ts'
+import { activateDesktopWindow } from './activate-window.ts'
 import { customWaitProbe } from './abilities/custom/index.ts'
 import { createDshPorts } from './abilities/ports.ts'
 import { registerRoutes as registerAbilitiesRoutes } from './abilities/routes.ts'
@@ -46,6 +47,8 @@ import {
 } from './workbench/harness-session.ts'
 import { createWorkbenchSessionPort } from './workbench/session-port.ts'
 
+export { activateDesktopWindow, childEnvironment, PROTOCOL_REGISTRY_KEY, PROTOCOL_URL } from './activate-window.ts'
+export type { ActivateAnswer, ActivateDeps, ActivateReason } from './activate-window.ts'
 export { ConsoleHost } from './console-host.ts'
 export type { ConsoleEvent, ConsoleHostOptions } from './console-host.ts'
 export { ChannelRegistry } from './channels.ts'
@@ -153,7 +156,7 @@ export function apply(ctx: Context, config: Config): void {
   const lookup = { get: (name: string): unknown => ctx.get(name as never) }
   const log = (line: string): void => { ctx.logger.warn(line) }
   const ports = createDshPorts(lookup, log)
-  ctx.effect(() => decision.register(createDshConnector(lookup, { log, ports })), 'console: the built-in DSH connector')
+  ctx.effect(() => decision.register(createDshConnector(lookup, { log, ports, home })), 'console: the built-in DSH connector')
   // 等会话能不能醒，靠的是引擎级探针：它同时是连接器那侧「会话跑完了」与判活超时之间的桥梁。
   ctx.effect(() => decision.registerProbe(customWaitProbe(ports)), 'console: the built-in wait probe')
   // 能力目录的只读路由；页面（`AbilitiesPanel`）读的就是这条。
@@ -165,10 +168,11 @@ export function apply(ctx: Context, config: Config): void {
     },
     // 引擎每走一步都会 bump：看板靠这条信号把「五秒后看到」变成「当场看到」。
     subscribe: (listener) => decision.subscribe(() => { listener() }),
-    running: () => host.state().running,
-    rhythm: () => host.state().archiveRhythm,
-    undo: async (taskId) => await decision.undo(taskId),
-    acknowledge: async (taskId, acknowledged) => await decision.acknowledge(taskId, acknowledged),
+    markSeen: async (taskId) => await decision.markSeen(taskId),
+    snooze: async (taskId, until) => await decision.snooze(taskId, until),
+    close: async (taskId, reason) => await decision.close(taskId, reason),
+    reopen: async (taskId) => await decision.reopen(taskId),
+    cancel: async (taskId) => await decision.cancel(taskId),
     retry: async (taskId) => await decision.retry(taskId),
     applyDeferred: async (deferredId) => await decision.applyDeferred(deferredId),
     setConnector: async (id, enabled) => await decision.setConnectorEnabled(id, enabled),
@@ -223,8 +227,13 @@ export function apply(ctx: Context, config: Config): void {
     setView: async (view) => {
       await host.setView(view)
     },
-    setArchiveRhythm: async (rhythm) => {
-      await host.setArchiveRhythm(rhythm)
+    // 激活是「试着办一下」而不是「必须办到」：非桌面端、协议未注册都只是原因，
+    // 页面照常把自己那份降级做完，不该在这里抛错。
+    activate: async () => {
+      const answer = await activateDesktopWindow()
+      // 点一次通知就一行：点击到底有没有走到宿主，是「点了没反应」唯一的现场线索。
+      ctx.logger.info(`console: window activation ${answer.ok ? 'started' : `declined (${answer.reason ?? 'unknown'})`}`)
+      return answer
     },
   }
 

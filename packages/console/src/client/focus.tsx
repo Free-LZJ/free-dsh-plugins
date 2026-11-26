@@ -12,8 +12,8 @@
 
 import { useState, type ReactNode } from 'react'
 import { Button, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { RunningSession, WorkbenchCard } from '../protocol.ts'
-import type { WorkbenchFace } from './workbench/board.tsx'
+import type { RunningSession, Task } from '../protocol.ts'
+import { zoneOf, type WorkbenchFace } from './workbench/board.tsx'
 import type { Translate } from './locales.ts'
 import { shortSessionId } from './session-label.ts'
 import { CLS } from './styles.ts'
@@ -136,11 +136,11 @@ export function FocusPage(props: {
   )
 }
 /**
- * The third state tier: work finished and waiting for a human.
+ * The third state tier: work finished and nobody has looked at it yet.
  *
- * It comes from the board, not from the harness: `awaitingConfirmation` already means
- * "the run is over and its result has not been looked at yet". Reading it here keeps the
- * promise that none of these tiers is invented state.
+ * It comes from the board, not from the harness: the seat is derived by the board's own
+ * `zoneOf`, which is the one authority on where a task sits. Reusing it here keeps the
+ * promise that none of these tiers is invented state and that the two panels agree.
  *
  * The hook lives in this component so it only runs when a board exists — a conditional
  * hook inside the page would break the rules of hooks.
@@ -154,9 +154,9 @@ function AwaitingList(props: {
   readonly openSession?: (sessionId: string) => OpenOutcome
   readonly canOpen: boolean
 }): ReactNode {
-  // 看板快照在首帧是 undefined（数据还在路上），那时没有「待回写」可言。
-  const awaiting: readonly WorkbenchCard[] =
-    props.face.useBoard(state => state?.cards.filter(card => card.awaitingConfirmation)) ?? []
+  // 看板快照在首帧是 undefined（数据还在路上），那时没有「待一看」可言。
+  const awaiting: readonly Task[] =
+    props.face.useBoard(state => state?.tasks.filter(task => zoneOf(task, Date.now()) === 'fresh')) ?? []
   return (
     <>
       <h3 className={CLS.viewSubheading}>
@@ -166,22 +166,26 @@ function AwaitingList(props: {
         ? <p className={CLS.empty}>{props.t('focusAwaitingEmpty')}</p>
         : (
           <ul className={CLS.focusList}>
-            {awaiting.map(card => (
-              <li key={card.id} className={CLS.focusItem}>
-                <div className={CLS.focusMain}>
-                  <span className={CLS.focusTitle}>{card.title}</span>
-                </div>
-                <span className={CLS.focusState}>
-                  <StateDot state="done" />
-                  <Tag tone="quiet">{props.t('focusAwaitingTag')}</Tag>
-                  {props.canOpen && props.openSession !== undefined && card.sessionId !== undefined && (
-                    <Button size="sm" onClick={() => { props.openSession?.(card.sessionId as string) }}>
-                      {props.t('focusOpen')}
-                    </Button>
-                  )}
-                </span>
-              </li>
-            ))}
+            {awaiting.map((task) => {
+              // 一条链可能有多个会话：这里只跳第一个，跟卡片上的纪律一致。
+              const sessionId = task.nodes.find(node => node.sessionId !== undefined)?.sessionId
+              return (
+                <li key={task.id} className={CLS.focusItem}>
+                  <div className={CLS.focusMain}>
+                    <span className={CLS.focusTitle}>{task.title}</span>
+                  </div>
+                  <span className={CLS.focusState}>
+                    <StateDot state="done" />
+                    <Tag tone="quiet">{props.t('focusAwaitingTag')}</Tag>
+                    {props.canOpen && props.openSession !== undefined && sessionId !== undefined && (
+                      <Button size="sm" onClick={() => { props.openSession?.(sessionId) }}>
+                        {props.t('focusOpen')}
+                      </Button>
+                    )}
+                  </span>
+                </li>
+              )
+            })}
           </ul>
         )}
     </>

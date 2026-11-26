@@ -17,6 +17,7 @@ import type { ConsoleLogEntry, ConsoleNoticeRecord, RunningSession } from '../pr
 import type { Translate } from './locales.ts'
 import { sourceLabel } from './locales.ts'
 import { sessionLabel } from './focus.tsx'
+import { NoticeDetail, isUnread } from './notice-detail.tsx'
 import { CLS } from './styles.ts'
 
 /** 这一块要读和要调的东西。 */
@@ -29,6 +30,11 @@ export interface AttentionProps {
   readonly log: () => readonly ConsoleLogEntry[]
   readonly actOnItem: (id: string, actionId: string) => Promise<{ ok: boolean; message?: string }>
   readonly dismissItem: (id: string) => Promise<{ ok: boolean; message?: string }>
+
+  /** 跳到这条通知说的是哪件事。 */
+  readonly openNotice?: (notice: ConsoleNoticeRecord) => { readonly ok: boolean; readonly message?: string }
+  readonly markSeen?: (id: string) => void
+  readonly markAllSeen?: () => void
 }
 
 /** 条目是否还在等人。 */
@@ -55,7 +61,10 @@ function open(url: string): void {
  * @param notice - 这一条。
  * @returns the row.
  */
-function WaitingRow(props: AttentionProps & { readonly notice: ConsoleNoticeRecord }): ReactNode {
+function WaitingRow(props: AttentionProps & {
+  readonly notice: ConsoleNoticeRecord
+  readonly onOpen: (notice: ConsoleNoticeRecord) => void
+}): ReactNode {
   const { notice, t } = props
   const link = notice.link
   /** 上一次点击没生效的原因；空串表示没有。 */
@@ -72,14 +81,16 @@ function WaitingRow(props: AttentionProps & { readonly notice: ConsoleNoticeReco
   }
   return (
     <li className={CLS.attentionItem}>
-      <div className={CLS.attentionMain}>
+      {/* 点标题是为了看清它到底在说什么：摘要一行，详情里才有全部交代。 */}
+      <button type="button" className={CLS.attentionMainButton} onClick={() => { props.onOpen(notice) }}>
         <span className={CLS.attentionTitle}>{notice.title}</span>
         {notice.body !== undefined && <span className={CLS.attentionBody}>{notice.body}</span>}
         <span className={CLS.attentionMeta}>
+          {isUnread(notice) && <span className={CLS.noticeUnreadDot} aria-label={t('noticeUnread')} />}
           {notice.source !== undefined && <Tag tone="outline">{sourceLabel(notice.source, t)}</Tag>}
           <span className={CLS.noticeTime}>{new Date(notice.createdAt).toLocaleTimeString()}</span>
         </span>
-      </div>
+      </button>
       <div className={CLS.attentionActions}>
         {link !== undefined && (
           <Button size="sm" variant="outline" onClick={() => { open(link) }}>
@@ -117,6 +128,12 @@ export function AttentionQueue(props: AttentionProps): ReactNode {
    * 是把「处理完了吗」这个问题挪个位置问。需要回看时再展开。
    */
   const [archiveOpen, setArchiveOpen] = useState(false)
+  /** 正在看详情的那一条；null 表示没有弹层。 */
+  const [detail, setDetail] = useState<ConsoleNoticeRecord | null>(null)
+  /** 未读条数：它和「待处理」不是一回事，一个说看没看过，一个说处理完没有。 */
+  const unread = props.notices.filter(isUnread).length
+  /** 打开一条通知的详情。 @param notice - 被点开的那一条。 */
+  const openDetail = (notice: ConsoleNoticeRecord): void => { setDetail(notice) }
   return (
     <section className={CLS.attention} aria-label={props.t('attentionTitle')}>
       <div className={CLS.attentionHead}>
@@ -130,7 +147,19 @@ export function AttentionQueue(props: AttentionProps): ReactNode {
           )}
       </div>
       {/* 口径写在界面上：这里只数工作台条目，会话层面的「等你回答」不在其中。 */}
-      <p className={CLS.viewMeta}>{props.t('attentionItemsOnly')}</p>
+      <div className={CLS.attentionMetaRow}>
+        <span className={CLS.viewMeta}>{props.t('attentionItemsOnly')}</span>
+        {unread > 0 && (
+          <span className={CLS.viewMeta}>
+            {props.t('noticeUnreadCount', { count: unread })}
+            {props.markAllSeen !== undefined && (
+              <Button variant="ghost" size="sm" onClick={props.markAllSeen}>
+                {props.t('noticeMarkAllSeen')}
+              </Button>
+            )}
+          </span>
+        )}
+      </div>
       {/*
         「它现在在替我干什么」和「它要我干什么」并列：一个替你干活的系统如果不可见，
         人就不敢放手。这一块只列标题与目录，不做会话浏览——那是另一个屏。
@@ -152,7 +181,7 @@ export function AttentionQueue(props: AttentionProps): ReactNode {
         ? <p className={CLS.empty}>{props.t('attentionEmpty')}</p>
         : (
           <ul className={CLS.attentionList}>
-            {waiting.map(notice => <WaitingRow key={notice.id} {...props} notice={notice} />)}
+            {waiting.map(notice => <WaitingRow key={notice.id} {...props} notice={notice} onOpen={openDetail} />)}
           </ul>
         )}
       {settled.length > 0 && (
@@ -169,9 +198,9 @@ export function AttentionQueue(props: AttentionProps): ReactNode {
             <ul className={CLS.attentionList}>
               {settled.map(notice => (
                 <li key={notice.id} className={CLS.attentionItem}>
-                  <div className={CLS.attentionMain}>
+                  <button type="button" className={CLS.attentionMainButton} onClick={() => { openDetail(notice) }}>
                     <span className={CLS.attentionTitle}>{notice.title}</span>
-                  </div>
+                  </button>
                   <Tag tone={notice.state === 'resolved' ? 'success' : 'outline'}>
                     {notice.state === 'resolved'
                       ? props.t('noticeDone')
@@ -205,6 +234,23 @@ export function AttentionQueue(props: AttentionProps): ReactNode {
             ))}
           </ul>
         </>
+      )}
+      {detail !== null && (
+        <NoticeDetail
+          t={props.t}
+          notice={detail}
+          onClose={() => { setDetail(null) }}
+          onOpenSource={props.openNotice ?? (notice => {
+            if (notice.link !== undefined) {
+              open(notice.link)
+              return { ok: true }
+            }
+            return { ok: false, message: props.t('noticeNothingToDo') }
+          })}
+          actOnItem={props.actOnItem}
+          dismissItem={props.dismissItem}
+          onMarkSeen={(id) => { props.markSeen?.(id) }}
+        />
       )}
     </section>
   )

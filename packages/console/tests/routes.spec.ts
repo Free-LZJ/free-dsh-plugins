@@ -12,7 +12,7 @@ import { Readable, Writable } from 'node:stream'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { isMutationRequest, isSameOrigin, registerRoutes, type RouteHost } from '../src/routes.ts'
-import { CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from '../src/paths.ts'
+import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from '../src/paths.ts'
 import type { ConsoleHost } from '../src/console-host.ts'
 import type { ConsoleState } from '../src/protocol.ts'
 
@@ -72,7 +72,6 @@ const STATE: ConsoleState = {
   awaiting: 0,
   availableChannels: [{ id: 'desktop', enabled: true }, { id: 'inapp', enabled: true }],
   layout: 'grid',
-  archiveRhythm: 'immediate',
   currentView: 'board',
   pinned: [],
   running: [],
@@ -84,7 +83,7 @@ const STATE: ConsoleState = {
 interface Bench {
   routes: Map<string, Handler>
   written: unknown[]
-  saved: { layout: string[]; view: string[]; channels: unknown[]; pinned: unknown[]; cleared: number }
+  saved: { layout: string[]; view: string[]; channels: unknown[]; pinned: unknown[]; cleared: number; activated: number }
   host: RouteHost
   detach: () => void
 }
@@ -96,7 +95,7 @@ interface Bench {
 function bench(): Bench {
   const routes = new Map<string, Handler>()
   const written: unknown[] = []
-  const saved = { layout: [] as string[], view: [] as string[], rhythm: [] as string[], channels: [] as unknown[], pinned: [] as unknown[], cleared: 0 }
+  const saved = { layout: [] as string[], view: [] as string[], channels: [] as unknown[], pinned: [] as unknown[], cleared: 0, activated: 0 }
   const openGates: (() => void)[] = []
   const detach = (): void => {
     for (const close of openGates.splice(0)) close()
@@ -126,9 +125,9 @@ function bench(): Bench {
       saved.view.push(view)
       return Promise.resolve()
     },
-    setArchiveRhythm: (rhythm) => {
-      saved.rhythm.push(rhythm)
-      return Promise.resolve()
+    activate: () => {
+      saved.activated += 1
+      return Promise.resolve({ ok: true })
     },
   }
   const scoped = {
@@ -166,9 +165,31 @@ async function call(route: Benchmark, req: IncomingMessage): Promise<RecordedRes
 type Benchmark = Bench
 
 describe('console routes', () => {
-  it('mounts the four paths the page speaks to', () => {
+  it('mounts the five paths the page speaks to', () => {
     const { routes } = bench()
-    expect([...routes.keys()].sort()).toEqual([CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH].sort())
+    expect([...routes.keys()].sort()).toEqual([ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH].sort())
+  })
+
+  it('asks the Host to bring the desktop window forward', async () => {
+    const route = bench()
+    const res = await call(route, request({
+      url: ACTIVATE_PATH,
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-console': '1' },
+      body: JSON.stringify({}),
+    }))
+    // 200 是「问过宿主了」：宿主答不了（不是桌面端、协议没注册）也照样是 200，
+    // 因为那不是这次请求的错，页面会安静地退回 window.focus()。
+    expect(res.status).toBe(200)
+    expect(res.json).toEqual({ ok: true })
+    expect(route.saved.activated).toBe(1)
+  })
+
+  it('refuses an activation that is not a mutation', async () => {
+    const route = bench()
+    const res = await call(route, request({ url: ACTIVATE_PATH, method: 'POST' }))
+    expect(res.status).toBe(403)
+    expect(route.saved.activated).toBe(0)
   })
 
   it('answers state to a same-origin read', async () => {

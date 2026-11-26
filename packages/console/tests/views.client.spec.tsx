@@ -28,8 +28,6 @@ afterEach(cleanup)
 function board(): WorkbenchState {
   return {
     tasks: [],
-    cards: [],
-    sessions: [],
     connectors: [{
       id: 'mail',
       label: '邮件',
@@ -47,15 +45,6 @@ function board(): WorkbenchState {
 function face(state: WorkbenchState): WorkbenchFace {
   return {
     useBoard: <S,>(select: (current: WorkbenchState | undefined) => S) => select(state),
-    useNotices: <S,>(select: (current: readonly never[]) => S) => select([]),
-    dispatch: async () => true,
-    move: async () => true,
-    interrupt: async () => true,
-    pause: async () => true,
-    resume: async () => true,
-    end: async () => true,
-    confirm: async () => true,
-    detach: async () => true,
   }
 }
 

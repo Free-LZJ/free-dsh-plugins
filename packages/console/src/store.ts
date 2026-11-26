@@ -15,7 +15,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { CONSOLE_VIEWS, CONSOLE_LAYOUTS, ARCHIVE_RHYTHMS, type ArchiveRhythm, type ConsoleLayout, type ConsoleLogEntry, type ConsoleNoticeRecord, type ConsoleView } from './protocol.ts'
+import { CONSOLE_VIEWS, CONSOLE_LAYOUTS, type ConsoleLayout, type ConsoleLogEntry, type ConsoleNoticeRecord, type ConsoleView } from './protocol.ts'
 
 /** The directory below `$DSH_HOME` these files live in. */
 export const STATE_DIR = 'dsh-console'
@@ -31,12 +31,6 @@ export interface ConsolePrefs {
    * view, so an older document (and a fresh profile) both stay valid.
    */
   currentView?: ConsoleView
-  /**
-   * 任务走完之后多久离开看板。
-   *
-   * 缺省时按「结束即归」——板面只留还在动的东西，看板才真的是聚焦。
-   */
-  archiveRhythm?: ArchiveRhythm
   /**
    * 首页布局。
    *
@@ -144,11 +138,14 @@ export async function writeRecords(home: string, records: ConsoleRecords): Promi
 
 /**
  * Write one JSON document below {@link STATE_DIR}.
+ *
+ * 导出是为了让这个目录下的**每一份**文档走同一条写入路径（临时名 + rename）：多一份
+ * 自己拼路径的实现，就多一个会在崩溃时留下半个文件的地方。
  * @param home - the harness home directory.
  * @param name - the file name inside the directory.
  * @param value - what to serialize.
  */
-async function writeJson(home: string, name: string, value: unknown): Promise<void> {
+export async function writeJson(home: string, name: string, value: unknown): Promise<void> {
   const directory = join(home, STATE_DIR)
   const target = join(directory, name)
   const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
@@ -195,15 +192,6 @@ export function isConsoleView(value: unknown): value is ConsoleView {
 }
 
 /**
- * Whether a hand-edited value names an archive rhythm this build knows.
- * @param value - the candidate.
- * @returns true when it is one of {@link ARCHIVE_RHYTHMS}.
- */
-export function isArchiveRhythm(value: unknown): value is ArchiveRhythm {
-  return typeof value === 'string' && ARCHIVE_RHYTHMS.includes(value as ArchiveRhythm)
-}
-
-/**
  * Whether a hand-edited value names a layout this build knows.
  * @param value - the candidate.
  * @returns true when it is one of {@link CONSOLE_LAYOUTS}.
@@ -226,7 +214,6 @@ function normalize(value: unknown): ConsolePrefs {
       ? candidate.filter((item): item is string => typeof item === 'string')
       : [],
     ...(isConsoleView(document.currentView) ? { currentView: document.currentView } : {}),
-    ...(isArchiveRhythm(document.archiveRhythm) ? { archiveRhythm: document.archiveRhythm } : {}),
     ...(isConsoleLayout(document.layout) ? { layout: document.layout } : {}),
     // 空数组等于「哪个渠道都不发」，那是坏文档而不是选择：丢掉它，回到配置行的默认。
     ...(isChannelList(document.channels) ? { channels: [...document.channels] } : {}),

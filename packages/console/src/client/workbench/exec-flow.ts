@@ -98,9 +98,9 @@ export function recordsIn(task: Task, scope: FlowScope, nodeId: string): TaskNod
     return origin.nodeId === nodeId
       && (origin.flowId === scope.id || (scope.primary && origin.flowId === undefined))
   })
-  const scoped = task.runId === undefined
+  const scoped = task.activeRunId === undefined
     ? all
-    : all.filter(node => node.runId === undefined || node.runId === task.runId)
+    : all.filter(node => node.runId === undefined || node.runId === task.activeRunId)
   // 旧记录没有 runId；若本轮一条都对不上，宁可全给，也别显示成「没跑过」。
   return [...(scoped.length > 0 ? scoped : all)].sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
 }
@@ -119,7 +119,7 @@ export function markIn(task: Task, scope: FlowScope, nodeId: string): FlowMark {
     if (progress?.running?.includes(nodeId) === true) return 'running'
     // 任务收了（失败/完成）就别再画成「还在等」：旧版本超时只改状态、没清挂起态，
     // 画布会一直黄着，看着像图断在半路。
-    if (task.status === 'suspended' && progress?.suspendedAt === nodeId) return 'suspended'
+    if (task.phase.phase === 'waiting' && progress?.suspendedAt === nodeId) return 'suspended'
   }
   const records = recordsIn(task, scope, nodeId)
   const last = records[records.length - 1]
