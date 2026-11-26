@@ -56,6 +56,17 @@ pnpm run typecheck
 - 夹具里的临时目录一律用 `realpathSync.native(...)`（或 `await realpath(...)` 的 `.native` 等价物）取真实路径：`realpathSync` **不展开 8.3 短名**。CI 的 `TEMP` 是 `C:\Users\RUNNER~1\...`，git 返回的是长名，夹具停在短名会让 `toBe` / `samePath` 在 CI 全红、本地全绿。
 - 改动了 `packages/agent-import/tests/support/`、`packages/mail/tests/support/` 这类共享接线（模块表、运行时、jsdom 注入）时必须跑全量 `pnpm run test`，而不是单文件。
 
+## 持久化结构与数据升级
+
+改了持久化结构（`record.ts` 的字段、SQLite 表结构、`version: N` 的落盘形状、`tasks.json` 这类文件的形状）时，迁移测试是必交件，依据见 [`design-quality.md`](design-quality.md)：
+
+- 位置与命名：`packages/<包名>/tests/<store>.migrate.spec.ts`（如 `tests/task-migrate.spec.ts`）。
+- 夹具必须是**旧结构**的原始数据，不是手写的新结构对象。
+- 断言至少三条：升级后总条数不变；每个新字段都有值（表示「未知」时也必须是显式枚举值，不能是 `undefined`）；迁移跑第二遍结果不变（幂等）。
+- 迁移函数单独导出、单独测，不通过 `load()` 之类的读写路径间接测。
+- 有真实历史数据时用脱敏副本：放进 `tests/fixtures/`，断言迁移前后条数与各状态分布。
+- 缺这条测试视为改动未完成，不是「以后再补」。
+
 ## 运行时验证：另开第二实例
 
 要在真实界面里看插件效果时，**另起一个 DSH 实例**，不要碰用户当前在用的那个：
