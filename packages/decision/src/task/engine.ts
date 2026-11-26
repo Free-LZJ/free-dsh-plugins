@@ -27,7 +27,15 @@ import {
 import type { Rule, RuleFileError } from '../types.ts'
 
 import { readJson, writeTextFile } from '../store.ts'
-import { NODE_SIZE, resolvePositions, type LayoutAlign, type LayoutDirection, type LayoutStrategy } from '../flow/layout.ts'
+import {
+  NODE_SIZE,
+  resolveLayout,
+  resolvePositions,
+  type LayoutAlign,
+  type LayoutBand,
+  type LayoutDirection,
+  type LayoutStrategy,
+} from '../flow/layout.ts'
 import type { TaskConnector, TaskTestAnswer, TaskTestRef, WaitProbe } from './connector.ts'
 import type { EmitAck, TaskEvent } from './event.ts'
 import type { ActionNode } from './node.ts'
@@ -837,11 +845,26 @@ export class TaskEngine {
     return [...this.workflows.values()]
   }
 
-  flowView(focus?: string): { readonly flows: readonly Flow[]; readonly error?: string } {
+  /**
+   * 画布要的图：坐标已经补齐，外加按分组聚出来的分区带。
+   *
+   * 带按图 id 分开给：看板把多张图摊进一张画布时要自己加偏移，混在一起就没法对了。
+   * @param focus - 只画某个触发器下的节点。
+   * @returns 图、分区带，以及规则加载错误（有错也要能画）。
+   */
+  flowView(focus?: string): {
+    readonly flows: readonly Flow[]
+    readonly bands: Readonly<Record<string, readonly LayoutBand[]>>
+    readonly error?: string
+  } {
     // 事件流与子工作流优先；`flows/` 是老结构，迁移完就该空了。
     const source = this.eventFlows.size + this.workflows.size > 0
       ? [...this.eventFlows.values(), ...this.workflows.values()]
       : this.currentFlows
+    // 类型 → 分组。连接器会往注册表里加节点，所以每次现取，不缓存。
+    const groupByType = new Map(this.nodes.list().map(node => [node.type, node.group]))
+    const groupOf = (type: string): string | undefined => groupByType.get(type)
+    const bands: Record<string, readonly LayoutBand[]> = {}
     const flows = source.map(flow => {
       // 聚焦某条规则时**先筛再算坐标**：否则节点会散落在总览时的旧位置上，
       // 布局要按真正要画的那些节点重新来。
@@ -849,16 +872,19 @@ export class TaskEngine {
         ? flow.nodes
         : flow.nodes.filter(node => SHARED_FLOW_NODES.has(node.id) || node.id.startsWith(focus + '__'))
       const scoped: Flow = { ...flow, nodes }
-      const positions = resolvePositions(scoped)
+      const layout = resolveLayout(scoped, { groupOf })
+      if (layout.bands.length > 0) bands[flow.id] = layout.bands
       return {
         ...scoped,
         nodes: nodes.map(node => ({
           ...node,
-          pos: node.pos ?? positions.get(node.id) ?? { x: 0, y: 0 },
+          pos: node.pos ?? layout.positions.get(node.id) ?? { x: 0, y: 0 },
         })),
       }
     })
-    return this.rulesError === undefined ? { flows } : { flows, error: this.rulesError.message }
+    return this.rulesError === undefined
+      ? { flows, bands }
+      : { flows, bands, error: this.rulesError.message }
   }
 
   /**

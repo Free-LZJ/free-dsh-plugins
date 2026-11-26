@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { NODE_SIZE, layerOf, resolvePositions } from '../src/flow/layout.ts'
+import { NODE_SIZE, layerOf, resolveLayout, resolvePositions } from '../src/flow/layout.ts'
 import type { Flow, FlowNodeSpec } from '../src/flow/types.ts'
 
 /** 造一张图；`out` 用 id 列表简写。 */
@@ -125,3 +125,107 @@ describe('resolvePositions 不许把卡片排到彼此身上', () => {
     expect(gap).toBeGreaterThanOrEqual(NODE_SIZE.width)
   })
 })
+
+/** 造一张带类型的图：分区带要靠 type 反查分组。 */
+interface TypedSpec {
+  readonly id: string
+  readonly type: string
+  readonly out?: readonly string[]
+}
+
+function typedFlow(specs: readonly TypedSpec[]): Flow {
+  return {
+    id: 'f',
+    name: 'f',
+    connector: 'test',
+    nodes: specs.map((spec) => {
+      const outs = spec.out ?? []
+      return {
+        id: spec.id,
+        type: spec.type,
+        ...(outs.length === 0 ? {} : { out: outs.map((to) => ({ to })) }),
+      }
+    }),
+  }
+}
+
+/** 类型 → 分组，和引擎注册节点时那份表一个意思。 */
+const GROUPS: Readonly<Record<string, string>> = { start: 'trigger', branch: 'control', mail: 'action' }
+const groupOf = (type: string): string | undefined => GROUPS[type]
+
+describe('resolveLayout 的分区带', () => {
+  it('不传 groupOf 就不出带：老调用方拿到的东西一个字节都不变', () => {
+    const plain = flow({ a: ['b'], b: [] })
+    const result = resolveLayout(plain)
+    expect(result.bands).toEqual([])
+    expect([...result.positions.entries()]).toEqual([...resolvePositions(plain).entries()])
+  })
+
+  it('一个组出一条带，按 触发 → 控制 → 动作 排', () => {
+    const result = resolveLayout(
+      typedFlow([
+        { id: 'a', type: 'start', out: ['b'] },
+        { id: 'b', type: 'branch', out: ['c'] },
+        { id: 'c', type: 'mail' },
+      ]),
+      { groupOf },
+    )
+    expect(result.bands.map((band) => band.group)).toEqual(['trigger', 'control', 'action'])
+  })
+
+  it('带圈住自己那组的所有节点，还往外留一点', () => {
+    const result = resolveLayout(
+      typedFlow([
+        { id: 'a', type: 'start', out: ['b', 'c'] },
+        { id: 'b', type: 'branch' },
+        { id: 'c', type: 'branch' },
+      ]),
+      { groupOf },
+    )
+    const control = result.bands.find((band) => band.group === 'control')
+    expect(control).toBeDefined()
+    const box = control ?? { x: 0, y: 0, width: 0, height: 0, group: 'control' }
+    for (const id of ['b', 'c']) {
+      const at = result.positions.get(id)
+      expect(at).toBeDefined()
+      if (at === undefined) continue
+      expect(at.x).toBeGreaterThan(box.x)
+      expect(at.y).toBeGreaterThan(box.y)
+      expect(at.x + NODE_SIZE.width).toBeLessThan(box.x + box.width)
+      expect(at.y + NODE_SIZE.height).toBeLessThan(box.y + box.height)
+    }
+  })
+
+  it('组和组之间不叠：上一组的带够不着下一组的节点', () => {
+    const result = resolveLayout(
+      typedFlow([
+        { id: 'a', type: 'start', out: ['b'] },
+        { id: 'b', type: 'mail' },
+      ]),
+      { groupOf },
+    )
+    const first = result.bands[0]
+    const second = result.bands[1]
+    if (first === undefined || second === undefined) throw new Error('带没出来')
+    expect(first.y + first.height).toBeLessThanOrEqual(second.y)
+  })
+
+  it('同层里同组连成一片：带才画得成矩形，而不是把别人圈进来', () => {
+    const result = resolveLayout(
+      typedFlow([
+        { id: 'root', type: 'start', out: ['a1', 'b1', 'a2'] },
+        { id: 'a1', type: 'mail' },
+        { id: 'b1', type: 'branch' },
+        { id: 'a2', type: 'mail' },
+      ]),
+      { groupOf },
+    )
+    const xs = ['a1', 'a2'].map((id) => result.positions.get(id)?.x ?? 0).sort((left, right) => left - right)
+    const middle = result.positions.get('b1')?.x ?? 0
+    const first = xs[0] ?? 0
+    const last = xs[1] ?? 0
+    // 两个动作节点挨在一起，控制节点在它们外侧，不是夹在中间。
+    expect(middle <= first || middle >= last).toBe(true)
+  })
+})
+
