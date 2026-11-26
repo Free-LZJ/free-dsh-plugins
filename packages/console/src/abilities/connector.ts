@@ -20,6 +20,7 @@ import type { ActionNode, ActionSpecLike, TaskConnector, TaskContext, TaskTrigge
 import { capabilityActions } from './actions/generic.ts'
 import { followupAction, sessionAction } from './actions/session.ts'
 import { CUSTOM_ABILITY_IDS, customActions, customAbilityOf, sessionWaitProbe, type CustomAbility } from './custom/index.ts'
+import { createDshFlowNodes } from './nodes.ts'
 import { createDshPorts, type DshPorts, type ServiceLookup } from './ports.ts'
 
 /** 历史上就有的七个动作 kind；规则文件里已经写了它们，改不得。 */
@@ -207,6 +208,13 @@ export const toolTrigger: TaskTrigger = {
 
 /** 装配一个 DSH 连接器。 */
 export interface DshConnectorOptions {
+  /**
+   * 宿主家目录（`$DSH_HOME`）。
+   *
+   * 判重节点的登记簿落在它下面的状态目录里。这里是必填而不是可选：拿不到家目录就没有
+   * 登记簿，一节判重都跑不了——与其让它悄悄退化成「每次都算新一轮」，不如装配时就缺。
+   */
+  readonly home: string
   /** 一句日志出口。 */
   readonly log?: (line: string) => void
   /**
@@ -227,7 +235,7 @@ export interface DshConnectorOptions {
  * @param options - 日志出口。
  * @returns 可以直接交给 `TaskCore.register` 的连接器。
  */
-export function createDshConnector(ctx: ServiceLookup, options: DshConnectorOptions = {}): TaskConnector {
+export function createDshConnector(ctx: ServiceLookup, options: DshConnectorOptions): TaskConnector {
   const log = options.log ?? (() => undefined)
   const ports = options.ports ?? createDshPorts(ctx, log)
   const actions: ActionNode<ActionSpecLike, TaskContext>[] = [
@@ -244,6 +252,9 @@ export function createDshConnector(ctx: ServiceLookup, options: DshConnectorOpti
     note: '会话、投递、通知、脚本、MCP、HTTP、大模型，以及插话、会话间转述、等会话干完；会话按工作区登记，所以它出现在侧边栏对应目录下。',
     triggers: [toolTrigger],
     actions,
+    // 判重是**节点**不是动作：动作没法往下游写变量（`adapt.ts` 把 `data` 丢了），
+    // 而「这张单派到第几轮」必须先算出来再决定走哪条边。
+    nodes: createDshFlowNodes({ home: options.home, log }),
     ports,
     // 只认自己那类等待：别的令牌（工单回信、邮件回信）让提供方回答。
     // 实现与引擎级探针同一份（见 `custom/session.ts`），两处不会跑偏。

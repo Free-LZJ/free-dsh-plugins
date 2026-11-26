@@ -28,8 +28,9 @@ function contextOf(services: Map<string, unknown>): never {
 /** 一个记账的会话服务。 */
 function controller(calls: string[]): Map<string, unknown> {
   return new Map([['sessionController', {
-    async create(request: { cwd: string }) {
+    async create(request: { cwd: string; prompt?: string }) {
       calls.push(`create:${request.cwd}`)
+      if (typeof request.prompt === 'string') calls.push(`prompt:${request.prompt}`)
       return { sessionId: 'session-1' }
     },
     async resolveAgent(sessionId: string) {
@@ -84,7 +85,8 @@ function taskContext(input: {
       title: 't',
       at: '2026-11-10T00:00:00.000Z',
       updatedAt: '2026-11-10T00:00:00.000Z',
-      status: 'running',
+      phase: { phase: 'running', startedAt: '2026-11-10T00:00:00.000Z' },
+      handling: { kind: 'unseen' },
       nodes: [],
       event: { type: 'console.tool.invoked', source: 'dsh', payload: {} },
       vars: {},
@@ -188,6 +190,37 @@ describe('session 动作', () => {
     expect(outcome.wait?.dueAt).toBe('2026-11-10T04:00:00.000Z')
     // 挂起说明要能认出是哪个会话：截头 8 位只剩 `session-`，看板上所有等待都长一样。
     expect(outcome.wait?.detail).toBe('等会话 session-1 干完')
+  })
+
+  it('instructions 里的占位符按上游变量填好再投递', async () => {
+    // 这正是以前那个 bug：提示词里写着「从正文认出工单号」，可上游已经把单号抽出来了，
+    // 却没人把它填进提示词——会话只能靠猜，或者干等着问人。
+    const calls: string[] = []
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
+    const outcome = await sessionAction.run(
+      { kind: 'session', workspace: cwd, awaitSession: 'none', instructions: '修 {issueKey}，第 {round} 轮' },
+      taskContext({ ports: { sessions: port }, vars: { issueKey: 'PROJ-229782', round: '5' } }),
+    )
+    expect(outcome).toMatchObject({ ok: true, sessionId: 'session-1' })
+    // 投递走的是 followup（会话先建出来，再把正文交进去）。
+    const delivered = calls.find(call => call.startsWith('followup:')) ?? ''
+    expect(delivered).toContain('修 PROJ-229782，第 5 轮')
+    expect(delivered).not.toContain('{issueKey}')
+  })
+
+  it('事件带来的正文不填模板：写信的人不该能改我们的提示词', async () => {
+    // 正文是不可信内容。里面写 `{issueKey}` 只该原样出现，不该被别人替换成单号。
+    const calls: string[] = []
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
+    const outcome = await sessionAction.run(
+      { kind: 'session', workspace: cwd, awaitSession: 'none' },
+      taskContext({ ports: { sessions: port }, vars: { prompt: '正文里的 {issueKey} 保持原样' } }),
+    )
+    expect(outcome).toMatchObject({ ok: true })
+    const delivered = calls.find(call => call.startsWith('followup:')) ?? ''
+    expect(delivered).toContain('正文里的 {issueKey} 保持原样')
   })
 
   it('写了 awaitSession: none 就发完即走', async () => {
@@ -402,8 +435,8 @@ describe('console:tool 触发器与词表', () => {
     expect(sloppy).not.toHaveProperty('timeoutMinutes')
   })
 
-  it('装配出来的连接器带着十个动作与一个触发器', () => {
-    const connector = createDshConnector(contextOf(new Map()))
+  it('装配出来的连接器带着十个动作、一个触发器与判重节点', () => {
+    const connector = createDshConnector(contextOf(new Map()), { home: mkdtempSync(join(tmpdir(), 'dsh-connector-')) })
     expect(connector.id).toBe('dsh')
     expect(connector.triggers.map(trigger => trigger.id)).toEqual(['console:tool'])
     expect(connector.actions.map(action => action.kind).sort())
@@ -411,6 +444,8 @@ describe('console:tool 触发器与词表', () => {
         'followup', 'http', 'llm', 'mcp', 'notify', 'script', 'session',
         'session.interject', 'session.relay', 'session.wait',
       ])
+    // 判重是节点不是动作：它要往下游写变量、要决定走哪条出边。
+    expect(connector.nodes?.map(node => node.type)).toEqual(['dedupe'])
     // 端口是惰性的：服务还没挂载时属性存在但值是 undefined，取的时候才解析。
     expect('llm' in connector.ports!).toBe(true)
   })

@@ -118,7 +118,7 @@ export const interjectAction: ActionNode<InterjectSpec, TaskContext> = defineAct
         data: { scope: 'workspace', mode: used, sessionId: target, external: true },
       }
     } catch (error: unknown) {
-      return failure(`插话到会话 ${shortId(target)} 失败：${describe(error)}`, 'fatal')
+      return failure(`插话到会话 ${shortId(target)} 失败：${describe(error)}`, 'internal')
     }
   },
 })
@@ -196,7 +196,7 @@ export const relayAction: ActionNode<RelaySpec, TaskContext> = defineAction({
         data: { from, to, mode: used, chars: cut.length },
       }
     } catch (error: unknown) {
-      return failure(`转给会话 ${shortId(to)} 失败：${describe(error)}`, 'fatal')
+      return failure(`转给会话 ${shortId(to)} 失败：${describe(error)}`, 'internal')
     }
   },
 })

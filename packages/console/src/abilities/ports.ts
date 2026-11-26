@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import type { ActionOutcome, ActionSpecLike, SessionPort, TaskConnector, TaskContext } from '@free-lzj/dsh-decision'
+import type { ActionOutcome, ActionSpecLike, FailureKind, SessionPort, TaskConnector, TaskContext } from '@free-lzj/dsh-decision'
 
 /** 会话服务里本插件用得到的那部分。 */
 export interface SessionControllerLike {
@@ -546,7 +546,7 @@ export function createDshPorts(ctx: ServiceLookup, log: (line: string) => void):
 }
 
 /** 一个动作的失败结果。 */
-export function failure(message: string, kind: 'config' | 'transient' | 'fatal' = 'transient'): ActionOutcome {
+export function failure(message: string, kind: FailureKind = 'transient'): ActionOutcome {
   return { ok: false, message, failure: kind }
 }
 
