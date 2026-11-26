@@ -1,5 +1,13 @@
 # BrowserSkill
 
+> **This directory is a fork, not upstream.** It is forked from
+> [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill) at `dsh-plugin-v0.5.0`
+> (commit `361da1d`, protocol 1.9) for
+> [`packages/browser-use`](../../packages/browser-use/README.md): a session borrows tabs
+> in place in the user's own window instead of opening an Agent Window. The text below
+> describes upstream behaviour; what actually differs here is listed in
+> [`FORK.md`](FORK.md). Licence: MIT, `Copyright (c) 2026 Tencent` (see `LICENSE`).
+
 <p align="center">
   <img src="docs/assets/browserskill-readme-banner.png" alt="BrowserSkill — connect your AI agent to your browser" />
 </p>

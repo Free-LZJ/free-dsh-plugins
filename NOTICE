@@ -1,0 +1,41 @@
+free-dsh-plugins
+Copyright (c) 2026 Free-LZJ
+
+本仓库（及其发布的 npm 包）包含第三方代码与构建产物。逐项声明如下。
+
+--------------------------------------------------------------------------------
+1. Tencent/BrowserSkill
+--------------------------------------------------------------------------------
+
+位置
+  - vendor/browser-skill/                 源码 fork
+  - packages/browser-use/extension/       上述 fork 的构建产物（MV3 扩展），随
+                                          @free-lzj/dsh-browser-use 一起分发
+
+上游
+  https://github.com/Tencent/BrowserSkill
+
+基线
+  tag     dsh-plugin-v0.5.0
+  commit  361da1d
+  protocol 1.9
+
+许可
+  MIT License
+  Copyright (c) 2026 Tencent
+
+  许可全文随仓库保留在：
+    - vendor/browser-skill/LICENSE
+    - packages/browser-use/THIRD-PARTY-NOTICES.md（随 npm 包分发）
+
+修改
+  本仓库修改过该 fork（会话改为就地接管用户窗口中的标签页，并移植了上游两个
+  扩展侧修复）。按 MIT 的要求在此声明：被修改的文件清单与每处改动的语义见
+  docs/browser-skill-fork.md 与 vendor/browser-skill/FORK.md。
+
+--------------------------------------------------------------------------------
+2. bsk（BrowserSkill CLI）
+--------------------------------------------------------------------------------
+
+  bsk 未随本仓库或任何 npm 包分发。它由使用者在自己的机器上安装，本仓库的
+  插件通过 `bsk mcp`（stdio）调用它。其许可与授权见 bsk 的发布方。
