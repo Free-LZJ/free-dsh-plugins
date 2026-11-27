@@ -273,7 +273,7 @@ describe('工作区树', () => {
     expect(tree.roots.map((group) => group.key)).toEqual(['folder', ''])
   })
 
-  it('按工作区平铺时，工作树跟在它的仓库后面，而不是掉到最末', () => {
+  it('按工作区平铺时，工作树排在它的仓库上面，而不是掉到最末', () => {
     // 活动顺序：工作树最新，仓库在中间，另一个无关工作区夹在两者之间。
     const groups = [
       groupOf('worktree', 'D:/repo/.agents/worktrees/EXEPD-1'),
@@ -285,7 +285,7 @@ describe('工作区树', () => {
       ['other', undefined],
       ['repo', undefined],
     ])
-    expect(followParents(groups, parents).map((group) => group.key)).toEqual(['other', 'repo', 'worktree'])
+    expect(followParents(groups, parents).map((group) => group.key)).toEqual(['other', 'worktree', 'repo'])
   })
 
   it('没有父的行保持原有顺序，一棵子树整体跟着父走', () => {
@@ -301,7 +301,7 @@ describe('工作区树', () => {
       ['deep', 'mid'],
       ['solo', undefined],
     ])
-    expect(followParents(groups, parents).map((group) => group.key)).toEqual(['repo', 'mid', 'deep', 'solo'])
+    expect(followParents(groups, parents).map((group) => group.key)).toEqual(['deep', 'mid', 'repo', 'solo'])
   })
 
   it('父不在列表里时子行仍会出现，且只出现一次', () => {
@@ -388,7 +388,10 @@ describe('侧边对话', () => {
   const workspaces = workspacesOf([{ id: 'w-1', members: ['s-main', 's-side', 's-promoted'] }])
 
   it('默认藏侧边对话：登记过的 id 不出现在任何组里', () => {
-    const groups = buildGroups(sessions, workspaces, hiding(), '', 'default', new Set(['s-side']))
+    const groups = buildGroups(sessions, workspaces, hiding(), '', 'default', {
+      mode: 'hide',
+      ids: new Set(['s-side']),
+    })
     const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
     expect(shown).toEqual(['s-main', 's-promoted'])
   })
@@ -405,8 +408,28 @@ describe('侧边对话', () => {
     expect(flat.map((row) => String(row.session.id))).toContain('s-side')
   })
 
+  it('只看侧边对话：只留登记过的 id', () => {
+    const groups = buildGroups(sessions, workspaces, hiding(), '', 'default', {
+      mode: 'only',
+      ids: new Set(['s-side']),
+    })
+    const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
+    expect(shown).toEqual(['s-side'])
+  })
+
+  it('只看侧边对话但没有登记时一条都不显示', () => {
+    const groups = buildGroups(sessions, workspaces, hiding(), '', 'default', {
+      mode: 'only',
+      ids: new Set<string>(),
+    })
+    expect(groups).toEqual([])
+  })
+
   it('搜索也不会把藏起来的侧边对话翻出来', () => {
-    const groups = buildGroups(sessions, workspaces, hiding(), '侧边', 'default', new Set(['s-side']))
+    const groups = buildGroups(sessions, workspaces, hiding(), '侧边', 'default', {
+      mode: 'hide',
+      ids: new Set(['s-side']),
+    })
     expect(groups).toEqual([])
   })
 })
