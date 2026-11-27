@@ -12,7 +12,7 @@ pnpm run test       # vitest run
 
 **先 build 再 test**：产物本身有契约测试（注册 id、`dsh.client` 声明、`exports["./client"]`、浏览器入口不含 Host 半边取值）。没有 `lib/` 时其中一条会显示 skipped —— 看到 skipped 就说明你漏了 build，不是通过。
 
-CI 在 `windows-latest` 上跑同样三步（`.github/workflows/ci.yml`，Node 24 + `pnpm install --frozen-lockfile`）。
+CI 在 `windows-latest` 上跑同一组检查（`.github/workflows/ci.yml`，Node 24 + `pnpm install --frozen-lockfile`），顺序是：先单独构建 `workbench`（原因见「干净 checkout 必须能 typecheck」）→ `typecheck` → `build` → `test`。
 
 ## 提交前：CI 同款检查
 
@@ -30,10 +30,12 @@ gh run view <id> --log-failed              # 看第一条 ##[error]，那才是�
 本地 `packages/*/lib/` 是 gitignore 的构建残留。它存在时 typecheck 可能通过一条**干净 checkout 过不了**的解析，CI 因此变红——本地全绿不代表 CI 绿。
 
 - 新增任何跨包 import（尤其是子路径导出，如 `@free-lzj/dsh-workbench/contract`）时，必须在 `tsconfig.base.json` 的 `paths` 里加一条指向该包**源码**的映射，写法与既有的 `@free-lzj/dsh-decision` 一致。包的 `exports` 指向 `lib/` 里的构建产物，干净 checkout 上还没有它。
-- 改完删掉被依赖包的 `lib/` 再 typecheck 一次，证明干净态能过：
+- **例外：`mail` 与 `backlog`。** 这两个包的 `tsconfig.json` 覆盖了 `paths`（只留 `@deepseek-ai/*`，原因见 `packages/mail/tsconfig.json` 的注释：走 workbench 源码会把它的整个编译单元拉进来，pnpm 的两份 peer-variant 副本让 `SlotMap` / `LocaleNamespaceMap` 合并不上），所以它们解析 `@free-lzj/dsh-workbench/contract` 走 `node_modules` → `lib/types`。干净 checkout 上它们的 typecheck 必须先有 workbench 的类型产物，**CI 因此在 `typecheck` 前单独跑一次 `pnpm --filter @free-lzj/dsh-workbench run build`**。不要为此恢复源码映射：代价是整个 workbench 浏览器半边进它们的编译单元。
+- 改完删掉被依赖包的 `lib/` 再跑一次完整序列，证明干净态能过：
 
 ```sh
 Remove-Item -Recurse -Force packages/workbench/lib   # 换成实际被 import 的那个包
+pnpm --filter @free-lzj/dsh-workbench run build      # mail / backlog 的契约类型来源
 pnpm run typecheck
 ```
 

@@ -22,6 +22,8 @@
 
 不要简化回 `pnpm -r run build`。新增依赖 workbench 契约的包不需要改脚本，它天然落在第二阶段。
 
+同一份产物也是 `mail` / `backlog` 的 `typecheck` 前置：它们为避开客户端包的重复副本覆盖了 `paths`，`contract` 解析走 `node_modules` → `lib/types`，干净 checkout 上 typecheck 会报 `TS2307`。CI 因此在 `typecheck` 前先单独跑 `pnpm --filter @free-lzj/dsh-workbench run build`（见 [`testing.md`](testing.md) 的「干净 checkout 必须能 typecheck」）。
+
 ## 依赖
 
 - 仓库使用 `typescript`、`tsdown`、`vitest` 作为根 devDependencies，包只声明自己真正用到的。
