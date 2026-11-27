@@ -25,7 +25,7 @@ import { NS, SIDEBAR_PRIORITY } from '../protocol.ts'
 import { SidebarBrowser, type ActionResult } from './browser.tsx'
 import { en, zh, type SidebarKey } from './locales.ts'
 import { installStyles } from './styles.ts'
-import { SideChatSource } from './side-chat.ts'
+import { hasSidenote, SideChatSource } from './side-chat.ts'
 import { planTitleRequests, TITLE_FETCH_LIMIT } from './titles.ts'
 import { WorkbenchHiddenSource } from './visibility.ts'
 
@@ -133,6 +133,12 @@ export function apply(ctx: Context): void {
     inject: () => ({
       hidden,
       sideChats,
+      /**
+       * Read per render rather than captured: dsh-sidenote may finish loading
+       * after this entry registers, and a disabled plugin must not leave a
+       * menu group behind that filters nothing.
+       */
+      hasSideChats: (): boolean => hasSidenote(ctx.slots.entriesOfSlot('settings.section')),
       openSession: (sessionId: string) => {
         ctx.get('uiWorkspace')?.openSession(asOpenTarget(sessionId))
       },
