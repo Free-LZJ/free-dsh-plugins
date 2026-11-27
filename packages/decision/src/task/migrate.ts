@@ -63,9 +63,11 @@ export interface TaskMigrationBatch {
 /**
  * 改名前的包名，也是旧的事件命名空间。
  *
- * 五处身份串都以它为前缀：`triggerId`（`console:tool`）、`key` 与 `eventKey`
- * （`console:tool:…`）、事件的 `source`（`console`）与 `dedupeKey`（`console:tool:…`）。
- * 必须一起改：只改一半会让新旧数据互相认不出，同一个触发点被当成两个。
+ * 六处身份串都以它为前缀：`triggerId`（`console:tool`）、`key` 与 `eventKey`
+ * （`console:tool:…`）、事件的 `type`（`console.tool.invoked`）、`source`（`console`）
+ * 与 `dedupeKey`（`console:tool:…`）。必须一起改：只改一半会让新旧数据互相认不出，
+ * 同一个触发点被当成两个——特别是 `event.type`，执行体按它挑触发器
+ * （`runner.ts` 的 `triggers.candidates(event.type)`），改了包名不改它，重试与重放就找不到流。
  */
 const LEGACY_NAMESPACE = 'console'
 
@@ -138,7 +140,13 @@ export function migrateTaskRecords(raw: readonly unknown[]): TaskMigrationBatch 
  * @returns 是旧命名空间时为 `true`。
  */
 function legacyNamespace(value: string | undefined): boolean {
-  return value === LEGACY_NAMESPACE || value?.startsWith(`${LEGACY_NAMESPACE}:`) === true
+  return (
+    value === LEGACY_NAMESPACE ||
+    value?.startsWith(`${LEGACY_NAMESPACE}:`) === true ||
+    // 事件类型是 `<命名空间>.<事件名>`（`console.tool.invoked`），冒号形式只出现在
+    // triggerId / key 上，两种分隔符都得认。
+    value?.startsWith(`${LEGACY_NAMESPACE}.`) === true
+  )
 }
 
 /**
@@ -164,7 +172,12 @@ function hasLegacyNamespace(raw: Loose): boolean {
     return true
   }
   const event = loose(raw['event'])
-  return event !== undefined && (legacyNamespace(text(event['source'])) || legacyNamespace(text(event['dedupeKey'])))
+  return (
+    event !== undefined &&
+    (legacyNamespace(text(event['type'])) ||
+      legacyNamespace(text(event['source'])) ||
+      legacyNamespace(text(event['dedupeKey'])))
+  )
 }
 
 /* ─────────────────────────────── 新结构 ─────────────────────────────── */
@@ -683,7 +696,7 @@ function eventOf(raw: unknown, connector: string): TaskEvent {
   if (source !== undefined && type !== undefined) {
     const dedupeKey = renameNamespace(text(source['dedupeKey']))
     return {
-      type,
+      type: renameNamespace(type) ?? type,
       source: renameNamespace(text(source['source'])) ?? connector,
       payload: source['payload'] ?? null,
       ...(dedupeKey === undefined ? {} : { dedupeKey }),
