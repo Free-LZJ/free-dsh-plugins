@@ -317,5 +317,31 @@ describe('包名改名（dsh-console → dsh-workbench）', () => {
       if (task.event.dedupeKey !== undefined) expect(task.event.dedupeKey.startsWith('console:')).toBe(false)
     }
   })
+
+  it('事件类型里的旧命名空间也改：执行体按 event.type 挑触发器，漏改就找不到事件流', () => {
+    const raw = {
+      ...CURRENT_WITH_LEGACY,
+      event: { type: 'console.tool.invoked', source: 'console', payload: null, dedupeKey: 'console:tool:session-1' },
+      nodes: [
+        {
+          id: 'node-0',
+          kind: 'trigger',
+          at: '2026-11-20T00:00:00.000Z',
+          ok: true,
+          detail: '收到：改个名',
+          data: { triggerId: 'console:tool', eventType: 'console.tool.invoked', source: 'console' },
+        },
+      ],
+    }
+    const migrated = migrateTaskRecord(raw)
+    expect(migrated?.converted).toBe(true)
+    expect(migrated?.task.event.type).toBe('workbench.tool.invoked')
+    expect(migrated?.task.triggerId).toBe('workbench:tool')
+    // 节点 data 是那一刻的历史快照，不跟着改写——改写它等于伪造当时发生的事。
+    expect((migrated?.task.nodes[0]?.data as { eventType?: string } | undefined)?.eventType).toBe('console.tool.invoked')
+
+    const again = migrateTaskRecord(JSON.parse(JSON.stringify(migrated?.task)) as unknown)
+    expect(again?.converted).toBe(false)
+  })
 })
 
