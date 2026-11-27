@@ -1,0 +1,109 @@
+# @free-lzj/dsh-workspace-sidebar
+
+**接管侧边栏的「工作区 / 会话」浏览区，让工作台能决定哪些会话不在这里出现。**
+
+装 [`@free-lzj/dsh-console`](https://github.com/Free-LZJ/free-dsh-plugins/tree/main/packages/console) 之后，工作台派出去的会话会在侧边栏里和工作台自己的「执行体」页各出现一次。这个包把侧边栏那一块换成自己的实现：仍然按工作区分组、可搜索、可折叠、能新建会话、能打开会话，但**工作台标记为隐藏的会话与工作区不再渲染**——它们只在工作台的执行体页里。
+
+不装它时一切照旧：侧边栏是 DSH 官方的渲染，工作台的隐藏标记没有人读。
+
+## 为什么是「接管」而不是「过滤」
+
+官方那块由 `WorkspaceBrowser` 渲染，数据走渲染器的全局 hooks（`useSessions` / `useWorkspaces`），组件 props 里**没有**数据可过滤，`provideRoot` 也不允许覆盖同名 hook。所以本包的做法是在 `sidebar.workspaces` 槽里以 `priority: -1` 注册自己的组件，遮蔽官方那一个：
+
+- 官方注册在默认优先级 0，同一 cell 里**优先级最低者渲染**，不同优先级不报错；
+- 本包被禁用或卸载时，遮蔽消失，官方组件自动回来——不会留下一个空的侧边栏。
+
+代价是这一块的实现归本包。本包已把官方那一版的功能面尽量对齐（展示形式、归档过滤、水位线、pin、拖拽、hover 卡片、右键菜单与行级插槽、「所有工作区」弹窗、工作区的新建/重命名/删除/前插、后端搜索），差异见「已知限制」。
+
+## 安装
+
+```sh
+# Web
+dsh plugin --profile web add @free-lzj/dsh-workspace-sidebar
+
+# 桌面端
+dsh plugin --profile desktop add @free-lzj/dsh-workspace-sidebar
+```
+
+装完**重启一次 dsh**（Host 半边是启动时加载的 JS）。改浏览器半边刷新页面即可。
+
+<details>
+<summary>从本仓库安装（改本包时才需要）</summary>
+
+```sh
+pnpm install
+pnpm --filter @free-lzj/dsh-workspace-sidebar run build
+
+dsh plugin --profile desktop add "<本仓库绝对路径>/packages/workspace-sidebar"
+```
+
+</details>
+
+本包自带 `dsh.bundle`，`dsh plugin add` 已经插入 `workspace-sidebar` 这一行，所以 profile 补丁里**不用也不要**再手写同 id 的 `- insert:`（同一个 id 两行 → 插件市场预检报 `duplicate loader entry id` 并回滚安装）。
+
+## 隐藏是怎么传过来的
+
+隐藏集合不是本包自己决定的，也不写本包自己的文件：
+
+1. 工作台把「这一行要隐藏」记在自己的台账里（`$DSH_HOME/dsh-console/runs.json`）；
+2. 工作台的 `/dsh-console/state` 会带上 `hiddenSessionIds` 与 `hiddenWorkspaceIds`；
+3. 本包订阅 `/dsh-console/events`（SSE 的 `state` 事件），并每 30 秒轮询 `/dsh-console/state` 兜底；
+4. 组件把两个集合从分组里剔掉——被隐藏**工作区**的成员也会一起剔掉，不会漏进「未分组」。
+
+工作台没装、没起、或那条路由 404 时，本包按「没有任何隐藏」处理：侧边栏照常显示，不会因为一个可选依赖挂掉而变空。
+
+## 侧边对话（dsh-sidenote）
+
+侧聊是 dsh-sidenote 从主会话 fork 出来的**真实会话**，宿主的会话列表本身不区分它。官方侧边栏之所以看不到，是因为 dsh-sidenote 在运行时把官方 `sidebar.workspaces` 组件的 `useSessions` 换成了过滤版；本包渲染的是自己的组件，那层改写落不到，所以本包自己读同一份记录：
+
+- dsh-sidenote 把要藏的 id 写在 `localStorage['dsh-sidenote:side-sessions:v1']`（形如 `{ "ids": ["…"] }`），只在集合变大时写；
+- 本包读这个 key，`storage` 事件负责其它标签页、1 秒轮询负责本标签页；
+- 「展示方式 → 侧边对话」可以切到「显示侧边对话」，切回来仍然是同一份记录，不需要重新藏一遍。
+
+「保存为正式会话」不受影响：dsh-sidenote 是另 fork 一个**新**会话 id 再打开它，新 id 从来不在那份记录里，所以本包照常显示它。
+
+## 这一块里有什么
+
+| 能力 | 说明 |
+|---|---|
+| 展示形式 | 右上角「展示方式」里三选一：按工作区、工作区树、单列；选择记在 `localStorage`（`dsh.workspace-sidebar.view.v1`） |
+| 归档过滤 | 同一个菜单里三选一：不显示归档、显示归档、只看归档；默认不显示 |
+| 排序 | 同一个菜单里二选一：手动排序（默认）、最近更新。手动排序按宿主的会话顺序显示，拖拽改的就是这个顺序；最近更新按活动时间重排 |
+| 侧边对话 | 同一个菜单里二选一：不显示侧边对话（默认）、显示侧边对话。见下一节 |
+| 按工作区分组 | 顺序取工作台自己的排列；没有归属的会话进「未分组」 |
+| 工作区树 | 工作区目录互为祖先关系时按最长前缀挂到父目录下，逐层缩进；同一层里「文件夹」（有下级的行）排在只有自己的一行前面；不依赖另一份派生数据 |
+| 工作树跟随仓库 | 按工作区平铺时，路径在某个工作区目录里的工作树会紧跟它的仓库显示，而不是按自己的活动时间掉到列表末尾 |
+| 水位线 | 每个工作区默认显示 5 行，「再显示 10 个」往上加；搜索时不折叠 |
+| 运行指示 | 组内有会话在跑时，组名前的圆点与行上的状态点用同一个呼吸动画；组折叠着也看得见 |
+| 置顶 | 行菜单可置顶 / 取消置顶，置顶行排在同组最前；状态取宿主的 `pinnedSessionIds` |
+| 拖拽排序 | 会话可在工作区内拖动改顺序，工作区可拖动改排列（调宿主的 `insertSessionBefore` / `insertWorkspaceBefore`）；拖动只在「手动排序」下看得出来，「最近更新」会按时间重排 |
+| 搜索 | 输入即本地过滤（标题与目录）；同时以 250ms 防抖问宿主全文搜索，命中带片段、点开即打开会话，还会有「还有更多命中」提示 |
+| 折叠 | 每个工作区可折叠，折叠状态记在 `localStorage`（`dsh.workspace-sidebar.collapsed.v1`） |
+| 空会话 | 还没聊过的会话（刚点「新建会话」的那个）不进列表：它的显示名会退回工作区名，留着只会在列表里多一条假会话。发出第一条消息后它才出现 |
+| 打开 / 新建 | 点行打开会话；组头与页头各有「新建会话」 |
+| 行菜单 | 打开、复制会话 id、置顶 / 取消置顶、归档 / 取消归档（都走宿主的 `uiWorkspace`，不是本包自己的状态） |
+| 行级插槽 | 转发 `sidebar.session.row.leading` / `trailing` / `hover` 与 `sidebar.workspaces.session.row.action`，其它插件在这些位置注册的东西照常出现 |
+| 右键菜单 | 会话行与工作区行都带宿主的右键菜单触发器（`contextMenu`），菜单项由声明它的插件提供 |
+| hover 卡片 | 悬停 800ms 展开：标题、目录、相对时间、宿主的 hover 插槽、运行状态；带复制 id |
+| 工作区管理 | 组头菜单：新建会话、打开工作区、重命名、上移一位、删除；弹窗走宿主的 `Modal`/`Input` |
+| 所有工作区 | 页头按钮打开全量工作区弹窗，点行打开该工作区或它的第一行会话 |
+| 状态 | 运行中带脉冲点，空会话带「新会话」标记；相对时间每 60 秒刷新一次 |
+| 仍然遵守宿主规则 | `origin === 'subagent'` 的会话不显示，和官方一致 |
+
+## 数据边界
+
+- **不写任何文件**：本包的 Host 半边只有一条 `GET /dsh-workspace-sidebar/health`（`{ ok: true, id: 'workspace-sidebar' }`），用来确认插件起来了；没有配置项、没有状态目录。
+- **只读工作台**：`/dsh-console/state` 与 `/dsh-console/events` 都是读；要改隐藏状态去工作台的执行体页点「隐藏 / 显示」，本包不提供写入口。
+- 会话与工作区的真实状态仍归宿主（`uiWorkspace` / `sessions` / `workspaces` 服务），本包不缓存它们的副本。
+
+## 已知限制
+
+- **没有目录调度动画**：官方的展开/折叠有滑动过渡与骨架屏过渡，本包只有即时显隐（可见性动画的其余部分都在）。
+- **侧边对话依赖 dsh-sidenote 的私有记录**：取的是 `localStorage['dsh-sidenote:side-sessions:v1']`，它换 key 或改形状时本包会退化为「不隐藏」（功能仍在，只是侧聊重新出现）；另外 dsh-sidenote 是 fork 返回后才写记录，理论上新侧聊会闪一帧。
+- **添加工作区的内联流程取决于占位者**：页头「添加工作区」优先渲染 `sidebar.workspaces.directoryFlow` 里别人注册的目录选择流程；没人占位时退回宿主的系统目录选择器（`uiWorkspace.pickDirectory`）。
+- **单列模式不看「排序」选择**：那一列没有工作区归属，宿主也没有「全局会话顺序」可写，所以单列固定按最近更新排。
+- **和官方抢同一块槽**：如果另一个插件也想接管 `sidebar.workspaces`，只有优先级最低的那个会渲染；两个都写 `-1` 时槽位会报冲突，需要其中一方让位。
+
+## License
+
+MIT

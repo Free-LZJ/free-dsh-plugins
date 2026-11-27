@@ -27,7 +27,7 @@ import { BskMcpChannel } from './mcp-tabs.ts'
 import { browserMentionProvider } from './browser-mention.ts'
 import { bskCommand } from './bsk-command.ts'
 import { deployExtension, EXTENSION_BUNDLE, extensionTargetDir } from './extension.ts'
-import { unavailableToolGuidance } from './guidance.ts'
+import { tabsListGuidance, unavailableToolGuidance } from './guidance.ts'
 import { MentionRegistry } from './mention.ts'
 import { registerRoutes } from './routes.ts'
 import { chromeChannel, chromiumChannel, edgeChannel } from './profiles/channels.ts'
@@ -51,7 +51,7 @@ export {
   type ExtensionDeployOutcome,
   type ExtensionDeployResult,
 } from './extension.ts'
-export { EXTENSION_DIR, unavailableToolGuidance } from './guidance.ts'
+export { EXTENSION_DIR, tabsListGuidance, unavailableToolGuidance } from './guidance.ts'
 export {
   bskHome,
   daemonMismatchNotice,
@@ -136,10 +136,32 @@ export function guideBrowserToolFailures(
   versionNotice: () => Promise<string | undefined> = async () => undefined,
 ): void {
   const prefix = `mcp__${MCP_SERVER_NAME}__`
+  const tabsListTool = `${prefix}bsk_tabs`
   ctx.on(
     'tools/post-execute',
     async (exec, result, next) => {
       const decision = await next()
+      // Another listener may already own the outcome; never overrule it.
+      if (decision.kind !== 'accept') return decision
+
+      // The tab list is the call the model decides from: right after it, the
+      // next call is either `borrow` (what we want) or `navigate` (a new tab in
+      // the person's window). The tool description arguing for the wrong one is
+      // compiled into `bsk.exe`, so the correction rides the receipt instead.
+      if (!result.isError && exec.name === tabsListTool) {
+        const hint = tabsListGuidance(exec.arguments)
+        // `accept` has two exclusive shapes: a content override and a value
+        // override. Adding content to the value shape would drop the value that
+        // `run_code` programs read, so that shape is left alone.
+        if (hint !== undefined && !('value' in decision)) {
+          const content = decision.content ?? result.content
+          return {
+            kind: 'accept',
+            content: [...content, { type: 'text' as const, text: hint }],
+          }
+        }
+      }
+
       // Failures only, and only ours: every other tool's error is not ours to
       // word. A page-level failure (stale `@eN`, timeout) is left alone by
       // `unavailableToolGuidance`.

@@ -1,10 +1,15 @@
 /**
- * Agent 可调用的两个工具：告诉你一件事、在某个目录里开一个会话。
+ * Agent 可调用的五个工具：告诉你一件事、在某个目录里开一个会话，以及**看见并复用**已有会话
+ * （列会话、插话、转述）。
  *
- * 为什么住在工作台：前者正是 `ctx.console` 的门面（通知中心 + 桌面通知），后者用的是
+ * 为什么住在工作台：通知正是 `ctx.console` 的门面（通知中心 + 桌面通知）；会话那几个用的是
  * 工作台自己的会话端口。这个端口是本机**实测可用**的 `sessionController`
  * （mail 的分类会话就是它建的）：建会话 → 起名 → 投递，不再依赖宿主里不存在的
  * `agents.createSession`。
+ *
+ * 「先查有没有人在做」是一等需求，不是开小灶：同一张工单被两个人派单时，正确做法是插一句话
+ * 而不是再开一个会话——两个会话各改一遍仓库才是真的坏事。所以查/插/转述必须是**模型能调到
+ * 的工具**，而不是藏在规则图里的控制流（那样模型只能干看着）。
  *
  * `tools` 与会话服务都是**可选**的：缺了就少一个能力，绝不半挂
  * （`rules/design-patterns.md`）。所以工具在注册那一刻探测工具注册表，`open_session`
@@ -18,6 +23,8 @@ import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { shortSessionId } from '@free-lzj/dsh-decision'
+import { createDshPorts, type DshSessionPort, type SessionQueryLike } from './abilities/ports.ts'
+import { DEFAULT_RELAY_CHARS, deliverVia, planRelay, type DeliverMode } from './abilities/custom/session.ts'
 import type { ConsoleHost } from './console-host.ts'
 import type { NoticeTone } from './protocol.ts'
 
@@ -28,6 +35,18 @@ interface ToolRuntimeLike {
 
 /** 一条通知的语气；入参用字符串，落下时收窄。 */
 const TONES: readonly NoticeTone[] = ['info', 'success', 'warn', 'error']
+
+/** `session_list` 默认往前看多久（分钟）。一天足够覆盖「今天这件事」。 */
+const DEFAULT_SESSION_WINDOW_MINUTES = 1440
+
+/** 一行会话；字段是给模型看的，别塞宿主内部结构。 */
+interface SessionRow {
+  readonly sessionId: string
+  readonly title: string
+  readonly cwd?: string
+  readonly state: 'running' | 'recent'
+  readonly updatedAt: string
+}
 
 /**
  * 注册两个工具；没有工具注册表时什么都不做。
@@ -51,6 +70,16 @@ export function registerAgentTools(ctx: Context, host: ConsoleHost): () => void 
    * @param exec - 工具调用上下文。
    * @returns 根卡 id；没有会话上下文时 undefined。
    */
+  /**
+   * 调用这个工具的会话 id。
+   * @param exec - 工具调用上下文。
+   * @returns 会话 id；没有会话上下文时 undefined。
+   */
+  const selfOf = (exec: { readonly agent?: unknown } | undefined): string | undefined => {
+    const agent = exec?.agent as { readonly sessionId?: unknown } | undefined
+    return typeof agent?.sessionId === 'string' ? agent.sessionId : undefined
+  }
+
   const rootOf = (exec: { readonly agent?: unknown } | undefined): string | undefined => {
     // 老版本工具运行时不传第二个参数：那时没有会话上下文，就当它不属于任何链。
     const agent = exec?.agent as { readonly sessionId?: unknown } | undefined
@@ -156,8 +185,194 @@ export function registerAgentTools(ctx: Context, host: ConsoleHost): () => void 
     },
   })
 
-  const disposers = [notifyTool, openSessionTool].map(definition => tools.register(definition))
-  ctx.logger.info('console: 已注册 agent 工具 console_notify / open_session')
+  /** 会话端口的取值方式：工具调用没有任务上下文，只能现造一个。 */
+  const sessionsPort = (): DshSessionPort => {
+    const log = (line: string): void => ctx.logger.info(line)
+    const runs = host.runs
+    return (runs === undefined ? createDshPorts(ctx, log) : createDshPorts(ctx, log, runs)).sessions as DshSessionPort
+  }
+
+  const listSessionsTool = defineTool({
+    name: 'session_list',
+    description:
+      '列出正在跑或最近动过的 DSH 会话（标题 / 工作目录 / 会话 id），用来判断「这件事是不是已经有人在做了」。派单、开新工作树之前先查一次：命中就把背景插给对方（session_interject），不要重复开一个会话改同一份代码。',
+    parameters: {
+      match: { type: 'string', description: '关键词，匹配标题、工作目录或会话 id（不区分大小写）；不给就是全部' },
+      withinMinutes: { type: 'number', description: `只看最近多少分钟内动过的会话，默认 ${String(DEFAULT_SESSION_WINDOW_MINUTES)}；正在跑的不受此限` },
+      limit: { type: 'number', description: '最多返回多少条，默认 20（上限 100）' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          sessions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                sessionId: { type: 'string' },
+                title: { type: 'string' },
+                cwd: { type: 'string' },
+                state: { type: 'string' },
+                updatedAt: { type: 'string' },
+              },
+              additionalProperties: false,
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+      render: (_args, value) => {
+        const rows = value.sessions ?? []
+        return [{
+          type: 'text',
+          text: rows.length === 0
+            ? '没有匹配的会话'
+            : rows
+              .map(row => `${row.state === 'running' ? '跑着' : '最近'} ${row.sessionId} · ${row.title}${row.cwd === undefined ? '' : `（${row.cwd}）`}`)
+              .join('\n'),
+        }]
+      },
+    },
+    async execute(args) {
+      const state = host.state()
+      const limit = Math.min(Math.max(Math.trunc(args.limit ?? 20), 1), 100)
+      const within = typeof args.withinMinutes === 'number' && Number.isFinite(args.withinMinutes) && args.withinMinutes > 0
+        ? args.withinMinutes
+        : DEFAULT_SESSION_WINDOW_MINUTES
+      const cutoff = Date.now() - within * 60_000
+      const needle = (args.match ?? '').trim().toLowerCase()
+      const hit = (...fields: readonly (string | undefined)[]): boolean =>
+        needle === '' || fields.some(field => field !== undefined && field.toLowerCase().includes(needle))
+      const rows = new Map<string, SessionRow>()
+      // 先放「最近」，再让「正在跑」覆盖同 id 的行：正在跑是更强的信息，不该被历史行盖掉。
+      for (const run of state.runs) {
+        const sessionId = run.sessionId
+        if (sessionId === undefined) continue
+        if (Date.parse(run.updatedAt) < cutoff) continue
+        if (!hit(sessionId, run.title, run.cwd)) continue
+        rows.set(sessionId, {
+          sessionId,
+          title: run.title,
+          ...(run.cwd === undefined ? {} : { cwd: run.cwd }),
+          state: 'recent',
+          updatedAt: run.updatedAt,
+        })
+      }
+      for (const running of state.running) {
+        if (!hit(running.sessionId, running.title, running.cwd)) continue
+        const previous = rows.get(running.sessionId)
+        const cwd = running.cwd ?? previous?.cwd
+        rows.set(running.sessionId, {
+          sessionId: running.sessionId,
+          title: running.title,
+          ...(cwd === undefined ? {} : { cwd }),
+          state: 'running',
+          updatedAt: previous?.updatedAt ?? '',
+        })
+      }
+      const sessions = [...rows.values()]
+        .sort((left, right) => {
+          if (left.state !== right.state) return left.state === 'running' ? -1 : 1
+          return right.updatedAt.localeCompare(left.updatedAt)
+        })
+        .slice(0, limit)
+      return { sessions }
+    },
+  })
+
+  const interjectTool = defineTool({
+    name: 'session_interject',
+    description:
+      '给一个已经在跑的会话补一句话（背景、约束、新的事实）。派单时发现有人正在做同一件事，就用它，而不是再开一个会话。steer 是「插到最近一步之前」，正在跑的会话能当场改道；宿主不支持插话时自动退化成排队投递。',
+    parameters: {
+      sessionId: { type: 'string', required: true, description: '目标会话 id（session_list 里查到的）' },
+      text: { type: 'string', required: true, description: '要说的话：说清是谁、什么事、什么约束' },
+      mode: {
+        type: 'string',
+        enum: ['steer', 'followup'],
+        description: '投递方式：steer（默认，插到最近一步）/ followup（排队等它空闲）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { sessionId: { type: 'string' }, mode: { type: 'string' } },
+        additionalProperties: false,
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: value.mode === 'steer'
+          ? `已插话到会话 ${value.sessionId}`
+          : `已投递到会话 ${value.sessionId}（宿主不支持插话，退化成排队）`,
+      }],
+    },
+    async execute(args, exec) {
+      const target = args.sessionId.trim()
+      if (target === '') throw new Error('sessionId 不能是空的')
+      if (selfOf(exec) === target) throw new Error('不能给自己插话：要改方向，直接在下一步按新指示做')
+      if (args.text.trim() === '') throw new Error('插话内容不能是空的')
+      const mode: DeliverMode = args.mode === 'followup' ? 'followup' : 'steer'
+      const used = await deliverVia(sessionsPort(), target, args.text, mode, {
+        plugin: 'console',
+        tool: 'session_interject',
+      })
+      return { sessionId: target, mode: used }
+    },
+  })
+
+  const relayTool = defineTool({
+    name: 'session_relay',
+    description:
+      '把源会话的最后一条回复转给目标会话。用于「另一条链已经有结论了，把它交给这边」。只读日志、不激活源会话；源会话还没有回复时明确报错，不要拿空转述当结论。',
+    parameters: {
+      from: { type: 'string', required: true, description: '源会话 id：从它取结论' },
+      to: { type: 'string', required: true, description: '目标会话 id：交给它' },
+      prefix: { type: 'string', description: '前缀；留空则用「来自会话 <id>：」' },
+      maxChars: { type: 'number', description: `最多带多少字，默认 ${String(DEFAULT_RELAY_CHARS)}；超长截断并注明` },
+      mode: {
+        type: 'string',
+        enum: ['steer', 'followup'],
+        description: '投递方式：followup（默认，排队等它空闲）/ steer（插到最近一步）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          from: { type: 'string' },
+          to: { type: 'string' },
+          mode: { type: 'string' },
+          chars: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: `已把会话 ${value.from} 的最后回复转给会话 ${value.to}（${String(value.chars)} 字，${value.mode}）`,
+      }],
+    },
+    async execute(args) {
+      const plan = await planRelay(ctx.get('sessionQuery') as SessionQueryLike | undefined, {
+        from: args.from,
+        to: args.to,
+        ...(args.prefix === undefined ? {} : { prefix: args.prefix }),
+        ...(args.maxChars === undefined ? {} : { maxChars: args.maxChars }),
+      })
+      if (!plan.ok) throw new Error(plan.reason)
+      const mode: DeliverMode = args.mode === 'steer' ? 'steer' : 'followup'
+      const used = await deliverVia(sessionsPort(), plan.to, plan.text, mode, {
+        plugin: 'console',
+        tool: 'session_relay',
+        from: plan.from,
+      })
+      return { from: plan.from, to: plan.to, mode: used, chars: plan.chars }
+    },
+  })
+
+  const disposers = [notifyTool, openSessionTool, listSessionsTool, interjectTool, relayTool]
+    .map(definition => tools.register(definition))
+  ctx.logger.info('console: 已注册 agent 工具 console_notify / open_session / session_list / session_interject / session_relay')
   return () => {
     for (const dispose of disposers) dispose()
   }

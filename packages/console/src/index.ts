@@ -46,6 +46,8 @@ import {
   runningSessionsOf, titleOfSession, type HarnessAgentsLike, type SessionRecordLike, type SessionTitleReaderLike,
 } from './workbench/harness-session.ts'
 import { createWorkbenchSessionPort } from './workbench/session-port.ts'
+import { RunLedger } from './runs/ledger.ts'
+import { RUNS_LIMIT } from './runs/types.ts'
 
 export { activateDesktopWindow, childEnvironment, PROTOCOL_REGISTRY_KEY, PROTOCOL_URL } from './activate-window.ts'
 export type { ActivateAnswer, ActivateDeps, ActivateReason } from './activate-window.ts'
@@ -84,6 +86,8 @@ const CHANNEL_IDS = [...BUILTIN_CHANNELS]
 type ConfigInput = {
   channels?: string[]
   layout?: ConsoleLayout
+  runsWorkspace?: string
+  hideWorkbenchSessions?: boolean
 }
 
 /**
@@ -97,6 +101,19 @@ export interface Config {
   channels: string[]
   /** View the home list opens with. */
   layout: ConsoleLayout
+  /**
+   * Where sessions the workbench starts are put on disk.
+   *
+   * Empty means <home>/dsh-console/runs: one place for every dispatch, so the
+   * sidebar can keep ignoring them without also hiding the user's own repos.
+   */
+  runsWorkspace: string
+  /**   * Whether sessions the workbench started stay out of the sidebar.
+   *
+   * On by default: they are visible in the workbench's own execution page, which is
+   * where dispatch belongs. Turning it off puts them back in the sidebar list.
+   */
+  hideWorkbenchSessions: boolean
 }
 
 export const Config = Schema.object({
@@ -106,6 +123,12 @@ export const Config = Schema.object({
   layout: Schema.union(['grid', 'list', 'compact'] as const)
     .default('grid')
     .description('View the home list opens with.'),
+  runsWorkspace: Schema.string()
+    .default('')
+    .description('Directory workbench-started sessions work in; empty means <DSH_HOME>/dsh-console/runs.'),
+  hideWorkbenchSessions: Schema.boolean()
+    .default(true)
+    .description('Keep sessions the workbench started out of the sidebar session list.'),
 }) as Schema<ConfigInput, Config>
 
 /**
@@ -130,6 +153,18 @@ export function apply(ctx: Context, config: Config): void {
   // 记下这一句，好在它落定之后再挂「失败喊一声」——基线要在历史任务读进来之后才准。
   const started = decision.start()
   ctx.effect(() => () => { decision.stop() }, 'console: stop the rule engine')
+  /**
+   * 执行体台账：工作台起的会话、模型调用与 agent 各记一行。
+   *
+   * 文件跟工作台其它状态放在一起（$DSH_HOME/dsh-console/runs.json），因为它描述的是
+   * 「这个工作台干了什么」，而不是某个会话自己的事。
+   */
+  const runs = new RunLedger({
+    home,
+    limit: RUNS_LIMIT,
+    warn: (line) => { ctx.logger.warn(line) },
+  })
+  ctx.effect(() => () => { void runs.flush() }, 'console: flush the run ledger')
   const host = new ConsoleHost(ctx, {
     homeDir: home,
     channels: () => config.channels,
@@ -148,14 +183,18 @@ export function apply(ctx: Context, config: Config): void {
 
   // 看板的真相是任务链：连接器通过 `ctx.console.tasks` 把事件喂进来，规则与编排在
   // 引擎里。装配只做两件事——把会话能力挂给工具，把任务读写给页面。
-  host.attachSessions(createWorkbenchSessionPort(ctx, (line) => { ctx.logger.warn(line) }))
+  host.attachRuns(runs)
+  const hiddenWorkbenchSessions = (): boolean => config.hideWorkbenchSessions !== false
+  /** 工作台专属工作区：空的 config 落到 <home>/dsh-console/runs。 */
+  const runsRoot = (): string => config.runsWorkspace.trim() === '' ? join(home, 'dsh-console', 'runs') : config.runsWorkspace
+  host.attachSessions(createWorkbenchSessionPort(ctx, (line) => { ctx.logger.warn(line) }, runs, { hidden: hiddenWorkbenchSessions, workspace: runsRoot }))
 
   // 内置的 DSH 连接器：建会话 / 投递 / 通知 / 脚本 / MCP / HTTP / 大模型，外加三条会话能力。
   // 它与第三方连接器注册的是同一套接口（`ctx.console.tasks`），工作台核心不认识「DSH」
   // 这个词——内置只是「随工作台一起装进来」，不是特例。
   const lookup = { get: (name: string): unknown => ctx.get(name as never) }
   const log = (line: string): void => { ctx.logger.warn(line) }
-  const ports = createDshPorts(lookup, log)
+  const ports = createDshPorts(lookup, log, runs, { hidden: hiddenWorkbenchSessions, workspace: runsRoot })
   ctx.effect(() => decision.register(createDshConnector(lookup, { log, ports, home })), 'console: the built-in DSH connector')
   // 等会话能不能醒，靠的是引擎级探针：它同时是连接器那侧「会话跑完了」与判活超时之间的桥梁。
   ctx.effect(() => decision.registerProbe(customWaitProbe(ports)), 'console: the built-in wait probe')

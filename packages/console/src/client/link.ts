@@ -12,9 +12,9 @@
  */
 
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector'
-import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from '../paths.ts'
+import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, RUN_ACTION_PATH, STATE_PATH } from '../paths.ts'
 import type { ActivateAnswer } from '../activate-window.ts'
-import type { ConsoleLayout, ConsoleNoticeRecord, ConsoleState, ConsoleView } from '../protocol.ts'
+import type { ConsoleLayout, ConsoleNoticeRecord, ConsoleState, ConsoleView, RunOp } from '../protocol.ts'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 
 /** Header a mutating request must carry; the Host refuses to write without it. */
@@ -305,8 +305,37 @@ export class ConsoleLink {
     }
   }
 
-  /** The stream address. */
-  private query(): string {
+  /**
+   * 对一行执行体做一件事。
+   *
+   * 与条目动作分开：执行体是 Host 侧的台账，停止会落到会话控制器、归档会落到
+   * 工作区表，成功与否只有 Host 知道；页面只负责把它说的原因显示出来。
+   * @param body - 行 id 与动作。
+   * @returns ok，或 Host 的拒绝原因。
+   */
+  async runAction(body: { readonly id: string; readonly op: RunOp }): Promise<{ ok: boolean; message?: string }> {
+    try {
+      const response = await fetch(RUN_ACTION_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [MUTATION_HEADER]: '1' },
+        body: JSON.stringify(body),
+      })
+      if (response.ok) {
+        void this.refresh()
+        return { ok: true }
+      }
+      const payload = await response.json().catch(() => undefined) as { error?: unknown } | undefined
+      void this.refresh()
+      return {
+        ok: false,
+        message: typeof payload?.error === 'string' ? payload.error : `HTTP ${String(response.status)}`,
+      }
+    } catch (error: unknown) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /** The stream address. */  private query(): string {
     return new URLSearchParams({ locale: this.locale }).toString()
   }
 

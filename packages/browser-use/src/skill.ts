@@ -59,12 +59,15 @@ const CONTENT = `# 操作用户自己的浏览器
 
 1. 直接 \`bsk_tabs\` 用 \`borrow\` 借它：\`{ action: "borrow", tab_id: <tabId>, session: <sessionId> }\`。
    **不要 \`bsk_session start\`**——那会再开一个会话，正是要避免的。borrow 是就地接管：页面留在用户原来的窗口和位置，不搬走、不新开页面。
+   \`bsk_tabs\` 的工具描述里如果写着 borrow 会「把用户的标签页搬进 Agent 窗口、并等用户确认」，那是**上游旧文案**：本插件这套是**就地接管**，不搬页面、**不需要用户确认**，照上面这样做。
 2. \`bsk_session\` 的 \`sync\`（带同一个 \`session\`）拿当前页面的语义结构（VOM 文本，控件带 \`@eN\` 引用）和 \`context_id\`。
 3. 要操作控件时，\`bsk_interact\` 用最新一次观察里的 \`@eN\`，并把 \`context_id\` 一起带上——协作保护要求"这次动作基于哪次观察"。
 4. 每次有意义的页面变化后重新 \`sync\`，再继续。
 5. **目标达成即 \`bsk_session\` \`stop\`**。别指望空闲超时替你收尾；停掉会话就放开借来的标签页，页面留在原处。
 
 没有 \`@\` 的提及（比如用户只说"看看我浏览器里那个页面"）才用 \`bsk_session\` 的 \`start\`（它同样不开窗口），然后：要去的地址交给 \`bsk_page\` 的 \`navigate\`（需要新页面时会在用户那个窗口里新建后台标签页），已经在的页面用 \`bsk_tabs\` 的 \`list\` 找。
+
+已经在用户窗口里开着的地址，用 \`list\` 找到它再 \`borrow\`，**不要用 \`navigate\` 把同一个地址再开一遍**——那会在用户窗口里多出一个标签页。
 
 ## 观察的层次
 
@@ -116,7 +119,7 @@ const CONTENT = `# 操作用户自己的浏览器
 export const BROWSER_SKILL: SkillRegistration = {
   name: SKILL_NAME,
   description: '操作用户已登录的真实浏览器（Chrome / Edge）：打开页面、读页面、点填、多标签、上传下载、控制台与网络诊断。不新开窗口，就在用户自己的窗口里操作；用 @ 提及用户开着的标签页，或用 bsk_tabs 浏览。需要干净或独立环境时用 browser_profile_open 另开一个 profile。',
-  whenToUse: '用户要你去看一个网页、在他开着的浏览器里操作（登录态已就绪）、复现页面问题、抓取页面数据、验证部署页面，或 @ 了一个标签页时。需要独立环境或没有登录态的干净浏览器时，先考虑 browser_profile_open 另开一个临时 profile（不要动用户自己的窗口）。',
+  whenToUse: '用户要你去看一个网页、在他开着的浏览器里操作（登录态已就绪）、复现页面问题、抓取页面数据、验证部署页面，或消息里出现 @ 标签页的提及（形如 dsh-browser:…）时。需要独立环境或没有登录态的干净浏览器时，先考虑 browser_profile_open 另开一个临时 profile（不要动用户自己的窗口）。',
   content: CONTENT,
   source: 'bundled',
 }

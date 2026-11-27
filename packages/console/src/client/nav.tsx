@@ -27,6 +27,7 @@ import { CLS } from './styles.ts'
 export function viewLabelKey(view: ConsoleView): Parameters<Translate>[0] {
   switch (view) {
     case 'notify': return 'viewNotify'
+    case 'runs': return 'viewRuns'
     case 'rules': return 'viewRules'
     case 'focus': return 'viewFocus'
     case 'connectors': return 'viewConnectors'

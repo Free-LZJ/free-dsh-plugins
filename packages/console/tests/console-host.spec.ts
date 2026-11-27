@@ -62,6 +62,10 @@ describe('the Host state', () => {
       pinned: [],
       // 没接会话服务时首页只是少一块，不是坏掉。
       running: [],
+      // 没接台账时执行体页是空的，同样不是坏掉。
+      runs: [],
+      hiddenSessionIds: [],
+      hiddenWorkspaceIds: [],
       // 还没做过任何自动化的事。
       log: [],
       revision: 0,

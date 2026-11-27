@@ -79,7 +79,14 @@
       titleTemplate: 'Jira 派单：{subject}'
       instructions: |-
         这是转发或 Jira 自动通知的工单，一般是 bug。本轮只做派单，不修改代码：
-        1. 从正文认出工单号（形如 EXEPD-123456），用 skill `jira-integration` 的 scripts_py/get_issue.py 读单。
+        0. 先从正文认出工单号（形如 EXEPD-123456），再调用工具 `session_list` 看有没有人已经在做这张单：
+           match 传单号；没命中再试项目名、工单标题里的关键字（同一条链可能没把单号写进标题），
+           近 24 小时动过的都算。
+           命中且确实是同一张单 → 调用工具 `session_interject`，把「单号 + 这封邮件里的新信息 +
+           你判断该怎么做」插给对方（默认 steer），然后结束本轮：不要建新会话、不要 open_session。
+           只命中疑似相关（同一项目、不同单）→ 用 `session_relay` 把它的结论取来当背景，再往下走；
+           拿不准是不是同一件事 → 列出来问我，不要猜。
+        1. 用 skill `jira-integration` 的 scripts_py/get_issue.py 读上一步认出的单号。
            读不到（缺凭证 / 无权限）就停下说明，不要用正文里的片段拼凑工单内容。
         2. 找主工单：scripts_py/search.py --jql "issue in linkedIssues(<本单号>)" 拿关联候选
            （只回摘要/状态，不回类型），再对每张候选跑 get_issue.py 看 issuetype，

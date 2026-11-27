@@ -1,5 +1,5 @@
 /**
- * 两个 agent 工具的契约：它们出现在工具表里、真的调了工作台/会话服务，缺能力时
+ * 五个 agent 工具的契约：它们出现在工具表里、真的调了工作台/会话服务，缺能力时
  * 说人话而不是半挂。
  *
  * 这一层不碰 cordis 的真实生命周期：`registerAgentTools` 只认 `ctx.get` 与 `ctx.logger`，
@@ -68,6 +68,8 @@ function bench(): {
       notices.push(notice)
       return { id: 'notice-1', createdAt: 0, delivered: [] }
     },
+    // 会话类工具从这里读「现在有哪些会话」：默认空表，用例自己替换。
+    state: () => ({ running: [], runs: [] }),
   } as unknown as ConsoleHost
   return { tools, notices, services, ctx, host }
 }
@@ -82,11 +84,17 @@ describe('registerAgentTools', () => {
     expect(registerAgentTools(ctx, host)).toBeTypeOf('function')
   })
 
-  it('注册两个工具，参数表按模型看得懂的 JSON Schema 编译', () => {
+  it('注册五个工具，参数表按模型看得懂的 JSON Schema 编译', () => {
     const { tools, ctx, host } = bench()
     registerAgentTools(ctx, host)
 
-    expect(tools.map(tool => tool.name)).toEqual(['console_notify', 'open_session'])
+    expect(tools.map(tool => tool.name)).toEqual([
+      'console_notify',
+      'open_session',
+      'session_list',
+      'session_interject',
+      'session_relay',
+    ])
     const parameters = (tools[0] as RegisteredTool).parameters as {
       readonly type: string
       readonly required: readonly string[]
@@ -279,3 +287,250 @@ describe('open_session', () => {
     expect(appended).toEqual([])
   })
 })
+
+/**
+ * 造一套记账的会话服务：投递与插话落进 `calls`，`gone` 里的会话当作已经没了。
+ * @param calls - 记账表。
+ * @param options - `steer` 表示宿主支持插话；`gone` 里的会话解析失败。
+ * @returns 上下文服务表里要放的那几格。
+ */
+function sessionServices(
+  calls: string[],
+  options: { readonly steer?: boolean; readonly gone?: readonly string[] } = {},
+): Map<string, unknown> {
+  const textOf = (message: unknown): string => {
+    const content = (message as { readonly content?: readonly { readonly text?: string }[] } | undefined)?.content
+    return content?.map(block => block.text ?? '').join('') ?? ''
+  }
+  return new Map([['sessionController', {
+    async resolveAgent(sessionId: string) {
+      if ((options.gone ?? []).includes(sessionId)) return { error: '没有这个会话' }
+      const agent: Record<string, unknown> = {
+        session: { id: sessionId },
+        status: 'idle',
+        followup(message: unknown) {
+          calls.push(`followup:${sessionId}:${textOf(message)}`)
+        },
+      }
+      if (options.steer === true) {
+        agent['steer'] = (message: unknown): void => {
+          calls.push(`steer:${sessionId}:${textOf(message)}`)
+        }
+      }
+      return { agent }
+    },
+  }]])
+}
+
+/** 一条台账行；只带 session_list 读得到的字段。 */
+function runRow(sessionId: string, title: string, updatedAt: string): Record<string, unknown> {
+  return {
+    id: `run-${sessionId}`,
+    kind: 'session',
+    title,
+    state: 'done',
+    at: updatedAt,
+    updatedAt,
+    sessionId,
+    origin: { source: 'session' },
+  }
+}
+
+/** 从注册表里取一个工具。 */
+function toolOf(tools: RegisteredTool[], name: string): RegisteredTool {
+  return tools.find(tool => tool.name === name) as RegisteredTool
+}
+
+describe('session_list', () => {
+  it('正在跑的先给，再按时间给最近的；超窗的与不沾关键词的都不出现', async () => {
+    const recent = new Date(Date.now() - 5 * 60_000).toISOString()
+    const stale = new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString()
+    const { tools, ctx, host } = bench()
+    Object.assign(host as unknown as Record<string, unknown>, {
+      state: () => ({
+        running: [{ sessionId: 'session-run', title: 'Jira EXEPD-231325 派单', cwd: 'D:/dsh-work' }],
+        runs: [
+          runRow('session-run', 'Jira EXEPD-231325 旧标题', recent),
+          runRow('session-recent', 'Jira EXEPD-231325 复现', recent),
+          runRow('session-stale', 'Jira EXEPD-231325 上个月的', stale),
+          runRow('session-other', '别的单子', recent),
+        ],
+      }),
+    })
+    registerAgentTools(ctx, host)
+
+    const value = await toolOf(tools, 'session_list').execute({ match: 'exepd-231325' }) as {
+      readonly sessions: readonly {
+        readonly sessionId: string
+        readonly title: string
+        readonly cwd?: string
+        readonly state: string
+        readonly updatedAt: string
+      }[]
+    }
+
+    // 超窗的（session-stale）与不沾关键词的（session-other）都不该出现。
+    expect(value.sessions.map(row => row.sessionId)).toEqual(['session-run', 'session-recent'])
+    // 正在跑的行用它自己的标题与 cwd，不被同 id 的历史行李代桃僵。
+    expect(value.sessions[0]).toEqual({
+      sessionId: 'session-run',
+      title: 'Jira EXEPD-231325 派单',
+      cwd: 'D:/dsh-work',
+      state: 'running',
+      updatedAt: recent,
+    })
+    expect(value.sessions[1]).toMatchObject({ sessionId: 'session-recent', state: 'recent' })
+  })
+
+  it('limit 收窄结果，但不会把正在跑的挤掉', async () => {
+    const recent = new Date().toISOString()
+    const { tools, ctx, host } = bench()
+    Object.assign(host as unknown as Record<string, unknown>, {
+      state: () => ({
+        running: [{ sessionId: 'session-run', title: '跑着的' }],
+        runs: [runRow('session-a', '最近的', recent), runRow('session-b', '也近', recent)],
+      }),
+    })
+    registerAgentTools(ctx, host)
+
+    const value = await toolOf(tools, 'session_list').execute({ limit: 1 }) as {
+      readonly sessions: readonly { readonly sessionId: string }[]
+    }
+    expect(value.sessions.map(row => row.sessionId)).toEqual(['session-run'])
+  })
+})
+
+describe('session_interject', () => {
+  it('默认插到目标会话最近一步，消息带上出处', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of sessionServices(calls, { steer: true })) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    const value = await toolOf(tools, 'session_interject').execute(
+      { sessionId: 'session-2', text: 'EXEPD-231325 我已经在修了，别重复开工单' },
+      { agent: { sessionId: 'session-9' } },
+    )
+
+    expect(value).toEqual({ sessionId: 'session-2', mode: 'steer' })
+    expect(calls).toEqual(['steer:session-2:EXEPD-231325 我已经在修了，别重复开工单'])
+  })
+
+  it('不给自己插话：那就是下一步的事', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of sessionServices(calls, { steer: true })) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    await expect(toolOf(tools, 'session_interject').execute(
+      { sessionId: 'session-2', text: '改方向' },
+      { agent: { sessionId: 'session-2' } },
+    )).rejects.toThrow('不能给自己插话')
+    expect(calls).toEqual([])
+  })
+
+  it('目标会话已经没了就直说，不假装投递成功', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of sessionServices(calls, { gone: ['session-gone'] })) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    await expect(toolOf(tools, 'session_interject').execute(
+      { sessionId: 'session-gone', text: '补充一点背景' },
+      { agent: { sessionId: 'session-9' } },
+    )).rejects.toThrow('会话已经不在了')
+    expect(calls).toEqual([])
+  })
+
+  it('宿主不支持插话时退化成排队投递', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of sessionServices(calls)) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    const value = await toolOf(tools, 'session_interject').execute(
+      { sessionId: 'session-2', text: '补充一点背景' },
+      { agent: { sessionId: 'session-9' } },
+    )
+
+    expect(value).toEqual({ sessionId: 'session-2', mode: 'followup' })
+    expect(calls).toEqual(['followup:session-2:补充一点背景'])
+  })
+})
+
+describe('session_relay', () => {
+  /** 一个只会念一句的会话读服务。 */
+  function readServices(calls: string[], reply: string | undefined): Map<string, unknown> {
+    const services = sessionServices(calls, { steer: true })
+    services.set('sessionQuery', {
+      async readSurface(sessionId: string) {
+        if (sessionId !== 'session-source' || reply === undefined) return { events: [] }
+        return {
+          events: [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: reply }] } } }],
+        }
+      },
+    })
+    return services
+  }
+
+  it('把源会话的最后回复转给目标会话，默认排队投递', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of readServices(calls, '结论：EXEPD-231325 是正则转义写错了')) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    const value = await toolOf(tools, 'session_relay').execute(
+      { from: 'session-source', to: 'session-target' },
+      { agent: { sessionId: 'session-9' } },
+    ) as { readonly from: string; readonly to: string; readonly mode: string; readonly chars: number }
+
+    expect(value).toMatchObject({ from: 'session-source', to: 'session-target', mode: 'followup' })
+    expect(value.chars).toBeGreaterThan(0)
+    const delivered = calls.find(call => call.startsWith('followup:session-target:')) ?? ''
+    expect(delivered).toContain('结论：EXEPD-231325 是正则转义写错了')
+  })
+
+  it('源会话还没有回复时明确失败，不拿空转述当结论', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of readServices(calls, undefined)) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    await expect(toolOf(tools, 'session_relay').execute(
+      { from: 'session-source', to: 'session-target' },
+      { agent: { sessionId: 'session-9' } },
+    )).rejects.toThrow('还没有回复可转')
+    expect(calls).toEqual([])
+  })
+
+  it('没有会话读服务时说清缺什么', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of sessionServices(calls)) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    await expect(toolOf(tools, 'session_relay').execute(
+      { from: 'session-source', to: 'session-target' },
+      { agent: { sessionId: 'session-9' } },
+    )).rejects.toThrow('没有会话读服务')
+  })
+
+  it('超长回复按 maxChars 截断并注明原文长度', async () => {
+    const calls: string[] = []
+    const { tools, services, ctx, host } = bench()
+    for (const [name, service] of readServices(calls, 'x'.repeat(100))) services.set(name, service)
+    registerAgentTools(ctx, host)
+
+    const value = await toolOf(tools, 'session_relay').execute(
+      { from: 'session-source', to: 'session-target', maxChars: 10 },
+      { agent: { sessionId: 'session-9' } },
+    ) as { readonly chars: number }
+
+    // 带「已截断」说明，所以比 10 长、比原文短。
+    expect(value.chars).toBeGreaterThan(10)
+    expect(value.chars).toBeLessThan(100)
+    const delivered = calls.find(call => call.startsWith('followup:session-target:')) ?? ''
+    expect(delivered).toContain('已截断')
+  })
+})
+

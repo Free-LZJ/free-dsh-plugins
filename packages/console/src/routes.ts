@@ -19,10 +19,11 @@ import type { Context } from '@deepseek-ai/cordis'
 // Type-only: the `ctx.webServer` service merge these routes register on.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { ConsoleHost, ItemResult } from './console-host.ts'
-import type { ConsoleLayout, ConsoleState, ConsoleView } from './protocol.ts'
+import { CONSOLE_VIEWS, type ConsoleLayout, type ConsoleState, type ConsoleView, type RunOp } from './protocol.ts'
+export type { RunOp }
 import { isConsoleView } from './store.ts'
 import type { ActivateAnswer } from './activate-window.ts'
-import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from './paths.ts'
+import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, RUNS_PATH, RUN_ACTION_PATH, STATE_PATH } from './paths.ts'
 
 /** Header a mutating request must carry, together with a JSON content type. */
 export const MUTATION_HEADER = 'x-dsh-console'
@@ -232,6 +233,48 @@ export function registerRoutes(ctx: Context, host: RouteHost): void {
       respond(res, 200, { ok: true })
     }, 'acting on an item'), 'console.item-route')
 
+    register(RUNS_PATH, guard((req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.setHeader('allow', 'GET, HEAD')
+        respond(res, 405, { error: 'method not allowed' })
+        return
+      }
+      const state = host.state()
+      respond(res, 200, {
+        runs: state.runs,
+        hiddenSessionIds: state.hiddenSessionIds,
+        hiddenWorkspaceIds: state.hiddenWorkspaceIds,
+      })
+    }, 'reading executions'), 'console.runs-route')
+
+    register(RUN_ACTION_PATH, guard(async (req, res) => {
+      if (req.method !== 'POST') {
+        res.setHeader('allow', 'POST')
+        respond(res, 405, { error: 'method not allowed' })
+        return
+      }
+      if (!isMutationRequest(req)) {
+        respond(res, 403, { error: `a mutating request needs ${MUTATION_HEADER}: 1 and a JSON content type` })
+        return
+      }
+      const body = await readJsonBody(req)
+      if (!body.ok) {
+        respond(res, body.status, { error: body.error })
+        return
+      }
+      const command = readRunCommand(body.value)
+      if (!command.ok) {
+        respond(res, 400, { error: command.error })
+        return
+      }
+      const outcome = await host.console.runAction(command.id, command.op)
+      if (!outcome.ok) {
+        respond(res, 400, { error: outcome.message ?? 'rejected' })
+        return
+      }
+      respond(res, 200, { ok: true })
+    }, 'acting on an execution'), 'console.run-route')
+
     register(ACTIVATE_PATH, guard(async (req, res) => {
       if (req.method !== 'POST') {
         res.setHeader('allow', 'POST')
@@ -257,6 +300,31 @@ type ConfigCommand =
 type ItemCommand =
   | { readonly ok: true; apply(host: RouteHost): Promise<ItemResult> }
   | { readonly ok: false; readonly error: string }
+
+/** One accepted execution command. */
+type RunCommand =
+  | { readonly ok: true; readonly id: string; readonly op: RunOp }
+  | { readonly ok: false; readonly error: string }
+
+/**
+ * Validate one execution payload.
+ *
+ * Four verbs, one per thing the user can do to a row: stop it now, take it out of the
+ * sidebar, put it back, or archive the session behind it. Which one is legal depends
+ * on the row, so the check happens in {@link ConsoleHost.runAction}, not here.
+ * @param value - the parsed JSON body.
+ * @returns the command, or why it was refused.
+ */
+function readRunCommand(value: unknown): RunCommand {
+  const body = (value ?? {}) as Record<string, unknown>
+  const id = body.id
+  if (typeof id !== 'string' || id === '') return { ok: false, error: 'id must not be empty' }
+  const op = body.op
+  if (op !== 'stop' && op !== 'hide' && op !== 'show' && op !== 'archive') {
+    return { ok: false, error: 'op must be stop, hide, show or archive' }
+  }
+  return { ok: true, id, op }
+}
 
 /**
  * Validate one item payload.
@@ -315,7 +383,7 @@ function readConfigCommand(value: unknown): ConfigCommand {
   if (body.view !== undefined) {
     const view = body.view
     if (!isConsoleView(view)) {
-      return { ok: false, error: 'view must be board, notify, rules, focus, connectors or apps' }
+      return { ok: false, error: `view must be one of ${CONSOLE_VIEWS.join(', ')}` }
     }
     return { ok: true, apply: (host) => host.setView(view) }
   }

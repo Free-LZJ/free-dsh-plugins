@@ -1,8 +1,14 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    // Build resolves the built library, not its sources: see tsconfig.base.json.
-    "paths": {},
+    // Build resolves the built libraries, not their sources (tsconfig.base.json
+    // maps `@free-lzj/*` to `src/`), so the workspace map is cleared. The
+    // `@deepseek-ai/*` map stays: without it pnpm's second peer-variant copy of
+    // the same version shows up again and `SlotMap` / `LocaleNamespaceMap` stop
+    // merging — `Type '"main"' does not satisfy the constraint 'never'`.
+    "paths": {
+      "@deepseek-ai/*": ["./node_modules/@deepseek-ai/*"]
+    },
     "noEmit": false,
     "declaration": true,
     "declarationMap": true,

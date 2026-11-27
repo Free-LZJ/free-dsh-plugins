@@ -27,6 +27,9 @@ packages/
   browser-use/         # @free-lzj/dsh-browser-use     @ 提及已打开的浏览器标签页 + 内嵌 BrowserSkill 全套 MCP 工具与技能
     src/index.ts       #   Host 半边：git worktree 创建 + 一条 HTTP 路由
     src/client/        #   浏览器半边：首屏「新建工作树会话」控件
+  workspace-sidebar/   # @free-lzj/dsh-workspace-sidebar 以 priority: -1 接管侧边栏 sidebar.workspaces：按工作区分组/搜索/折叠 + 隐藏工作台标记为隐藏的会话与工作区（隐藏集合只读工作台的 /dsh-console/state）
+    src/index.ts       #   Host 半边：只有一条 GET /dsh-workspace-sidebar/health，不落盘
+    src/client/        #   浏览器半边：SidebarBrowser（分组/搜索/折叠/行菜单）+ ConsoleHiddenSource（SSE + 轮询）
 vendor/
   browser-skill/       # BrowserSkill 的 fork（v0.5.0）：扩展侧改成就地接管用户标签页，给 browser-use 用
 examples/              # dsh web --patch 用的 overlay 示例

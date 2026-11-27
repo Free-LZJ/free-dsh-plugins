@@ -16,6 +16,7 @@ import {
 } from '@free-lzj/dsh-decision'
 import type { ActionNode, ActionOutcome, ActionSpecLike, TemplateValues, TaskContext } from '@free-lzj/dsh-decision'
 import { failure, portsOf } from '../ports.ts'
+import { originOf } from '../../runs/describe.ts'
 
 /** 通知。 */
 export interface NotifySpec extends ActionSpecLike {
@@ -221,6 +222,16 @@ export const llmAction: ActionNode<LlmSpec, TaskContext> = defineAction({
     const prompt = fillTemplate(spec.prompt ?? '{prompt}', projection(context)).trim()
     if (prompt === '') return failure('llm 动作没有可用的 prompt（规则没写，投影里也没有）', 'config')
 
+    // 一次模型调用也是一条执行体：它没有会话，但同样花了钱、同样会失败。
+    const ledger = portsOf(context).runs
+    const entry = ledger?.record({
+      kind: 'llm',
+      title: named,
+      model: named,
+      detail: prompt.slice(0, 120),
+      origin: originOf(context, 'llm'),
+    })
+
     const controller = new AbortController()
     try {
       const call = await llm.prepareCall(
@@ -240,13 +251,21 @@ export const llmAction: ActionNode<LlmSpec, TaskContext> = defineAction({
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
       }
       const answer = text.trim()
+      if (entry !== undefined) {
+        ledger?.settle(entry.id, {
+          state: 'done',
+          detail: answer === '' ? '模型没有返回文本' : answer.slice(0, 200),
+        })
+      }
       return {
         ok: true,
         detail: answer === '' ? '模型没有返回文本' : answer.slice(0, 200),
         data: { model: named, answer: answer.slice(0, 4000) },
       }
     } catch (error: unknown) {
-      return failure(`调用模型失败：${error instanceof Error ? error.message : String(error)}`)
+      const message = `调用模型失败：${error instanceof Error ? error.message : String(error)}`
+      if (entry !== undefined) ledger?.settle(entry.id, { state: 'failed', failure: message })
+      return failure(message)
     }
   },
 })
