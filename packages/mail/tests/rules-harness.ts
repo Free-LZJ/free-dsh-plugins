@@ -111,8 +111,8 @@ export function llm(answer: string): LlmLike {
 /** 生产里由 DSH 连接器提供的两个动作；这里用桩，只记下被调用。 */
 export function dshActions(log: ActionEntry[], options: { readonly waitForSession?: boolean }): TaskConnector {
   /**
-   * `dedupe` 的桩：真实现住在工作台（`console/src/abilities/nodes.ts`），会写
-   * `$DSH_HOME/dsh-console/dispatch-book.json`。这里只需要**判重这件事本身**是对的，
+   * `dedupe` 的桩：真实现住在工作台（`workbench/src/abilities/nodes.ts`），会写
+   * `$DSH_HOME/dsh-workbench/dispatch-book.json`。这里只需要**判重这件事本身**是对的，
    * 好在同一台引擎里把「新一轮」「同一轮」两条出边都走到；跨进程持久化不是门禁要测的。
    */
   const dispatched = new Map<string, number | null>()

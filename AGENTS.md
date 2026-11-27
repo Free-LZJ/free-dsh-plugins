@@ -16,8 +16,8 @@ packages/
     tsdown.config.ts   #   两半的打包形态（平台模块表在这）
   decision/            # @free-lzj/dsh-decision      工作台核心（库，不是插件：没有 Loader 行、没有浏览器半边）：TaskNode/触发器/连接器契约、任务链执行器（触发→分类→规则→动作）、tasks.json、撤销窗口与到期执行
   mail/                # @free-lzj/dsh-mail          邮箱面板（接入工作台后从工作台进入）+ 邮件 I/O 服务 + 规则分诊（作为连接器：发货默认规则、邮件自己的条件/动作实现、试跑；规则状态与界面都在工作台）
-  console/             # @free-lzj/dsh-console       工作台首页（注意力队列 + 正在跑的会话 + 自动化日志）+ 通知/条目接口 + 任务核心宿主（ctx.console.tasks）+ 任务看板与规则页 + **内置**的 DSH 宿主动作连接器与只读「能力总览」页；对外导出 panel 契约
-    src/index.ts       #   Host 半边：ctx.console 服务（notify 通知 / raise 条目 / log 自动化日志）、通知渠道注册表、内置连接器与等待探针的注册（src/abilities/）
+  workbench/             # @free-lzj/dsh-workbench       工作台首页（注意力队列 + 正在跑的会话 + 自动化日志）+ 通知/条目接口 + 任务核心宿主（ctx.workbench.tasks）+ 任务看板与规则页 + **内置**的 DSH 宿主动作连接器与只读「能力总览」页；对外导出 panel 契约
+    src/index.ts       #   Host 半边：ctx.workbench 服务（notify 通知 / raise 条目 / log 自动化日志）、通知渠道注册表、内置连接器与等待探针的注册（src/abilities/）
     src/abilities/     #   内置 DSH 连接器（id 'dsh'：会话/投递/通知/脚本/MCP/HTTP/大模型 + 插话/会话间转述/等会话）+ 等待探针（session: 令牌，含非本连接器触发的任务）+ 能力目录路由
     src/client/        #   浏览器半边：注意力队列、插件列表、正在跑的会话、自动化日志、通知中心、设置行
     src/client/abilities/  # 只读「能力总览」面板（工具 / 宿主服务 / 自定义能力）
@@ -27,9 +27,9 @@ packages/
   browser-use/         # @free-lzj/dsh-browser-use     @ 提及已打开的浏览器标签页 + 内嵌 BrowserSkill 全套 MCP 工具与技能
     src/index.ts       #   Host 半边：git worktree 创建 + 一条 HTTP 路由
     src/client/        #   浏览器半边：首屏「新建工作树会话」控件
-  workspace-sidebar/   # @free-lzj/dsh-workspace-sidebar 以 priority: -1 接管侧边栏 sidebar.workspaces：按工作区分组/搜索/折叠 + 隐藏工作台标记为隐藏的会话与工作区（隐藏集合只读工作台的 /dsh-console/state）
+  workspace-sidebar/   # @free-lzj/dsh-workspace-sidebar 以 priority: -1 接管侧边栏 sidebar.workspaces：按工作区分组/搜索/折叠 + 隐藏工作台标记为隐藏的会话与工作区（隐藏集合只读工作台的 /dsh-workbench/state）
     src/index.ts       #   Host 半边：只有一条 GET /dsh-workspace-sidebar/health，不落盘
-    src/client/        #   浏览器半边：SidebarBrowser（分组/搜索/折叠/行菜单）+ ConsoleHiddenSource（SSE + 轮询）
+    src/client/        #   浏览器半边：SidebarBrowser（分组/搜索/折叠/行菜单）+ WorkbenchHiddenSource（SSE + 轮询）
 vendor/
   browser-skill/       # BrowserSkill 的 fork（v0.5.0）：扩展侧改成就地接管用户标签页，给 browser-use 用
 examples/              # dsh web --patch 用的 overlay 示例

@@ -34,8 +34,15 @@ import type {
 import type { FlowProgress } from '../flow/types.ts'
 import type { TaskEvent } from './event.ts'
 
-/** 迁移到的结构版本。写入审计标记，供排障判断"盘上这份数据是哪一版"。 */
-export const TASK_MIGRATION_VERSION = 2
+/**
+ * 迁移到的结构版本。写入审计标记，供排障判断"盘上这份数据是哪一版"。
+ *
+ * v3 起包含**身份改名**（见 {@link LEGACY_NAMESPACE}）：包从 `dsh-console` 改叫
+ * `dsh-workbench`，盘上旧记录里的 `triggerId` / `key` / `eventKey` / 事件 `source` /
+ * `dedupeKey` 都还是旧前缀。不跟着改，执行体按 `triggerId` 找不到对应的事件流，
+ * 每条历史事件都会落成"没有接…的事件流"的跳过。
+ */
+export const TASK_MIGRATION_VERSION = 3
 
 /** 一次记录迁移的结果。 */
 export interface MigratedTask {
@@ -52,6 +59,18 @@ export interface TaskMigrationBatch {
   /** 认不出来、因而丢掉的条数。正常数据应为 `0`；非零要在日志里喊出来。 */
   readonly dropped: number
 }
+
+/**
+ * 改名前的包名，也是旧的事件命名空间。
+ *
+ * 五处身份串都以它为前缀：`triggerId`（`console:tool`）、`key` 与 `eventKey`
+ * （`console:tool:…`）、事件的 `source`（`console`）与 `dedupeKey`（`console:tool:…`）。
+ * 必须一起改：只改一半会让新旧数据互相认不出，同一个触发点被当成两个。
+ */
+const LEGACY_NAMESPACE = 'console'
+
+/** 改名后的包名，也就是现在的事件命名空间。 */
+const CURRENT_NAMESPACE = 'workbench'
 
 /** 旧模型的状态枚举；只在迁移里出现，新代码不许引用。 */
 const LEGACY_STATUSES: ReadonlySet<string> = new Set([
@@ -82,12 +101,12 @@ export function migrateTaskRecord(raw: unknown): MigratedTask | undefined {
   const source = loose(raw)
   if (source === undefined) return undefined
   // 判据是**形状**：有任一轴字段就按新结构解析，否则按旧结构转换。
-  if (source['phase'] !== undefined || source['handling'] !== undefined) {
-    const task = parseCurrent(source)
-    return task === undefined ? undefined : { task, converted: false }
-  }
-  const legacy = migrateLegacy(source)
-  return legacy === undefined ? undefined : { task: legacy, converted: true }
+  const current = source['phase'] !== undefined || source['handling'] !== undefined
+  const task = current ? parseCurrent(source) : migrateLegacy(source)
+  if (task === undefined) return undefined
+  // 形状对但身份串还带着旧命名空间的（改名之前就按新结构落盘的那些），也要改写并
+  // 写回一次——判据同样是逐条字段，不是"这份数据看起来老"。
+  return { task, converted: !current || hasLegacyNamespace(source) }
 }
 
 /**
@@ -109,6 +128,43 @@ export function migrateTaskRecords(raw: readonly unknown[]): TaskMigrationBatch 
     tasks.push(migrated.task)
   }
   return { tasks, converted, dropped }
+}
+
+/* ─────────────────────────────── 身份改名 ─────────────────────────────── */
+
+/**
+ * 一个身份串是否还带着改名前的命名空间。
+ * @param value - 身份串。
+ * @returns 是旧命名空间时为 `true`。
+ */
+function legacyNamespace(value: string | undefined): boolean {
+  return value === LEGACY_NAMESPACE || value?.startsWith(`${LEGACY_NAMESPACE}:`) === true
+}
+
+/**
+ * 把身份串里的旧命名空间换成新的，其余部分（节点名、会话 id…）原样保留。
+ * @param value - 身份串；`undefined` 原样返回。
+ * @returns 新命名空间的身份串。
+ */
+function renameNamespace(value: string | undefined): string | undefined {
+  if (value === undefined || !legacyNamespace(value)) return value
+  return `${CURRENT_NAMESPACE}${value.slice(LEGACY_NAMESPACE.length)}`
+}
+
+/**
+ * 一条记录里还有没有旧命名空间的身份串。
+ *
+ * 判据是**逐条字段**而不是"这份数据看起来老"：v2 形状的记录也可能带着
+ * `console:tool`（它们是在改名之前按新结构落盘的），只认形状会漏掉它们。
+ * @param raw - 磁盘记录。
+ * @returns 需要改写时为 `true`。
+ */
+function hasLegacyNamespace(raw: Loose): boolean {
+  if (legacyNamespace(text(raw['triggerId'])) || legacyNamespace(text(raw['key'])) || legacyNamespace(text(raw['eventKey']))) {
+    return true
+  }
+  const event = loose(raw['event'])
+  return event !== undefined && (legacyNamespace(text(event['source'])) || legacyNamespace(text(event['dedupeKey'])))
 }
 
 /* ─────────────────────────────── 新结构 ─────────────────────────────── */
@@ -525,7 +581,7 @@ function commonOf(raw: Loose): CommonFields | undefined {
   const at = text(raw['at']) ?? text(raw['updatedAt']) ?? EPOCH
   const progress = progressOf(raw)
   const nodes = nodesOf(raw['nodes'], at)
-  const eventKey = text(raw['eventKey'])
+  const eventKey = renameNamespace(text(raw['eventKey']))
   const undoableUntil = text(raw['undoableUntil'])
   // 只读新字段。旧 runId 与「从节点里猜一个」都属于旧结构的知识，只该在
   // migrateLegacy 里做一次——新结构记录没有 activeRunId 就是「没有在跑的轮次」，
@@ -534,8 +590,8 @@ function commonOf(raw: Loose): CommonFields | undefined {
   return {
     id,
     connector,
-    triggerId: text(raw['triggerId']) ?? 'unknown',
-    key: text(raw['key']) ?? id,
+    triggerId: renameNamespace(text(raw['triggerId'])) ?? 'unknown',
+    key: renameNamespace(text(raw['key'])) ?? id,
     title: text(raw['title']) ?? id,
     at,
     updatedAt: text(raw['updatedAt']) ?? at,
@@ -625,10 +681,10 @@ function eventOf(raw: unknown, connector: string): TaskEvent {
   const source = loose(raw)
   const type = text(source?.['type'])
   if (source !== undefined && type !== undefined) {
-    const dedupeKey = text(source['dedupeKey'])
+    const dedupeKey = renameNamespace(text(source['dedupeKey']))
     return {
       type,
-      source: text(source['source']) ?? connector,
+      source: renameNamespace(text(source['source'])) ?? connector,
       payload: source['payload'] ?? null,
       ...(dedupeKey === undefined ? {} : { dedupeKey }),
     }

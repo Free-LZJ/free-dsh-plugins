@@ -7,7 +7,7 @@
     // One physical copy per package.
     //
     // This package reads the workbench contract straight out of
-    // `../console/src`, so its compilation unit also sees every `@deepseek-ai`
+    // `../workbench/src`, so its compilation unit also sees every `@deepseek-ai`
     // package the workbench touches. pnpm can link two peer-variant copies of
     // the same version; TypeScript then refuses to merge `SlotMap` /
     // `LocaleNamespaceMap` across them, and the symptom is

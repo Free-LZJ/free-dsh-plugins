@@ -1,4 +1,4 @@
-# 事件流：只做分派。fixture 来自生产 C:/Users/zejian.li/.dsh/dsh-console/rules/events/mail-new.yml，
+# 事件流：只做分派。fixture 来自生产 C:/Users/zejian.li/.dsh/dsh-workbench/rules/events/mail-new.yml，
 # 脱敏：两个转发地址换成 example.com；删掉渲染坐标与注释，控制流逐条保留。
 id: mail-new
 trigger: mail:new

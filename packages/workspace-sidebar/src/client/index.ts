@@ -27,7 +27,7 @@ import { en, zh, type SidebarKey } from './locales.ts'
 import { installStyles } from './styles.ts'
 import { SideChatSource } from './side-chat.ts'
 import { planTitleRequests, TITLE_FETCH_LIMIT } from './titles.ts'
-import { ConsoleHiddenSource } from './visibility.ts'
+import { WorkbenchHiddenSource } from './visibility.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -109,7 +109,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'workspace-sidebar: dictionaries')
   ctx.effect(() => installStyles(), 'workspace-sidebar: styles')
 
-  const hidden = new ConsoleHiddenSource()
+  const hidden = new WorkbenchHiddenSource()
   ctx.effect(() => () => hidden.dispose(), 'workspace-sidebar: hidden sets')
 
   // Side chats stay out of the shipped browser because dsh-sidenote rewrites the

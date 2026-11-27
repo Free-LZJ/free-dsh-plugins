@@ -20,10 +20,10 @@ export const NS = 'workspace-sidebar'
  * Read-only and optional: a deployment without the workbench answers 404 and
  * the sidebar lists everything, which is the correct default.
  */
-export const CONSOLE_STATE_PATH = '/dsh-console/state'
+export const WORKBENCH_STATE_PATH = '/dsh-workbench/state'
 
 /** The workbench's event stream, subscribed for live hidden-set updates. */
-export const CONSOLE_EVENTS_PATH = '/dsh-console/events'
+export const WORKBENCH_EVENTS_PATH = '/dsh-workbench/events'
 
 /**
  * Slot priority this replacement registers with.

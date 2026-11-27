@@ -24,7 +24,7 @@ import { Button, HoverCard, IconArchiveOutlineRegular, IconBranchOutlineRegular,
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { CLS } from './styles.ts'
 import type { SidebarKey } from './locales.ts'
-import type { ConsoleHiddenSource, HiddenSnapshot } from './visibility.ts'
+import type { WorkbenchHiddenSource, HiddenSnapshot } from './visibility.ts'
 import type { SideChatSource } from './side-chat.ts'
 
 // Type-only: these packages merge the framework-global hooks this component
@@ -75,7 +75,7 @@ export interface ActionResult {
 /** Actions the applying half injects into the browsing region. */
 export interface BrowserInjected {
   /** The workbench-published exclusions, as a subscribable source. */
-  hidden: ConsoleHiddenSource
+  hidden: WorkbenchHiddenSource
   /** The side chats dsh-sidenote hides from the shipped browser. */
   sideChats: SideChatSource
   /**
@@ -1162,10 +1162,10 @@ function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
             title={title}
             onClick={() => actions.openSession(String(session.id))}
           >
-            {/* The leading seat renders in every state, running included: the
-                occupant owns what it shows, and leaving the seat out for a
-                running row shifted its title one slot left of its neighbours. */}
-            {!row.archived && !session.blank
+            {/* The leading seat renders in every state, running and blank
+                included: the occupant owns what it shows, and leaving the seat
+                out shifted that row's title one slot left of its neighbours. */}
+            {!row.archived
               ? <span className={CLS.rowSlot}>{seat('sidebar.session.row.leading', { sessionId: String(session.id) })}</span>
               : null}
             <span className={CLS.rowDot} data-state={state} aria-hidden="true" />
@@ -1255,17 +1255,27 @@ function visibleRows(
   const needle = query.trim().toLocaleLowerCase()
   const archived = new Set<string>(workspaces.archivedSessionIds.map(String))
   const pinned = new Set<string>(workspaces.pinnedSessionIds.map(String))
-  // A session that has not been talked to yet is not listed at all: pressing
-  // "new session" opens a blank one, and until the first message lands it is
-  // just the workspace again (its display title falls back to the folder name).
-  // The shipped browser keeps the blank session you are in; this one asks the
-  // question the other way round — the list is what you have talked to.
+  // A blank session is a workspace's unsent draft: the row has to stay, because
+  // it is the only way back to what you typed before switching away, and the
+  // shipped browser keeps it too. What it must not be is a second row named
+  // after the folder, so the newest blank per directory is kept and the rest
+  // (abandoned drafts) are dropped — otherwise every "new session" piles up.
+  const newestBlank = new Map<string, { id: string; at: number }>()
+  for (const id of sessions.ids) {
+    const session = sessions.byId[id]
+    if (session === undefined || !session.blank) continue
+    const cwd = session.cwd ?? ''
+    const known = newestBlank.get(cwd)
+    if (known === undefined || session.updatedAt > known.at) {
+      newestBlank.set(cwd, { id: String(session.id), at: session.updatedAt })
+    }
+  }
   const visible = new Map<string, Row>()
   for (const id of sessions.ids) {
     const session = sessions.byId[id]
     if (session === undefined) continue
     if (session.origin === 'subagent') continue
-    if (session.blank) continue
+    if (session.blank && newestBlank.get(session.cwd ?? '')?.id !== String(session.id)) continue
     if (hidden.sessions.has(String(session.id))) continue
     if (sideHidden !== undefined && sideHidden.has(String(session.id))) continue
     const isArchived = archived.has(String(session.id))

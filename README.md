@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml)
 [![npm: agent-import](https://img.shields.io/npm/v/@free-lzj/dsh-agent-import.svg?label=agent-import)](https://www.npmjs.com/package/@free-lzj/dsh-agent-import)
-[![npm: console](https://img.shields.io/npm/v/@free-lzj/dsh-console.svg?label=console)](https://www.npmjs.com/package/@free-lzj/dsh-console)
+[![npm: workbench](https://img.shields.io/npm/v/@free-lzj/dsh-workbench.svg?label=workbench)](https://www.npmjs.com/package/@free-lzj/dsh-workbench)
 [![npm: mail](https://img.shields.io/npm/v/@free-lzj/dsh-mail.svg?label=mail)](https://www.npmjs.com/package/@free-lzj/dsh-mail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 
@@ -21,7 +21,7 @@
 | 包 | 版本 | 给 dsh 添什么 |
 |---|---|---|
 | [`@free-lzj/dsh-agent-import`](packages/agent-import/README.md) | `0.3.4` | 把 Codex / Claude Code 已经声明好的 MCP 服务器挂进 dsh，并把各 Agent 工具的技能以**符号链接**导入 dsh 自己的技能目录统一管理；同一个包在设置页里带一页「代理配置导入」 |
-| [`@free-lzj/dsh-console`](packages/console/README.md) | `0.3.1` | **工作台**：dsh 的首页。第一块是**注意力队列**——「现在需要我决定什么」，每条都带按钮与状态（执行 / 忽略 / 稍后），下面才是**接入它面板契约**的插件列表；再下面是**正在跑的会话**（它现在在替你干什么）。同时是**通知与条目出口**：`ctx.console.notify()` 是纯通知，`ctx.console.raise()` 是**能被处理的条目**（插件按 `kind` 注册动作处理器，点击被路由回去）。送达渠道**可替换、可多选**（桌面通知 / 应用内 / 提示音）。它还是**规则引擎的宿主**：规则文件、命中记录与撤销归它持有，连接器只把事件喂进来、把认识的条件与动作注册进来。界面完全用 DSH 的设计系统（`ui-primitives` 控件 + `--dsw-*` token），不另起一套。另给会话里的 agent 五个工具：`console_notify` 主动通知你、`open_session` 在指定目录建工作区并开会话、`session_list` 查有没有人已经在做同一件事、`session_interject` 往正在跑的会话里插话、`session_relay` 把会话的结论转述给另一条链。包内还**内置**了 DSH 宿主动作连接器（`dsh`：会话 / 投递 / 通知 / 脚本 / MCP / HTTP / 大模型，外加向会话插话 `session.interject`、会话间转述 `session.relay`、等会话干完 `session.wait`）、这些动作的等待探针，以及一页**只读的能力总览**（这个部署有哪些工具、宿主服务与自定义能力）|
+| [`@free-lzj/dsh-workbench`](packages/workbench/README.md) | `0.3.1` | **工作台**：dsh 的首页。第一块是**注意力队列**——「现在需要我决定什么」，每条都带按钮与状态（执行 / 忽略 / 稍后），下面才是**接入它面板契约**的插件列表；再下面是**正在跑的会话**（它现在在替你干什么）。同时是**通知与条目出口**：`ctx.workbench.notify()` 是纯通知，`ctx.workbench.raise()` 是**能被处理的条目**（插件按 `kind` 注册动作处理器，点击被路由回去）。送达渠道**可替换、可多选**（桌面通知 / 应用内 / 提示音）。它还是**规则引擎的宿主**：规则文件、命中记录与撤销归它持有，连接器只把事件喂进来、把认识的条件与动作注册进来。界面完全用 DSH 的设计系统（`ui-primitives` 控件 + `--dsw-*` token），不另起一套。另给会话里的 agent 五个工具：`workbench_notify` 主动通知你、`open_session` 在指定目录建工作区并开会话、`session_list` 查有没有人已经在做同一件事、`session_interject` 往正在跑的会话里插话、`session_relay` 把会话的结论转述给另一条链。包内还**内置**了 DSH 宿主动作连接器（`dsh`：会话 / 投递 / 通知 / 脚本 / MCP / HTTP / 大模型，外加向会话插话 `session.interject`、会话间转述 `session.relay`、等会话干完 `session.wait`）、这些动作的等待探针，以及一页**只读的能力总览**（这个部署有哪些工具、宿主服务与自定义能力）|
 | [`@free-lzj/dsh-decision`](packages/decision/README.md) | `0.2.1` | **库，不是插件**（不能 `dsh plugin add`）：来源无关的决策内核——`DecisionEngine` 持有规则文件、条件/动作注册表、命中记录与撤销窗口；连接器依赖它，工作台持有它的实例。
 | [`@free-lzj/dsh-mail`](packages/mail/README.md) | `0.4.1` | 邮箱面板：读 / 搜 / 标已读 / 星标 / 移动 / 删除（**不发信**）；同时是**邮件 I/O 提供方**（`ctx.mail`）。再带一套**规则分诊**：把新邮件按邮件头 / 正则 / 附件 / 模型判断分流到已读、移动、开会话、脚本、MCP、HTTP，带**命中记录与撤销**——规则状态与界面在工作台，它作为连接器注册自己的条件与动作。装了工作台时它列在工作台里，不再单独占侧边栏 |
 | [`@free-lzj/dsh-worktree`](packages/worktree/README.md) | `0.5.1` | **工作树管理页**：按**仓库**分组列出全部工作树，可配置检出目录（默认 `<仓库>/.agents/worktrees`）、可开关「创建前拉取上游更新」；会话标题栏与空会话首屏各有一个入口，直接在新检出里开会话，也能进入 / 删除已有检出（**任何** Git 已注册的检出都能删，不只是本插件建的那几个）。原检出不动；布局与官方实验 bundle「Git 工作树」一致 |
@@ -32,15 +32,15 @@
 
 ## 可拔插的插件：靠契约，不靠硬依赖
 
-`console` 定义接口，其他包接入接口，谁都不是谁的硬依赖。
+`workbench` 定义接口，其他包接入接口，谁都不是谁的硬依赖。
 
 | 接口 | 消费方怎么用 | 没有工作台时 |
 |---|---|---|
-| **面板契约** | 浏览器半边 import `@free-lzj/dsh-console/contract` 的 `useConsolePanel` | 面板保留自己的侧边栏图标与 `main` 键，和以前完全一样 |
-| **通知契约** | Host 半边调用 `ctx.console?.notify({ title, body, tone, source })` | 调用变成空操作（`?.`），插件照常工作 |
+| **面板契约** | 浏览器半边 import `@free-lzj/dsh-workbench/contract` 的 `useWorkbenchPanel` | 面板保留自己的侧边栏图标与 `main` 键，和以前完全一样 |
+| **通知契约** | Host 半边调用 `ctx.workbench?.notify({ title, body, tone, source })` | 调用变成空操作（`?.`），插件照常工作 |
 | **渠道注册表** | 本包把每个送达方式注册成一个策略（`id` / `plan` / `deliver`），配置决定启用哪些 | 不适用（包内扩展点） |
 
-契约是**打包时内联**的普通模块，所以接入包对 `console` 没有运行时依赖：没装工作台也能装上 mail 并用起来。接管与否是**运行时**判断（Loader 行顺序由用户的 profile 决定，不由本仓库决定），所以契约用 `ctx.inject` 跟随服务出现/消失——工作台可能晚于插件挂载，被禁用时也要把侧边栏图标还回去。
+契约是**打包时内联**的普通模块，所以接入包对 `workbench` 没有运行时依赖：没装工作台也能装上 mail 并用起来。接管与否是**运行时**判断（Loader 行顺序由用户的 profile 决定，不由本仓库决定），所以契约用 `ctx.inject` 跟随服务出现/消失——工作台可能晚于插件挂载，被禁用时也要把侧边栏图标还回去。
 
 这种「先定义接口、再提供多个实现、最后配置多选」的写法已固化为仓库约束：[`rules/design-patterns.md`](rules/design-patterns.md)——契约、实现、注册表、配置四层分开，并给出了可机械判断的检查项。
 
@@ -69,7 +69,7 @@
 
 ```sh
 dsh plugin --profile web add @free-lzj/dsh-agent-import
-dsh plugin --profile web add @free-lzj/dsh-console
+dsh plugin --profile web add @free-lzj/dsh-workbench
 dsh plugin --profile web add @free-lzj/dsh-mail
 dsh plugin --profile web add @free-lzj/dsh-worktree
 ```
@@ -77,13 +77,13 @@ dsh plugin --profile web add @free-lzj/dsh-worktree
 **Profile 要选你实际在跑的那个**：`dsh web` 用 `web`。Electron 桌面端用 `desktop` —— 它不是另一个客户端，而是同一套 `dsh-web-app` 组合外加一份**自带版本**的 dsh 运行时，页面由 Host 自己的 `ctx.webServer` 在本机端口上提供，所以两个半边照常工作，只是 profile 与全局 CLI 不通用：
 
 ```sh
-dsh plugin --profile desktop add @free-lzj/dsh-console
+dsh plugin --profile desktop add @free-lzj/dsh-workbench
 dsh plugin --profile desktop add @free-lzj/dsh-mail
 ```
 
 > **加载时机**：Host 半边是启动时加载的 JS，**改了要重启** `dsh web`（桌面端预览版同理）；浏览器半边刷新页面即可。
 
-> **兼容性预检**：`console`、`mail`、`agent-import` 的 peer 范围覆盖 0.1.7 起的 0.1.x 与含预发布在内的 0.2.x 运行时（桌面端自带的那份也在其中）；`worktree` 用到的首屏选项位是 0.2.x 才有的，只声明 0.2.x。运行时不落在范围里时，dsh 启动的预检会把该行**整行禁用**（stderr 打印 `dsh: disabling profile plugin row "…": …`），插件与页面都不出现，看起来像没装上。用 `dsh plugin --profile <profile> allow-version <包@版本> --dsh-version <运行时版本> --accept-risk` 对精确版本授权即可放行。
+> **兼容性预检**：`workbench`、`mail`、`agent-import` 的 peer 范围覆盖 0.1.7 起的 0.1.x 与含预发布在内的 0.2.x 运行时（桌面端自带的那份也在其中）；`worktree` 用到的首屏选项位是 0.2.x 才有的，只声明 0.2.x。运行时不落在范围里时，dsh 启动的预检会把该行**整行禁用**（stderr 打印 `dsh: disabling profile plugin row "…": …`），插件与页面都不出现，看起来像没装上。用 `dsh plugin --profile <profile> allow-version <包@版本> --dsh-version <运行时版本> --accept-risk` 对精确版本授权即可放行。
 
 ### 从本仓库安装（改插件本身时才需要）
 
@@ -94,7 +94,7 @@ dsh plugin --profile desktop add @free-lzj/dsh-mail
 pnpm install
 pnpm run build
 
-dsh plugin --profile web add "<本仓库绝对路径>/packages/console"
+dsh plugin --profile web add "<本仓库绝对路径>/packages/workbench"
 dsh plugin --profile web add "<本仓库绝对路径>/packages/agent-import"
 dsh plugin --profile web add "<本仓库绝对路径>/packages/mail"
 dsh plugin --profile web add "<本仓库绝对路径>/packages/worktree"
@@ -129,7 +129,7 @@ pnpm monorepo，`packages/*` 一个目录就是一个包：
 | 目录 | 包 |
 |---|---|
 | [`packages/agent-import`](packages/agent-import) | `@free-lzj/dsh-agent-import`（MCP 服务器 + 技能导入） |
-| [`packages/console`](packages/console) | `@free-lzj/dsh-console`（工作台首页 + 通知出口） |
+| [`packages/workbench`](packages/workbench) | `@free-lzj/dsh-workbench`（工作台首页 + 通知出口） |
 | [`packages/mail`](packages/mail) | `@free-lzj/dsh-mail`（邮箱面板 + 邮件 I/O 服务 + 规则分诊） |
 | [`packages/browser-use`](packages/browser-use) | `@free-lzj/dsh-browser-use`（`@` 提及已打开的标签页 + 内嵌 BrowserSkill 全套 MCP 工具与技能） |
 | [`packages/worktree`](packages/worktree) | `@free-lzj/dsh-worktree`（工作树管理：设置 / 按仓库分组 / 新建 / 进入 / 删除） |
@@ -142,9 +142,9 @@ pnpm run build       # tsc 出类型 + tsdown 出 lib/index.js（Node 半边）�
 pnpm run test        # vitest：131 个 spec 文件 / 1529 个测试（含 1 个 Windows 跳过项）
 ```
 
-先 `build` 再 `test`：产物本身有契约测试（注册 id、`dsh.client` 声明、`exports["./client"]`、浏览器入口没有向 Host 半边取值，以及 `console` 的契约产物仍是可被内联的普通模块），没有 `lib/` 时其中一条会显示为 skipped。
+先 `build` 再 `test`：产物本身有契约测试（注册 id、`dsh.client` 声明、`exports["./client"]`、浏览器入口没有向 Host 半边取值，以及 `workbench` 的契约产物仍是可被内联的普通模块），没有 `lib/` 时其中一条会显示为 skipped。
 
-**包之间有构建顺序**：`console` 的契约产物由它的构建生成，`mail` 把它内联进自己的浏览器半边。`pnpm run build` 按依赖顺序跑，整仓构建没问题；单独重建 mail 而刚改过 console 的契约时，要先把 console 建出来。
+**包之间有构建顺序**：`workbench` 的契约产物由它的构建生成，`mail` 把它内联进自己的浏览器半边。`pnpm run build` 按依赖顺序跑，整仓构建没问题；单独重建 mail 而刚改过 workbench 的契约时，要先把 workbench 建出来。
 
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在 `windows-latest` 上跑：adapter 的 spec 断言 Windows 盘符路径（Codex / Claude Code 主目录用 `C:`、`D:` 夹具），在 Linux 上这些夹具会被当成相对路径。
 
@@ -155,7 +155,7 @@ CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在 `windows-lates
 ### 发布
 
 ```sh
-cd packages/agent-import   # 或 packages/console、packages/mail
+cd packages/agent-import   # 或 packages/workbench、packages/mail
 npm publish               # prepublishOnly 会先 build；--access public 写在 publishConfig 里
 ```
 

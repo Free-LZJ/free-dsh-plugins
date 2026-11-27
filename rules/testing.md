@@ -29,11 +29,11 @@ gh run view <id> --log-failed              # 看第一条 ##[error]，那才是�
 
 本地 `packages/*/lib/` 是 gitignore 的构建残留。它存在时 typecheck 可能通过一条**干净 checkout 过不了**的解析，CI 因此变红——本地全绿不代表 CI 绿。
 
-- 新增任何跨包 import（尤其是子路径导出，如 `@free-lzj/dsh-console/contract`）时，必须在 `tsconfig.base.json` 的 `paths` 里加一条指向该包**源码**的映射，写法与既有的 `@free-lzj/dsh-decision` 一致。包的 `exports` 指向 `lib/` 里的构建产物，干净 checkout 上还没有它。
+- 新增任何跨包 import（尤其是子路径导出，如 `@free-lzj/dsh-workbench/contract`）时，必须在 `tsconfig.base.json` 的 `paths` 里加一条指向该包**源码**的映射，写法与既有的 `@free-lzj/dsh-decision` 一致。包的 `exports` 指向 `lib/` 里的构建产物，干净 checkout 上还没有它。
 - 改完删掉被依赖包的 `lib/` 再 typecheck 一次，证明干净态能过：
 
 ```sh
-Remove-Item -Recurse -Force packages/console/lib   # 换成实际被 import 的那个包
+Remove-Item -Recurse -Force packages/workbench/lib   # 换成实际被 import 的那个包
 pnpm run typecheck
 ```
 

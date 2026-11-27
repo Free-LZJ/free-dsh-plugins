@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml)
 [![npm: agent-import](https://img.shields.io/npm/v/@free-lzj/dsh-agent-import.svg?label=agent-import)](https://www.npmjs.com/package/@free-lzj/dsh-agent-import)
-[![npm: console](https://img.shields.io/npm/v/@free-lzj/dsh-console.svg?label=console)](https://www.npmjs.com/package/@free-lzj/dsh-console)
+[![npm: workbench](https://img.shields.io/npm/v/@free-lzj/dsh-workbench.svg?label=workbench)](https://www.npmjs.com/package/@free-lzj/dsh-workbench)
 [![npm: mail](https://img.shields.io/npm/v/@free-lzj/dsh-mail.svg?label=mail)](https://www.npmjs.com/package/@free-lzj/dsh-mail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 
@@ -21,26 +21,26 @@
 | Package | Version | What it adds to dsh |
 |---|---|---|
 | [`@free-lzj/dsh-agent-import`](packages/agent-import/README.md) | `0.3.4` | Mounts the MCP servers Codex / Claude Code already declare, and manages every agent tool's skills by **linking** them into dsh's own skills directory; the same package ships the Settings page that configures both |
-| [`@free-lzj/dsh-console`](packages/console/README.md) | `0.3.1` | The workbench: dsh's home surface. Its first block is the **attention queue** — what needs a decision right now, each item carrying its own buttons and state (apply / dismiss / later) — followed by the plugins that **adopt its panel contract**, and the **sessions working right now** so you can see what is being done on your behalf. It is also the notice *and item* hub: `ctx.console.notify()` is a plain notice, while `ctx.console.raise()` is an **item that can be handled** (a plugin registers its action handler under a `kind`, and a click is routed back to it). Delivery goes through **interchangeable, multi-select channels** (desktop notification / in-app / sound). It also hosts the **rule engine**: the rule file, hit records and undo live here, and connectors feed it events and register the conditions and actions they know. Its UI stays entirely inside DSH's design system (`ui-primitives` controls and `--dsw-*` tokens) instead of a look of its own. It also gives agents five tools: `console_notify` to reach you, `open_session` to mount a workspace and start a session in a given directory, `session_list` to check whether someone is already on the same job, `session_interject` to steer a running session, and `session_relay` to pass one session's conclusion to another  It also **ships in-package** the DSH host action connector (`dsh`: session / follow-up / notify / script / MCP / HTTP / LLM, plus interject into a session `session.interject`, relay between sessions `session.relay`, wait for one `session.wait`), the wait probe for those actions, and a **read-only capability catalog** page (which tools, host services and custom capabilities this deployment has) |
+| [`@free-lzj/dsh-workbench`](packages/workbench/README.md) | `0.3.1` | The workbench: dsh's home surface. Its first block is the **attention queue** — what needs a decision right now, each item carrying its own buttons and state (apply / dismiss / later) — followed by the plugins that **adopt its panel contract**, and the **sessions working right now** so you can see what is being done on your behalf. It is also the notice *and item* hub: `ctx.workbench.notify()` is a plain notice, while `ctx.workbench.raise()` is an **item that can be handled** (a plugin registers its action handler under a `kind`, and a click is routed back to it). Delivery goes through **interchangeable, multi-select channels** (desktop notification / in-app / sound). It also hosts the **rule engine**: the rule file, hit records and undo live here, and connectors feed it events and register the conditions and actions they know. Its UI stays entirely inside DSH's design system (`ui-primitives` controls and `--dsw-*` tokens) instead of a look of its own. It also gives agents five tools: `workbench_notify` to reach you, `open_session` to mount a workspace and start a session in a given directory, `session_list` to check whether someone is already on the same job, `session_interject` to steer a running session, and `session_relay` to pass one session's conclusion to another  It also **ships in-package** the DSH host action connector (`dsh`: session / follow-up / notify / script / MCP / HTTP / LLM, plus interject into a session `session.interject`, relay between sessions `session.relay`, wait for one `session.wait`), the wait probe for those actions, and a **read-only capability catalog** page (which tools, host services and custom capabilities this deployment has) |
 | [`@free-lzj/dsh-decision`](packages/decision/README.md) | `0.2.1` | **A library, not a plugin** (no `dsh plugin add`): the source-agnostic decision core — `DecisionEngine` owns the rule file, the condition/action registries, hit records and the undo window. Connectors depend on it; the workbench holds its instance. |
 | [`@free-lzj/dsh-mail`](packages/mail/README.md) | `0.4.1` | A mail panel: read / search / flag / move / delete (**no sending**). It is also the **mail I/O provider** (`ctx.mail`). It brings **rule-based triage**: each new message is routed by headers / regex / attachments / model judgement into mark read, move, open a session, run a script, call MCP or send HTTP, with a **run history and undo** — the rule state and the page live in the workbench; this package is a connector that registers its own conditions and actions. With the workbench installed it lists there instead of taking a sidebar row of its own |
 | [`@free-lzj/dsh-worktree`](packages/worktree/README.md) | `0.5.1` | **Worktree manager**: every checkout, grouped **by repository**, with the checkout directory configurable (default `<repo>/.agents/worktrees`) and a "fetch upstream before creating" switch; a control in the Session title bar and the New Session row opens a session inside a fresh checkout, and existing ones can be entered or removed (**any** checkout Git has registered, not only the ones this plugin made). The original checkout stays untouched; the layout matches the official "Git Worktrees" bundle |
-| [`@free-lzj/dsh-browser-use`](packages/browser-use/README.md) | `0.1.3` | @-mention a **tab you already have open in your own browser**, then let the agent read it, click it, fill it, upload/download, and watch its console and network — not a fresh clean window: BrowserSkill's extension carries your existing login. The package embeds the full BrowserSkill toolset (`bsk_session` / `bsk_page` / `bsk_inspect` / `bsk_interact` / `bsk_tabs` / `bsk_assist`, exposed as `mcp__browser-skill__*`) and a `browser-use` skill, so you do not also need the `browser-skill` skill; "add a new kind of @-mentionable thing" is just another provider on the Host side |
+| [`@free-lzj/dsh-browser-use`](packages/browser-use/README.md) | `0.1.3` | @-mention a **tab you already have open in your own browser**, then let the agent read it, click it, fill it, upload/download, and watch its workbench and network — not a fresh clean window: BrowserSkill's extension carries your existing login. The package embeds the full BrowserSkill toolset (`bsk_session` / `bsk_page` / `bsk_inspect` / `bsk_interact` / `bsk_tabs` / `bsk_assist`, exposed as `mcp__browser-skill__*`) and a `browser-use` skill, so you do not also need the `browser-skill` skill; "add a new kind of @-mentionable thing" is just another provider on the Host side |
 | [`@free-lzj/dsh-workspace-sidebar`](packages/workspace-sidebar/README.md) | `0.1.0` | **Takes over the sidebar's session browser**: registers at `priority: -1` to shadow the shipped `sidebar.workspaces`, keeping workspace grouping, search, collapse, new-session and row menus, but **never rendering sessions or workspaces the workbench marked hidden** — so workbench dispatches stay in the workbench's own Executions view. Without it the sidebar is the shipped one again |
 
 Each package's install steps, configuration fields, panel details and known limitations live in its own README (linked above). What follows is what the packages share, and how this repository itself is developed.
 
 ## Droppable plugins: a contract, not a hard dependency
 
-`console` defines interfaces; other packages adopt them; nothing becomes a hard requirement of anything else.
+`workbench` defines interfaces; other packages adopt them; nothing becomes a hard requirement of anything else.
 
 | Interface | Consumer calls | When the workbench is absent |
 |---|---|---|
-| **Panel contract** | the browser half imports `useConsolePanel` from `@free-lzj/dsh-console/contract` | the panel keeps its own sidebar row and its own `main` key — exactly as before |
-| **Notification contract** | the Host half calls `ctx.console?.notify({ title, body, tone, source })` | the call is a no-op (`?.`), the plugin still works |
+| **Panel contract** | the browser half imports `useWorkbenchPanel` from `@free-lzj/dsh-workbench/contract` | the panel keeps its own sidebar row and its own `main` key — exactly as before |
+| **Notification contract** | the Host half calls `ctx.workbench?.notify({ title, body, tone, source })` | the call is a no-op (`?.`), the plugin still works |
 | **Channel registry** | this package registers each delivery channel as a strategy (`id`, `plan`, `deliver`); the configuration selects which run | n/a (internal extension point) |
 
-The contract is **inlined at build time**, so an adopting package has no runtime dependency on `console`: installing mail without the workbench still works. Adoption is a *runtime* decision (the Loader's row order is the user's profile, not ours), so the contract follows the service with `ctx.inject`: the workbench may mount after the plugin, and disabling it hands the sidebar row back.
+The contract is **inlined at build time**, so an adopting package has no runtime dependency on `workbench`: installing mail without the workbench still works. Adoption is a *runtime* decision (the Loader's row order is the user's profile, not ours), so the contract follows the service with `ctx.inject`: the workbench may mount after the plugin, and disabling it hands the sidebar row back.
 
 `rules/design-patterns.md` states this as a repository constraint — contract, implementations, registry, configuration as four separate layers, with the checks that make it verifiable.
 
@@ -69,7 +69,7 @@ Every package declares `dsh.bundle` (its patch file is the `cordis.patch.yml` be
 
 ```sh
 dsh plugin --profile web add @free-lzj/dsh-agent-import
-dsh plugin --profile web add @free-lzj/dsh-console
+dsh plugin --profile web add @free-lzj/dsh-workbench
 dsh plugin --profile web add @free-lzj/dsh-mail
 dsh plugin --profile web add @free-lzj/dsh-worktree
 ```
@@ -125,7 +125,7 @@ A pnpm monorepo: one directory under `packages/*` is one package.
 | Directory | Package |
 |---|---|
 | [`packages/agent-import`](packages/agent-import) | `@free-lzj/dsh-agent-import` (MCP servers + skill import) |
-| [`packages/console`](packages/console) | `@free-lzj/dsh-console` (workbench home + notification hub + built-in DSH connector and capability catalog) |
+| [`packages/workbench`](packages/workbench) | `@free-lzj/dsh-workbench` (workbench home + notification hub + built-in DSH connector and capability catalog) |
 | [`packages/mail`](packages/mail) | `@free-lzj/dsh-mail` (mail panel, the mail I/O service, and rule-based triage) |
 | [`packages/worktree`](packages/worktree) | `@free-lzj/dsh-worktree` (worktree manager: settings, per-repository groups, create, enter, remove) |
 | [`packages/browser-use`](packages/browser-use) | `@free-lzj/dsh-browser-use` (@-mention an open tab + the embedded BrowserSkill toolset and skill) |
@@ -138,9 +138,9 @@ pnpm run build       # tsc for types, tsdown for lib/index.js (Node half) and li
 pnpm run test        # vitest: 131 spec files / 1529 tests (one skipped on Windows)
 ```
 
-Build before testing: the artifacts have contract specs of their own (registration id, the `dsh.client` declaration, `exports["./client"]`, that nothing in the browser entry takes a value from the Host half, and that `console`'s contract artifact stays an inlinable plain module), and one of them reports as skipped without `lib/`.
+Build before testing: the artifacts have contract specs of their own (registration id, the `dsh.client` declaration, `exports["./client"]`, that nothing in the browser entry takes a value from the Host half, and that `workbench`'s contract artifact stays an inlinable plain module), and one of them reports as skipped without `lib/`.
 
-**Build order matters between packages**: `console`'s contract artifact is generated by its build, and `mail` inlines it. `pnpm run build` runs packages in dependency order, so a full build is right; a single-package build of mail after changing console's contract needs console built first.
+**Build order matters between packages**: `workbench`'s contract artifact is generated by its build, and `mail` inlines it. `pnpm run build` runs packages in dependency order, so a full build is right; a single-package build of mail after changing workbench's contract needs workbench built first.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on `windows-latest`: the adapter specs assert Windows drive-letter path handling (`C:`, `D:` fixtures for Codex and Claude Code homes), which Linux reads as relative paths.
 
@@ -151,7 +151,7 @@ The real-composition end-to-end test (boot a shipped profile, assert the importe
 ### Releasing
 
 ```sh
-cd packages/agent-import   # or packages/console, packages/mail
+cd packages/agent-import   # or packages/workbench, packages/mail
 npm publish               # prepublishOnly builds first; publishConfig carries access: public
 ```
 

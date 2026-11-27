@@ -551,7 +551,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       }
 
       if (!backfill) {
-        // 新邮件只有一个去处：工作台的事件流（`$DSH_HOME/dsh-console/rules/events/*.yml`，
+        // 新邮件只有一个去处：工作台的事件流（`$DSH_HOME/dsh-workbench/rules/events/*.yml`，
         // 引擎在工作台那一侧）。没有分支命中的邮件就留在面板里——「什么都不做」是一个
         // 明确的结果，不是一条没走通的路。账号级 trigger 已经去掉：它与事件流重叠，
         // 而事件流开着时它根本不生效。
@@ -799,9 +799,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
    * 规则分诊：本插件是**连接器**，规则状态归工作台持有的那台引擎。
    *
    * 规则文件、命中记录、待确认、撤销与到期执行都在 `@free-lzj/dsh-decision` 的
-   * `DecisionEngine` 里；工作台（`@free-lzj/dsh-console`）持有唯一一份并通过
-   * `ctx.console.decision` 露出来。装了就注册上去，没装就自己建一个同类的、写同一个
-   * 数据目录（`$DSH_HOME/dsh-console/rules`），所以两种装法都只有一份规则。
+   * `DecisionEngine` 里；工作台（`@free-lzj/dsh-workbench`）持有唯一一份并通过
+   * `ctx.workbench.decision` 露出来。装了就注册上去，没装就自己建一个同类的、写同一个
+   * 数据目录（`$DSH_HOME/dsh-workbench/rules`），所以两种装法都只有一份规则。
    *
    * 它拿到的邮件能力就是上面那个服务——同一个对象，所以面板里点的动作与规则打出的
    * 动作不会变成两套实现。

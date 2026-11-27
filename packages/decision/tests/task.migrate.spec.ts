@@ -1,7 +1,7 @@
 /**
  * 数据升级：把旧结构的任务记录（真实历史的脱敏副本，93 条）升到 v2 双轴模型。
  *
- * 这份夹具来自 `~/.dsh/dsh-console/rules/tasks.db` 里 2026-11 的真实记录：标题、
+ * 这份夹具来自 `~/.dsh/dsh-workbench/rules/tasks.db` 里 2026-11 的真实记录：标题、
  * 发件人、地址、正文片段、手机号都换成了占位文本，结构与状态分布（done 70 / partial 8 /
  * failed 15，其中 acknowledged 分别为 true 23、false 1、未记录 69）原样保留——迁移要面对的
  * 正是这些组合。
@@ -251,3 +251,71 @@ describe('SQLite 装载时升级', () => {
     expect(second.total).toBe(FIXTURE.tasks.length)
   })
 })
+
+describe('包名改名（dsh-console → dsh-workbench）', () => {
+  /** 一条 v2 形状、但身份串还是旧前缀的记录：改名之前就按新结构落盘的那批。 */
+  const CURRENT_WITH_LEGACY = {
+    id: 'task-renamed',
+    connector: 'dsh',
+    triggerId: 'console:tool',
+    key: 'console:tool:session-1',
+    eventKey: 'console:tool:session-1',
+    title: '改个名',
+    at: '2026-11-20T00:00:00.000Z',
+    updatedAt: '2026-11-20T00:00:00.000Z',
+    phase: { phase: 'settled', at: '2026-11-20T00:00:00.000Z', outcome: { kind: 'succeeded' } },
+    handling: { kind: 'closed', at: '2026-11-20T00:00:00.000Z', by: 'human' },
+    nodes: [],
+    event: { type: 'tool.invoked', source: 'console', payload: null, dedupeKey: 'console:tool:session-1' },
+    vars: {},
+  }
+
+  it('形状已是新的、身份串还是旧的：照样改写一次，改完不再重复', () => {
+    const migrated = migrateTaskRecord(CURRENT_WITH_LEGACY)
+    expect(migrated?.converted).toBe(true)
+    expect(migrated?.task.triggerId).toBe('workbench:tool')
+    expect(migrated?.task.key).toBe('workbench:tool:session-1')
+    expect(migrated?.task.eventKey).toBe('workbench:tool:session-1')
+    expect(migrated?.task.event.source).toBe('workbench')
+    expect(migrated?.task.event.dedupeKey).toBe('workbench:tool:session-1')
+
+    // 改完再迁一次：不能再算"转换过"，否则每次启动都备份一遍。
+    const again = migrateTaskRecord(JSON.parse(JSON.stringify(migrated?.task)) as unknown)
+    expect(again?.converted).toBe(false)
+    expect(again?.task).toEqual(migrated?.task)
+  })
+
+  it('装载时改写并写回盘：历史任务不丢，第二次不再转换', async () => {
+    const dir = await scratch()
+    const path = join(dir, 'tasks.json')
+    await writeFile(path, JSON.stringify({ version: 2, tasks: [CURRENT_WITH_LEGACY] }, null, 2), 'utf8')
+
+    const store = createTaskStore(path)
+    const report = await store.load()
+    expect(report.converted).toBe(1)
+    expect(report.total).toBe(1)
+    expect(report.backup).toBe(`${path}.pre-v2.json`)
+
+    const written = JSON.parse(await readFile(path, 'utf8')) as { version: number; tasks: readonly Task[] }
+    expect(written.version).toBe(TASK_MIGRATION_VERSION)
+    expect(written.tasks[0]?.triggerId).toBe('workbench:tool')
+    expect(written.tasks[0]?.event.source).toBe('workbench')
+
+    const second = await createTaskStore(path).load()
+    expect(second.converted).toBe(0)
+    expect(second.total).toBe(1)
+  })
+
+  it('历史夹具里靠旧连接器记下的身份串，也一起改到现在的前缀', () => {
+    for (const raw of FIXTURE.tasks) {
+      const task = migrateTaskRecord(raw)?.task
+      if (task === undefined) continue
+      expect(task.triggerId.startsWith('console:')).toBe(false)
+      expect(task.key.startsWith('console:')).toBe(false)
+      if (task.eventKey !== undefined) expect(task.eventKey.startsWith('console:')).toBe(false)
+      expect(task.event.source).not.toBe('console')
+      if (task.event.dedupeKey !== undefined) expect(task.event.dedupeKey.startsWith('console:')).toBe(false)
+    }
+  })
+})
+

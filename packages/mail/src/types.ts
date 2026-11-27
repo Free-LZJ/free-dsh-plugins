@@ -25,7 +25,7 @@ export type MailProvider = 'qq' | 'gmail' | 'custom'
  * segment — generate it as a lowercase hex hash, never from the raw address.
  *
  * New mail is handled by the workbench event flows
- * (`$DSH_HOME/dsh-console/rules/events/*.yml`), which are the same for every
+ * (`$DSH_HOME/dsh-workbench/rules/events/*.yml`), which are the same for every
  * account; there is deliberately nothing per-account to configure here any more.
  */
 export interface MailAccount {
@@ -294,13 +294,13 @@ export type MailConfigRequest =
   | { readonly op: 'trustSender'; readonly address: string; readonly trusted: boolean }
 
 /**
- * The one method this plugin calls on `ctx.console`, declared structurally.
+ * The one method this plugin calls on `ctx.workbench`, declared structurally.
  *
  * The workbench is an optional plugin: depending on its package for a type
  * would make "workbench absent" a compile-time problem instead of the normal
  * runtime case the contract already handles.
  */
-export interface ConsoleNoticeLike {
+export interface WorkbenchNoticeLike {
   notify(notice: {
     readonly title: string
     readonly body?: string

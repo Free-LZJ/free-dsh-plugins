@@ -617,7 +617,7 @@ async function executeFlow(flow, deps, progress?: FlowProgress): Promise<FlowRes
 
 ### 1. 结果
 
-插件可以注册新节点类型；画布节点库自动出现它，属性面板按 schema 生成表单，不碰 console 代码。
+插件可以注册新节点类型；画布节点库自动出现它，属性面板按 schema 生成表单，不碰 workbench 代码。
 
 ### 2. 入口与修改位置
 
@@ -625,7 +625,7 @@ async function executeFlow(flow, deps, progress?: FlowProgress): Promise<FlowRes
 |---|---|
 | `packages/decision/src/flow/registry.ts` | 新增 `NodeRegistry` |
 | `packages/decision/src/task/connector.ts` | `TaskConnector` 增可选 `nodes?: readonly FlowNode[]` |
-| `packages/console/src/routes/rules.ts` | 新增 `/rules/node-types` 返回可用类型与 schema |
+| `packages/workbench/src/routes/rules.ts` | 新增 `/rules/node-types` 返回可用类型与 schema |
 
 ### 3. 契约
 
@@ -729,7 +729,7 @@ agent 只改结构，图自动排好；人拖动过的节点位置保留；新�
 | 文件 | 动作 |
 |---|---|
 | `packages/decision/src/flow/layout.ts` | 新增：`layoutFlow(flow) → Map<id, {x,y}>` |
-| `packages/console/src/client/flow/canvas.tsx` | 消费布局结果 |
+| `packages/workbench/src/client/flow/canvas.tsx` | 消费布局结果 |
 
 ### 3. 算法
 
@@ -785,13 +785,13 @@ export function resolvePositions(flow: Flow): ReadonlyMap<string, Point> {
 
 | 文件 | 动作 |
 |---|---|
-| `packages/console/src/client/rules.tsx` | 视图加 `'flow'`；**默认视图改为「编排」**，点「规则」直接落在流程页，列表降为备选 |
-| `packages/console/src/client/flow/canvas.tsx` | 新增：React Flow 画布 |
-| `packages/console/src/client/flow/node.tsx` | 新增：通用节点外观（按 `group` 着色） |
-| `packages/console/src/client/flow/palette.tsx` | 新增：节点库 |
-| `packages/console/src/client/flow/serialize.ts` | 新增：画布 ↔ Flow 结构 |
-| `packages/console/package.json` | 加 `@xyflow/react` `@dagrejs/dagre` |
-| `packages/console/tsdown.config.ts` | CSS 内联（沿用 bpmn-js 验证过的写法） |
+| `packages/workbench/src/client/rules.tsx` | 视图加 `'flow'`；**默认视图改为「编排」**，点「规则」直接落在流程页，列表降为备选 |
+| `packages/workbench/src/client/flow/canvas.tsx` | 新增：React Flow 画布 |
+| `packages/workbench/src/client/flow/node.tsx` | 新增：通用节点外观（按 `group` 着色） |
+| `packages/workbench/src/client/flow/palette.tsx` | 新增：节点库 |
+| `packages/workbench/src/client/flow/serialize.ts` | 新增：画布 ↔ Flow 结构 |
+| `packages/workbench/package.json` | 加 `@xyflow/react` `@dagrejs/dagre` |
+| `packages/workbench/tsdown.config.ts` | CSS 内联（沿用 bpmn-js 验证过的写法） |
 
 ### 3. 交互清单
 
@@ -836,8 +836,8 @@ export function resolvePositions(flow: Flow): ReadonlyMap<string, Point> {
 
 | 文件 | 动作 |
 |---|---|
-| `packages/console/src/client/flow/inspector.tsx` | 新增 |
-| `packages/console/src/client/flow/field.tsx` | 新增：6 种控件 |
+| `packages/workbench/src/client/flow/inspector.tsx` | 新增 |
+| `packages/workbench/src/client/flow/field.tsx` | 新增：6 种控件 |
 
 ### 3. 控件映射
 
@@ -875,9 +875,9 @@ export function resolvePositions(flow: Flow): ReadonlyMap<string, Point> {
 
 | 文件 | 动作 |
 |---|---|
-| `packages/console/src/routes/rules.ts` | 新增 `POST /rules/flow/save` |
+| `packages/workbench/src/routes/rules.ts` | 新增 `POST /rules/flow/save` |
 | `packages/decision/src/flow/serialize.ts` | 新增：Flow → YAML（Document 增量改） |
-| `packages/console/src/client/flow/link.ts` | 新增：保存 + SSE 订阅 |
+| `packages/workbench/src/client/flow/link.ts` | 新增：保存 + SSE 订阅 |
 
 ### 3. 写回策略
 
@@ -928,7 +928,7 @@ revision 不一致 → 409 { error: '文件已被修改，请先刷新' }
 
 | 文件 | 动作 |
 |---|---|
-| `packages/console/src/client/flow/canvas.tsx` | 消费 `run.nodes` 叠加样式 |
+| `packages/workbench/src/client/flow/canvas.tsx` | 消费 `run.nodes` 叠加样式 |
 | `packages/decision/src/task/record.ts` | `TaskNodeRecord` 已有 `nodeId`，补 `path` |
 
 ### 3. 叠加规则
@@ -997,7 +997,7 @@ revision 不一致 → 409 { error: '文件已被修改，请先刷新' }
 |---|---|---|
 | 类型 | `pnpm run typecheck` | 0 错误 |
 | 单测 | `pnpm run test` | 现有 1019 条全绿 + 新增 §1–§9 用例 |
-| 构建 | `pnpm run build` | console client 体积增量 ≤ 400KB |
+| 构建 | `pnpm run build` | workbench client 体积增量 ≤ 400KB |
 | 端到端 | `bpmn-smoke` profile | 画布保存 → 引擎重载 → 发一个干跑事件 → 图上高亮 |
 | 行为等价 | 样本邮件对比 | 11 条逐条一致（R 项除外并注明） |
 

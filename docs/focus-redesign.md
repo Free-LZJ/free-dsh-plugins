@@ -22,18 +22,18 @@
 
 ### 数据依赖
 
-- **Host 半边**：`/dsh-console/state` 里的 `running`，由 `readRunningSessions()`（`packages/console/src/index.ts:333-345`）从 **`agents` 注册表**读出，标题靠 `sessions` / `sessionTitle` 两个可选服务补（`protocol.ts:195`）。
+- **Host 半边**：`/dsh-workbench/state` 里的 `running`，由 `readRunningSessions()`（`packages/workbench/src/index.ts:333-345`）从 **`agents` 注册表**读出，标题靠 `sessions` / `sessionTitle` 两个可选服务补（`protocol.ts:195`）。
 - **浏览器半边**：`link.getSnapshot()` 的工作台快照（通知 / 计数 / 日志）、`workbenchFace`（看板动作，`client/index.ts:146-161`）。
 - **可选服务 `uiWorkspace`**：`client/index.ts:100-106` 用 `ctx.inject(['uiWorkspace'])` 拿 `openSession`，没装就只是少一个按钮。
-- **页面注册**：`CONSOLE_FOCUS_PANEL_ID = 'console-focus'`，作为第二个 `main` 槽键控条目（`protocol.ts:217`、`client/index.ts:321-328`），与首页 `main:console` 并列。
+- **页面注册**：`WORKBENCH_FOCUS_PANEL_ID = 'workbench-focus'`，作为第二个 `main` 槽键控条目（`protocol.ts:217`、`client/index.ts:321-328`），与首页 `main:workbench` 并列。
 
 ### 为什么「不真」：三个缺陷
 
 **D1｜列表的定义和「聚焦」的语义相反。**
-`runningSessionsOf()`（`packages/console/src/workbench/harness-session.ts:245-256`）只收 `agent.isActive() === true`，即**此刻正在驱动一轮**的 agent。一条会话正在等你审批 / 等你回答时，agent 不活跃 → **它恰好从聚焦页消失**。聚焦页最该显示的那一行，被数据源的定义排除了（`focus.tsx:62`）。
+`runningSessionsOf()`（`packages/workbench/src/workbench/harness-session.ts:245-256`）只收 `agent.isActive() === true`，即**此刻正在驱动一轮**的 agent。一条会话正在等你审批 / 等你回答时，agent 不活跃 → **它恰好从聚焦页消失**。聚焦页最该显示的那一行，被数据源的定义排除了（`focus.tsx:62`）。
 
 **D2｜「等的是」是通知的副产物，不是会话状态。**
-`shell.tsx:252-254` 把「等的是什么」实现成：从 console 自己的通知记录里筛 `sessionId` 匹配的 `new` 条目。而通知是**插件自己 raise 的**（`ctx.console.notify`），宿主从不会替一条会话发出「它在等我」的通知——所以这一栏在没有插件主动带 `sessionId` 报信时恒为空。
+`shell.tsx:252-254` 把「等的是什么」实现成：从 workbench 自己的通知记录里筛 `sessionId` 匹配的 `new` 条目。而通知是**插件自己 raise 的**（`ctx.workbench.notify`），宿主从不会替一条会话发出「它在等我」的通知——所以这一栏在没有插件主动带 `sessionId` 报信时恒为空。
 
 真正的状态就在手边：`useSessionStatus`（`packages/client/ui-session/src/client/index.ts:59-72`）给出 `running` / `pendingInteraction`（等待审批、等待回答、计划待审）/ `completionUnread` 三件事，且它是 `GlobalStandardProps`（同文件 `:157-164`），按 `packages/client/ui-slots/src/index.ts:232-253` **投递给每一个槽组件**——聚焦页在运行时其实已经拿到它，只是类型没接：`RunningSession`（`protocol.ts:116-121`）故意只有 `sessionId` / `title` / `cwd` 三个字段。
 
@@ -42,7 +42,7 @@
 
 同时，本包其实已经有一整套更合适的会话模型：`WorkbenchSession`（`protocol.ts:410-418`，带 `status` + `logs`）和它的 `interrupt` / `pause` / `resume` / `end` 动作（`client/index.ts:155-158`，Host 侧 `workbench/board.ts`）。聚焦页一个都没用，反而读了更弱的那套 `RunningSession`——**同一个包里两套会话概念并存**，聚焦页用的是差的那套。
 
-**附加｜零测试覆盖。** `packages/console/tests/` 下没有 `FocusPage` / `FocusShell` 的任何断言。
+**附加｜零测试覆盖。** `packages/workbench/tests/` 下没有 `FocusPage` / `FocusShell` 的任何断言。
 
 ## 生态调研（已联网核实）
 
@@ -63,7 +63,7 @@
 
 | 方案 | 能拿到什么 | 成本 | 风险 |
 |---|---|---|---|
-| **A. 自研改造**（在 `focus.tsx` 上重做） | 用户标记（我这一轮在做哪几条）；按 `useSessionStatus` 分组的真实状态（等你审批 / 等你回答 / 已完成未读 / 在跑）；页内动作可先用已有的看板会话通道（`interrupt` / `pause` / `resume` / `end`） | 中：改 `protocol.ts` 的 `RunningSession` 或另立类型、接 `useSessionStatus`、加标记存储（`localStorage`，与 alert 无关）、补测试 | 需要动 `packages/console` 的 public 类型（`RunningSession` 对外导出），属跨插件契约变更；页内回复 / 审批要接 `uiSession`，**只有 Host 端不够** |
+| **A. 自研改造**（在 `focus.tsx` 上重做） | 用户标记（我这一轮在做哪几条）；按 `useSessionStatus` 分组的真实状态（等你审批 / 等你回答 / 已完成未读 / 在跑）；页内动作可先用已有的看板会话通道（`interrupt` / `pause` / `resume` / `end`） | 中：改 `protocol.ts` 的 `RunningSession` 或另立类型、接 `useSessionStatus`、加标记存储（`localStorage`，与 alert 无关）、补测试 | 需要动 `packages/workbench` 的 public 类型（`RunningSession` 对外导出），属跨插件契约变更；页内回复 / 审批要接 `uiSession`，**只有 Host 端不够** |
 | **B. 参考 `dsh-session-focus`** | 已被验证的最小设计：标记三态 + 折叠后计数 + 状态分组面板；纯客户端、无 Host 路由，实现路径清楚 | 低：照抄它的数据模型（标记存本地、状态读 `useSessionStatus`），不引入包 | 只能「借鉴」，不能 `import`——插件之间无法互相 import 组件（`rules/plugin-ui.md`）；它的 DSH 下限 0.2.0-rc.2 高于本包 peer 下限 0.1.7-alpha.2，抄 API 时要兼容两条线 |
 | **C. 直接引入 `dsh-topic-wall`** | 一步到位：置顶 / 进行中 / 集合卡片、卡内回复与停止、审批就地处理、每卡换模型、真实历史 | 低（装包），但**产品决策大**：它会成为工作台里第二套会话界面，与首页/看板的分工必须重划 | ① 未发布 npm，只能本地路径 / tarball 安装，用户侧升级链自建；② 主题是自绘三套（iOS / QQ空间 / 黑客），与 DSH 设计系统明确冲突；③ 依赖 `modelDirectories` 等服务，缺一则不可用；④ **与 `rules/plugin-ui.md` 冲突**：第三方 UI 自带样式与主题，不受本仓库规则约束 |
 | **D. 直接引入 `dsh-team-workbench`** | 1/2/4 窗并行 + 智能体团队 | 低（装包） | ① `private: true`，只能 github tag 装；② 安装会改 profile 的 `subagent` 行（`maxDepth: 2` / `maxActiveSubagents: 40`），**污染同 profile 其它任务**；③ 基线 0.2.0-rc.2，本包仍要照顾 0.1.7 线；④ 与「聚焦」不是同一件事，它解决的是多窗与团队，不是「谁在等我」 |
@@ -82,7 +82,7 @@
 四条理由：
 
 1. 真问题是「缺状态 + 缺动作」，不是「缺一个插件」——`useSessionStatus` 和看板会话通道都已在手边，不需要新依赖。
-2. 界面必须留在 `main` 槽里（`CONSOLE_FOCUS_PANEL_ID`），与首页共用 `WorkbenchTop`；换成侧边栏 tab（E）会把「工作台」拆成两套外壳。
+2. 界面必须留在 `main` 槽里（`WORKBENCH_FOCUS_PANEL_ID`），与首页共用 `WorkbenchTop`；换成侧边栏 tab（E）会把「工作台」拆成两套外壳。
 3. C 的能力值钱，但它的卡内回复 / 审批依赖 `uiSession` + 自绘三主题，应该**单独评估是否作为可选共存插件**，不该塞进聚焦页重做。
 4. 聚焦页现在零测试，任何引入式方案都会让「坏了没人知道」这件事继续。
 
@@ -101,6 +101,6 @@
 
 - **不改 `packages/**` 任何文件**，不重构 `focus.tsx` / `shell.tsx` / `protocol.ts`。
 - **不安装、不引入**任何一个调研的插件；不把它们写进任何 `package.json`。
-- **不改** `CONSOLE_FOCUS_PANEL_ID`、`RunningSession`、`ConsoleView` 等对外契约。
+- **不改** `WORKBENCH_FOCUS_PANEL_ID`、`RunningSession`、`WorkbenchView` 等对外契约。
 - **不改** `rules/`、`AGENTS.md` 的索引（本文若要长期保留，另开一次改动把它登记进文档索引）。
 - **不做**实测验收（本轮没有启动 DSH 实例验证聚焦页行为）。

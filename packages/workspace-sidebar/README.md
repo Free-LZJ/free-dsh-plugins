@@ -2,7 +2,7 @@
 
 **接管侧边栏的「工作区 / 会话」浏览区，让工作台能决定哪些会话不在这里出现。**
 
-装 [`@free-lzj/dsh-console`](https://github.com/Free-LZJ/free-dsh-plugins/tree/main/packages/console) 之后，工作台派出去的会话会在侧边栏里和工作台自己的「执行体」页各出现一次。这个包把侧边栏那一块换成自己的实现：仍然按工作区分组、可搜索、可折叠、能新建会话、能打开会话，但**工作台标记为隐藏的会话与工作区不再渲染**——它们只在工作台的执行体页里。
+装 [`@free-lzj/dsh-workbench`](https://github.com/Free-LZJ/free-dsh-plugins/tree/main/packages/workbench) 之后，工作台派出去的会话会在侧边栏里和工作台自己的「执行体」页各出现一次。这个包把侧边栏那一块换成自己的实现：仍然按工作区分组、可搜索、可折叠、能新建会话、能打开会话，但**工作台标记为隐藏的会话与工作区不再渲染**——它们只在工作台的执行体页里。
 
 不装它时一切照旧：侧边栏是 DSH 官方的渲染，工作台的隐藏标记没有人读。
 
@@ -45,9 +45,9 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/workspace-sid
 
 隐藏集合不是本包自己决定的，也不写本包自己的文件：
 
-1. 工作台把「这一行要隐藏」记在自己的台账里（`$DSH_HOME/dsh-console/runs.json`）；
-2. 工作台的 `/dsh-console/state` 会带上 `hiddenSessionIds` 与 `hiddenWorkspaceIds`；
-3. 本包订阅 `/dsh-console/events`（SSE 的 `state` 事件），并每 30 秒轮询 `/dsh-console/state` 兜底；
+1. 工作台把「这一行要隐藏」记在自己的台账里（`$DSH_HOME/dsh-workbench/runs.json`）；
+2. 工作台的 `/dsh-workbench/state` 会带上 `hiddenSessionIds` 与 `hiddenWorkspaceIds`；
+3. 本包订阅 `/dsh-workbench/events`（SSE 的 `state` 事件），并每 30 秒轮询 `/dsh-workbench/state` 兜底；
 4. 组件把两个集合从分组里剔掉——被隐藏**工作区**的成员也会一起剔掉，不会漏进「未分组」。
 
 工作台没装、没起、或那条路由 404 时，本包按「没有任何隐藏」处理：侧边栏照常显示，不会因为一个可选依赖挂掉而变空。
@@ -79,7 +79,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/workspace-sid
 | 拖拽排序 | 会话可在工作区内拖动改顺序，工作区可拖动改排列（调宿主的 `insertSessionBefore` / `insertWorkspaceBefore`）；拖动只在「手动排序」下看得出来，「最近更新」会按时间重排 |
 | 搜索 | 输入即本地过滤（标题与目录）；同时以 250ms 防抖问宿主全文搜索，命中带片段、点开即打开会话，还会有「还有更多命中」提示 |
 | 折叠 | 每个工作区可折叠，折叠状态记在 `localStorage`（`dsh.workspace-sidebar.collapsed.v1`） |
-| 空会话 | 还没聊过的会话（刚点「新建会话」的那个）不进列表：它的显示名会退回工作区名，留着只会在列表里多一条假会话。发出第一条消息后它才出现 |
+| 空会话（草稿） | 每个工作区只留最新一条，标题是「继续输入…」，点它回到离开前的未发送输入；更早的废弃草稿不进列表，避免每次点「新建会话」都堆一行 |
 | 打开 / 新建 | 点行打开会话；组头与页头各有「新建会话」 |
 | 行菜单 | 打开、复制会话 id、置顶 / 取消置顶、归档 / 取消归档（都走宿主的 `uiWorkspace`，不是本包自己的状态） |
 | 行级插槽 | 转发 `sidebar.session.row.leading` / `trailing` / `hover` 与 `sidebar.workspaces.session.row.action`，其它插件在这些位置注册的东西照常出现 |
@@ -87,13 +87,13 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/workspace-sid
 | hover 卡片 | 悬停 800ms 展开：标题、目录、相对时间、宿主的 hover 插槽、运行状态；带复制 id |
 | 工作区管理 | 组头菜单：新建会话、打开工作区、重命名、上移一位、删除；弹窗走宿主的 `Modal`/`Input` |
 | 所有工作区 | 页头按钮打开全量工作区弹窗，点行打开该工作区或它的第一行会话 |
-| 状态 | 运行中带脉冲点，空会话带「新会话」标记；相对时间每 60 秒刷新一次 |
+| 状态 | 运行中的行带脉冲点，所在工作区的组头也亮一颗；草稿行显示「继续输入…」；相对时间每 60 秒刷新一次 |
 | 仍然遵守宿主规则 | `origin === 'subagent'` 的会话不显示，和官方一致 |
 
 ## 数据边界
 
 - **不写任何文件**：本包的 Host 半边只有一条 `GET /dsh-workspace-sidebar/health`（`{ ok: true, id: 'workspace-sidebar' }`），用来确认插件起来了；没有配置项、没有状态目录。
-- **只读工作台**：`/dsh-console/state` 与 `/dsh-console/events` 都是读；要改隐藏状态去工作台的执行体页点「隐藏 / 显示」，本包不提供写入口。
+- **只读工作台**：`/dsh-workbench/state` 与 `/dsh-workbench/events` 都是读；要改隐藏状态去工作台的执行体页点「隐藏 / 显示」，本包不提供写入口。
 - 会话与工作区的真实状态仍归宿主（`uiWorkspace` / `sessions` / `workspaces` 服务），本包不缓存它们的副本。
 
 ## 已知限制

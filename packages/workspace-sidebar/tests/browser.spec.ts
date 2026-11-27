@@ -320,10 +320,10 @@ describe('水位线与置顶', () => {
   ])
   const workspaces = workspacesOf([{ id: 'w-1', members: ['s-old', 's-new', 's-mid', 's-blank'] }])
 
-  it('水位线只数真实会话', () => {
+  it('水位线只截非空行，草稿行永远留着', () => {
     const rows = must(buildGroups(sessions, workspaces, hiding(), '', 'default', undefined, 'updated')[0]).rows
     const sliced = watermarkRows(rows, 2)
-    expect(sliced.rows.map((row) => String(row.session.id))).toEqual(['s-new', 's-mid'])
+    expect(sliced.rows.map((row) => String(row.session.id))).toEqual(['s-new', 's-mid', 's-blank'])
     expect(sliced.hidden).toBe(1)
   })
 
@@ -332,7 +332,7 @@ describe('水位线与置顶', () => {
     // insertSessionBefore 写下的顺序会被「最近更新」立刻抹掉。
     const unordered = workspacesOf([{ id: 'w-1', members: ['s-old', 's-mid', 's-new', 's-blank'] }])
     const rows = must(buildGroups(sessions, unordered, hiding(), '', 'default')[0]).rows
-    expect(rows.map((row) => String(row.session.id))).toEqual(['s-old', 's-mid', 's-new'])
+    expect(rows.map((row) => String(row.session.id))).toEqual(['s-old', 's-mid', 's-new', 's-blank'])
   })
 
   it('手动排序里置顶仍然浮到最前', () => {
@@ -342,7 +342,7 @@ describe('水位线与置顶', () => {
       ['s-mid'],
     )
     const rows = must(buildGroups(sessions, pinned, hiding(), '', 'default')[0]).rows
-    expect(rows.map((row) => String(row.session.id))).toEqual(['s-mid', 's-old', 's-new'])
+    expect(rows.map((row) => String(row.session.id))).toEqual(['s-mid', 's-old', 's-new', 's-blank'])
   })
 
   it('置顶的行排在同组最前面，即使更新更早', () => {
@@ -353,7 +353,7 @@ describe('水位线与置顶', () => {
     )
     const rows = must(buildGroups(sessions, pinned, hiding(), '', 'default')[0]).rows
     expect(rows.map((row) => String(row.session.id))[0]).toBe('s-old')
-    expect(rows.map((row) => String(row.session.id)).slice(1)).toEqual(['s-new', 's-mid'])
+    expect(rows.map((row) => String(row.session.id)).slice(1)).toEqual(['s-new', 's-mid', 's-blank'])
   })
 
   it('单列模式同样把置顶行放前面', () => {
@@ -366,7 +366,7 @@ describe('水位线与置顶', () => {
     expect(rows.map((row) => String(row.session.id)).slice(0, 2)).toEqual(['s-mid', 's-new'])
   })
 
-  it('空会话一条都不出现，只有真的聊过才进列表', () => {
+  it('每个工作区只留最新一条草稿行，废弃的不堆积', () => {
     const withBlanks = sessionsOf([
       { id: 's-live', title: '在用', updatedAt: 50 },
       { id: 's-blank-1', title: '旧空会话', updatedAt: 10, blank: true },
@@ -375,7 +375,7 @@ describe('水位线与置顶', () => {
     ])
     const groups = buildGroups(withBlanks, workspacesOf([]), hiding(), '', 'default')
     const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
-    expect(shown).toEqual(['s-live'])
+    expect(shown).toEqual(['s-live', 's-blank-2'])
   })
 })
 
