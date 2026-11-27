@@ -30,6 +30,12 @@ packages/
   workspace-sidebar/   # @free-lzj/dsh-workspace-sidebar 以 priority: -1 接管侧边栏 sidebar.workspaces：按工作区分组/搜索/折叠 + 隐藏工作台标记为隐藏的会话与工作区（隐藏集合只读工作台的 /dsh-workbench/state）
     src/index.ts       #   Host 半边：只有一条 GET /dsh-workspace-sidebar/health，不落盘
     src/client/        #   浏览器半边：SidebarBrowser（分组/搜索/折叠/行菜单）+ WorkbenchHiddenSource（SSE + 轮询）
+  backlog/             # @free-lzj/dsh-backlog         跨会话遗留项台账：agent 用 backlog_add / backlog_list / backlog_close 记下「要人做完的事」，人在面板里勾完成 / 丢弃 / 重开；只展示路径与命令，不执行任何命令
+    src/index.ts       #   Host 半边：注册三个工具 + 系统提示守则（backlog:policy）+ 两条路由
+    src/policy.ts      #   守则文本与 systemPrompt.section 注入（宿主没有 systemPrompt 服务时静默跳过）
+    src/store.ts       #   backlog.json 的读写与纯函数编辑（上限 500 条，只淘汰最老的已完成项）
+    src/host.ts        #   串行编辑队列：读最新文档 → 算下一条 → 写盘 → 换内存快照
+    src/client/        #   浏览器半边：BacklogPanel（未完成 / 已完成 / 全部）+ 侧栏行，经 useWorkbenchPanel 接入工作台
 vendor/
   browser-skill/       # BrowserSkill 的 fork（v0.5.0）：扩展侧改成就地接管用户标签页，给 browser-use 用
 examples/              # dsh web --patch 用的 overlay 示例
