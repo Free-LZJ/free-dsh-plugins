@@ -227,7 +227,18 @@ export type ArchivedFilter = 'default' | 'show' | 'only'
  * shipped component; this sidebar renders its own component, so it reads the
  * same hiding record and offers the switch the archive filter already has.
  */
-export type SideChatFilter = 'hide' | 'show'
+export type SideChatFilter = 'hide' | 'show' | 'only'
+
+/**
+ * The side-chat half of a filter: which set to consult and in which direction.
+ *
+ * `hide` drops the recorded ids, `only` keeps just those. `show` never reaches
+ * here — the caller passes `undefined` so every row stays.
+ */
+export interface SideChatView {
+  readonly mode: 'hide' | 'only'
+  readonly ids: ReadonlySet<string>
+}
 
 /** How rows inside a group are ordered. Mirrors the shipped browser's two modes. */
 export type OrderBy = 'manual' | 'updated'
@@ -339,10 +350,12 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
 
   const baseGroups = useMemo(
     () => {
-      const sideHidden = view.sideChat === 'hide' ? sideChats : undefined
+      const side = view.sideChat === 'show'
+        ? undefined
+        : { mode: view.sideChat, ids: sideChats } satisfies SideChatView
       return view.groupBy === 'flat'
-        ? buildFlat(sessions, snapshot, hidden, query, view.archivedFilter, sideHidden)
-        : buildGroups(sessions, snapshot, hidden, query, view.archivedFilter, sideHidden, view.orderBy)
+        ? buildFlat(sessions, snapshot, hidden, query, view.archivedFilter, side)
+        : buildGroups(sessions, snapshot, hidden, query, view.archivedFilter, side, view.orderBy)
     },
     [sessions, snapshot, hidden, sideChats, query, view.groupBy, view.orderBy, view.archivedFilter, view.sideChat],
   )
@@ -595,7 +608,14 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
             <div className={CLS.emptyHint}>{copy('emptyHint')}</div>
           </>
         ) : null}
-        {remote === undefined ? tree.roots.map(group => renderGroup(group, 0)) : null}
+        {/* Two shapes over the same rows: the tree nests descendants inside
+            their owner, the flat list keeps `followParents`' order, where a
+            worktree sits directly above the repository it was cut from. */}
+        {remote === undefined
+          ? view.groupBy === 'workspace-tree'
+            ? tree.roots.map(group => renderGroup(group, 0))
+            : groups.map(group => renderGroup(group, 0))
+          : null}
       </div>
 
       {notice === null ? null : (
@@ -752,6 +772,10 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
         </div>
         {open ? (
           <>
+            {/* A worktree is cut from its repository and belongs right under
+                it: nested before the owner's own rows, so the owner's long
+                session list never buries it at the bottom of the group. */}
+            {children.map(child => renderGroup(child, depth + 1))}
             <div className={CLS.rows}>
               {slice.rows.map((row) => (
                 <SessionRow
@@ -777,7 +801,6 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
                 {copy('showMore', { count: slice.hidden })}
               </button>
             ) : null}
-            {children.map(child => renderGroup(child, depth + 1))}
           </>
         ) : null}
       </section>
@@ -815,6 +838,7 @@ const ARCHIVED_ID: Record<ArchivedFilter, string> = {
 const SIDE_CHAT_ID: Record<SideChatFilter, string> = {
   hide: 'hide-side',
   show: 'show-side',
+  only: 'only-side',
 }
 
 /** Menu row id per row-order choice. */
@@ -848,6 +872,7 @@ function ViewOptions({ view, copy, onChange }: ViewOptionsProps) {
     { type: 'label', id: 'side-by', text: copy('sideChatLabel') },
     { id: 'hide-side', label: copy('sideChatHide'), icon: <IconBranchOutlineRegular size={14} /> },
     { id: 'show-side', label: copy('sideChatShow') },
+    { id: 'only-side', label: copy('sideChatOnly') },
   ]
   return (
     <Menu
@@ -876,6 +901,8 @@ function ViewOptions({ view, copy, onChange }: ViewOptionsProps) {
           onChange({ ...view, sideChat: 'hide' })
         } else if (id === 'show-side') {
           onChange({ ...view, sideChat: 'show' })
+        } else if (id === 'only-side') {
+          onChange({ ...view, sideChat: 'only' })
         }
       }}
       anchor={(
@@ -1075,10 +1102,10 @@ function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
   const session = row.session
   const title = row.archived
     ? copy('archived')
-    : session.displayTitle !== ''
-      ? session.displayTitle
-      : session.blank
-        ? copy('blank')
+    : session.blank
+      ? copy('blank')
+      : session.displayTitle !== ''
+        ? session.displayTitle
         : copy('unnamed')
   const state = session.running ? 'running' : session.blank ? 'blank' : 'idle'
 
@@ -1241,7 +1268,7 @@ function selectWorkspaces(state: WorkspaceSnapshot): WorkspaceSnapshot {
  * @param hidden - the workbench-published exclusions.
  * @param query - the search text, already trimmed.
  * @param archivedFilter - which archived sessions to list.
- * @param sideHidden - side chats to drop, or `undefined` when they should show.
+ * @param side - which side chats to keep, or `undefined` to keep them all.
  * @returns visible rows keyed by session id.
  */
 function visibleRows(
@@ -1250,7 +1277,7 @@ function visibleRows(
   hidden: HiddenSnapshot,
   query: string,
   archivedFilter: ArchivedFilter,
-  sideHidden?: ReadonlySet<string>,
+  side?: SideChatView,
 ): Map<string, Row> {
   const needle = query.trim().toLocaleLowerCase()
   const archived = new Set<string>(workspaces.archivedSessionIds.map(String))
@@ -1277,7 +1304,7 @@ function visibleRows(
     if (session.origin === 'subagent') continue
     if (session.blank && newestBlank.get(session.cwd ?? '')?.id !== String(session.id)) continue
     if (hidden.sessions.has(String(session.id))) continue
-    if (sideHidden !== undefined && sideHidden.has(String(session.id))) continue
+    if (side !== undefined && side.ids.has(String(session.id)) === (side.mode === 'hide')) continue
     const isArchived = archived.has(String(session.id))
     if (archivedFilter === 'default' && isArchived) continue
     if (archivedFilter === 'only' && !isArchived) continue
@@ -1294,8 +1321,8 @@ function visibleRows(
  * @param hidden - the workbench-published exclusions.
  * @param query - the search text, already trimmed.
  * @param archivedFilter - which archived sessions to list.
- * @param sideHidden - side chats to drop, or `undefined` when they should show.
- * @param orderBy - `manual` keeps the host's order, `updated` sorts by recency.
+ * @param side - which side chats to keep, or undefined to keep them all.
+ * @param orderBy - manual keeps the host's order, updated sorts by recency.
  * @returns groups in workspace order, with Ungrouped last; empty groups are dropped.
  */
 export function buildGroups(
@@ -1304,10 +1331,10 @@ export function buildGroups(
   hidden: HiddenSnapshot,
   query: string,
   archivedFilter: ArchivedFilter,
-  sideHidden?: ReadonlySet<string>,
+  side?: SideChatView,
   orderBy: OrderBy = 'manual',
 ): readonly Group[] {
-  const visible = visibleRows(sessions, workspaces, hidden, query, archivedFilter, sideHidden)
+  const visible = visibleRows(sessions, workspaces, hidden, query, archivedFilter, side)
 
   const groups: Group[] = []
   const claimed = new Set<string>()
@@ -1354,7 +1381,7 @@ export function buildGroups(
  * @param hidden - the workbench-published exclusions.
  * @param query - the search text, already trimmed.
  * @param archivedFilter - which archived sessions to list.
- * @param sideHidden - side chats to drop, or `undefined` when they should show.
+ * @param side - which side chats to keep, or undefined to keep them all.
  * @returns one group, or none when nothing is visible.
  */
 export function buildFlat(
@@ -1363,9 +1390,9 @@ export function buildFlat(
   hidden: HiddenSnapshot,
   query: string,
   archivedFilter: ArchivedFilter,
-  sideHidden?: ReadonlySet<string>,
+  side?: SideChatView,
 ): readonly Group[] {
-  const rows = [...visibleRows(sessions, workspaces, hidden, query, archivedFilter, sideHidden).values()]
+  const rows = [...visibleRows(sessions, workspaces, hidden, query, archivedFilter, side).values()]
   rows.sort(byAccountOrder)
   return rows.length === 0 ? [] : [{ key: FLAT_KEY, title: '', rows }]
 }
@@ -1480,8 +1507,11 @@ export function followParents(
   const visit = (group: Group): void => {
     if (seen.has(group.key)) return
     seen.add(group.key)
-    ordered.push(group)
+    // A worktree reads as a child of the repository it was cut from, and it is
+    // worth seeing first: put the descendants above their owner, so a tree
+    // never hides under the owner's own session rows.
     for (const child of children.get(group.key) ?? []) visit(child)
+    ordered.push(group)
   }
   for (const root of roots) visit(root)
   // Defensive: a parent cycle would leave groups unvisited.
@@ -1536,7 +1566,12 @@ function byAccountOrder(left: Row, right: Row): number {
  */
 export function orderRows(rows: readonly Row[], orderBy: OrderBy): Row[] {
   const next = [...rows]
-  return orderBy === 'updated' ? next.sort(byAccountOrder) : next.sort(byPinOnly)
+  const sorted = orderBy === 'updated' ? next.sort(byAccountOrder) : next.sort(byPinOnly)
+  // The draft row is a way back to unsent text, not a conversation that moved:
+  // keep it below the real rows so it never pushes them down.
+  const drafts = sorted.filter((row) => row.session.blank)
+  if (drafts.length === 0) return sorted
+  return [...sorted.filter((row) => !row.session.blank), ...drafts]
 }
 
 /**
@@ -1646,7 +1681,7 @@ function readView(): ViewState {
       archivedFilter: archivedFilter === 'default' || archivedFilter === 'show' || archivedFilter === 'only'
         ? archivedFilter
         : DEFAULT_VIEW.archivedFilter,
-      sideChat: sideChat === 'hide' || sideChat === 'show' ? sideChat : DEFAULT_VIEW.sideChat,
+      sideChat: sideChat === 'hide' || sideChat === 'show' || sideChat === 'only' ? sideChat : DEFAULT_VIEW.sideChat,
     }
   } catch {
     return DEFAULT_VIEW
