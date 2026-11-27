@@ -1,5 +1,5 @@
 /**
- * 试跑（`POST /dsh-console/rules/test`）的保真度。
+ * 试跑（`POST /dsh-workbench/rules/test`）的保真度。
  *
  * 试跑的全部价值在于「答案与真实运行一致」。它曾经不一致：载荷里的 `headers` 被写成
  * 空对象，于是每条依赖邮件头的条件（GitHub 的 `list-id`、`to`/`cc`）在试跑里恒不

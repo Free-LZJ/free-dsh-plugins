@@ -10,7 +10,7 @@
  * @module @free-lzj/dsh-workspace-sidebar/client/visibility
  */
 
-import { CONSOLE_EVENTS_PATH, CONSOLE_STATE_PATH } from '../protocol.ts'
+import { WORKBENCH_EVENTS_PATH, WORKBENCH_STATE_PATH } from '../protocol.ts'
 
 /** Immutable view of what the sidebar must keep out of its list. */
 export interface HiddenSnapshot {
@@ -37,7 +37,7 @@ const POLL_MS = 30_000
  * The source is lazy: nothing is fetched until the first subscriber arrives,
  * so a collapsed sidebar costs no requests.
  */
-export class ConsoleHiddenSource {
+export class WorkbenchHiddenSource {
   private readonly fetchImpl: typeof fetch | undefined
   private readonly openStreamImpl: HiddenSourceDeps['openStream']
 
@@ -80,7 +80,7 @@ export class ConsoleHiddenSource {
 
   private open(): void {
     void this.refresh()
-    const stream = this.openStreamImpl?.(CONSOLE_EVENTS_PATH, (payload) => {
+    const stream = this.openStreamImpl?.(WORKBENCH_EVENTS_PATH, (payload) => {
       this.accept(payload)
     })
     this.stream = stream
@@ -106,7 +106,7 @@ export class ConsoleHiddenSource {
     const controller = new AbortController()
     this.inflight = controller
     try {
-      const response = await this.fetchImpl!(CONSOLE_STATE_PATH, {
+      const response = await this.fetchImpl!(WORKBENCH_STATE_PATH, {
         signal: controller.signal,
         headers: { accept: 'application/json' },
       })

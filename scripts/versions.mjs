@@ -5,7 +5,7 @@
  * 并让 CI 用同一套判断机械校验。
  *
  * 用法：
- *   node scripts/versions.mjs bump [--base <ref>] [--only console,mail] [--minor|--major] [--dry-run] [--force]
+ *   node scripts/versions.mjs bump [--base <ref>] [--only workbench,mail] [--minor|--major] [--dry-run] [--force]
  *   node scripts/versions.mjs check
  *
  * bump 的基线是最近一条 `chore(release)` 提交：它之后动过的包就是这次要发版的包。
@@ -150,7 +150,7 @@ function bump(options, packages) {
     const base = options.base || lastReleaseCommit()
     if (!base) {
       throw new Error(
-        '找不到上次发版提交（chore(release)），也没有 --base；首次发版请显式列包，例如 --only console,mail',
+        '找不到上次发版提交（chore(release)），也没有 --base；首次发版请显式列包，例如 --only workbench,mail',
       )
     }
     const paths = changedPaths(base)

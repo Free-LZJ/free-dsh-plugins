@@ -311,7 +311,7 @@ export class TaskRunner {
 
     // 规则文件里没有能用的流程图。
     // **这不是失败，是「没配」**：内置连接器发的某些事件本来就可能没人接——`open_session`
-    // 建完会话后发的 `console.tool.invoked` 就是这种。把「没配图」记成 failed，等于每开一次
+    // 建完会话后发的 `workbench.tool.invoked` 就是这种。把「没配图」记成 failed，等于每开一次
     // 会话就往看板上挂一条红点，红色随即失去意义：真错和没配置混在一起，人就不再看它了。
     // 所以记一格「跳过」、任务标成 skipped：红色只留给真的执行出错。
     const detail = `没有接「${task.triggerId}」的事件流，这条事件跳过`

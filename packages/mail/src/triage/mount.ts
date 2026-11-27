@@ -4,7 +4,7 @@
  * 这一层认识 cordis，别的模块都不认识。它只做三件事：
  *
  * 1. 造一个 {@link TaskConnector}（触发器、条件、分类、四个动作、端口）。
- * 2. 把它注册到**工作台核心**（`ctx.console.tasks`）——规则文件、任务链、撤销窗口都
+ * 2. 把它注册到**工作台核心**（`ctx.workbench.tasks`）——规则文件、任务链、撤销窗口都
  *    归那一个实例，所以「规则只有一份状态」是结构上成立的，而不是约定。
  * 3. 没装工作台时自己建一个同类引擎（同一个数据目录），邮件因此仍能独立分诊。
  *
@@ -43,7 +43,7 @@ export interface TriageEngine {
    * 这次装配用的任务引擎。
    *
    * 装了工作台时它就是工作台持有的那一个；没装时是本插件自建的同类引擎。**没有**
-   * 第二个 HTTP 出口：规则页读 `/dsh-console/rules/*`，邮件这一侧只把事件喂进去。
+   * 第二个 HTTP 出口：规则页读 `/dsh-workbench/rules/*`，邮件这一侧只把事件喂进去。
    */
   decision(): TaskEngine
   /** 一封刚到达的邮件：变成一个事件交给核心。 */
@@ -85,10 +85,10 @@ export function createTriage(ctx: Context, deps: TriageDeps): TriageEngine {
 
   /** 工作台核心（它先装就先给它）。 */
   const sharedCore = (): TaskEngine | undefined =>
-    (ctx.get('console') as { readonly tasks?: TaskEngine } | undefined)?.tasks
+    (ctx.get('workbench') as { readonly tasks?: TaskEngine } | undefined)?.tasks
 
   /** 规则状态的家：与工作台的 ulesHome() 同一个约定（刻意写在这里，本插件不依赖工作台）。 */
-  const rulesDir = join(dirname(deps.home), 'dsh-console', 'rules')
+  const rulesDir = join(dirname(deps.home), 'dsh-workbench', 'rules')
 
   /** 没装工作台时自建的那一台。 */
   let own: TaskEngine | undefined
@@ -107,9 +107,9 @@ export function createTriage(ctx: Context, deps: TriageDeps): TriageEngine {
   }
 
   // 工作台可能比本插件晚挂载：一出现就把连接器交过去，并停掉自建的那台。
-  ctx.inject(['console'], (inner) => {
+  ctx.inject(['workbench'], (inner) => {
     inner.effect(() => {
-      const shared = (inner.get('console') as { readonly tasks?: TaskEngine } | undefined)?.tasks
+      const shared = (inner.get('workbench') as { readonly tasks?: TaskEngine } | undefined)?.tasks
       if (shared === undefined) return () => undefined
       const unregister = shared.register(connector)
       if (own !== undefined) {

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { ConsoleHiddenSource } from '../src/client/visibility.ts'
+import { WorkbenchHiddenSource } from '../src/client/visibility.ts'
 
 /** 造一个永远返回给定 JSON 的 fetch。 @param payload - 应答体。 */
 function stubFetch(payload: unknown): { fetch: typeof fetch; calls: string[] } {
@@ -26,13 +26,13 @@ function stubFetch(payload: unknown): { fetch: typeof fetch; calls: string[] } {
 describe('工作台给出的隐藏集合', () => {
   it('把两个字段读成集合，首次订阅时立刻拉一次', async () => {
     const { fetch, calls } = stubFetch({ hiddenSessionIds: ['s1', 's2'], hiddenWorkspaceIds: ['w1'] })
-    const source = new ConsoleHiddenSource({ fetch })
+    const source = new WorkbenchHiddenSource({ fetch })
     const seen: string[][] = []
     const stop = source.subscribe(() => {
       seen.push([...source.getSnapshot().sessions])
     })
     await vi.waitFor(() => expect(source.getSnapshot().sessions.size).toBe(2))
-    expect(calls).toEqual(['/dsh-console/state'])
+    expect(calls).toEqual(['/dsh-workbench/state'])
     expect([...source.getSnapshot().workspaces]).toEqual(['w1'])
     // 首个订阅者到达才开门：无人看的侧边栏不该发请求。
     expect(seen.length).toBeGreaterThan(0)
@@ -42,7 +42,7 @@ describe('工作台给出的隐藏集合', () => {
   it('同一份答案不重复通知', async () => {
     const { fetch } = stubFetch({ hiddenSessionIds: [], hiddenWorkspaceIds: [] })
     let push: ((payload: unknown) => void) | undefined
-    const source = new ConsoleHiddenSource({
+    const source = new WorkbenchHiddenSource({
       fetch,
       openStream: (_path, onState) => {
         push = onState
@@ -63,7 +63,7 @@ describe('工作台给出的隐藏集合', () => {
   })
 
   it('坏掉的工作台不让侧边栏少任何东西', async () => {
-    const source = new ConsoleHiddenSource({
+    const source = new WorkbenchHiddenSource({
       fetch: (async () => {
         throw new Error('offline')
       }) as typeof fetch,
@@ -76,7 +76,7 @@ describe('工作台给出的隐藏集合', () => {
 
   it('不把非字符串或空串当成要藏的东西', async () => {
     const { fetch } = stubFetch({ hiddenSessionIds: ['s1', 7, '', null], hiddenWorkspaceIds: 'nope' })
-    const source = new ConsoleHiddenSource({ fetch })
+    const source = new WorkbenchHiddenSource({ fetch })
     const stop = source.subscribe(() => {})
     await vi.waitFor(() => expect(source.getSnapshot().sessions.size).toBe(1))
     expect([...source.getSnapshot().sessions]).toEqual(['s1'])

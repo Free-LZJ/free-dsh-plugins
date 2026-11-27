@@ -2,7 +2,7 @@
  * The mail panel's entry, browser half of this package.
  *
  * The panel now goes through the workbench contract
- * (`@free-lzj/dsh-console/contract`): when a workbench is loaded, mail lists
+ * (`@free-lzj/dsh-workbench/contract`): when a workbench is loaded, mail lists
  * there and no longer takes a sidebar row of its own; when none is, it keeps the
  * classic credentials it always had. Both registration shapes are the contract's
  * job, so this file only declares what mail *is*.
@@ -22,7 +22,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
-import { useConsolePanel, type ConsolePanelDescriptor } from '@free-lzj/dsh-console/contract'
+import { useWorkbenchPanel, type WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench/contract'
 import { focusMail, focusOfKey } from './focus.ts'
 import { MailIcon } from './MailIcon.tsx'
 import { MailPanel } from './MailPanel.tsx'
@@ -55,7 +55,7 @@ export const inject = ['slots', 'locale']
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'mail: dictionaries')
-  useConsolePanel(ctx, {
+  useWorkbenchPanel(ctx, {
     id: PANEL_ID,
     title: () => t('panel'),
     description: () => t('description'),
@@ -64,7 +64,7 @@ export function apply(ctx: ClientContext): void {
     // The panel's props are typed against this package's own namespace, which
     // the workbench cannot name; the layout hands every `main` occupant the same
     // two seats it always did.
-    render: MailPanel as unknown as ConsolePanelDescriptor['render'],
+    render: MailPanel as unknown as WorkbenchPanelDescriptor['render'],
     icon: createElement(MailIcon, { size: 16 }),
     // 看板的执行流程图点到邮件节点时，由本面板接手：把 iframe 指到那一封。
     acceptsTask: task => task.connector === 'mail' && focusOfKey(task.key) !== undefined,

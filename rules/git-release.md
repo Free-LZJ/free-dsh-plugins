@@ -20,7 +20,7 @@
 <type>(<scope>): <简述>
 ```
 
-- `type` 取 `feat` / `fix` / `docs` / `chore` / `refactor` / `test`；`scope` 用包名（`agent-import`、`console`、`mail`）或 `repo`、`docs`、`rules`。
+- `type` 取 `feat` / `fix` / `docs` / `chore` / `refactor` / `test`；`scope` 用包名（`agent-import`、`workbench`、`mail`）或 `repo`、`docs`、`rules`。
 - 影响单个包且值得用户感知的改动，正文用 `- ` 列表补充关键变更；纯规则、纯格式类改动写单行即可。
 - 发版提交用 `chore(release): <包名> <版本> — <说明>`，一个包一次提交。
 
@@ -29,7 +29,7 @@
 - 六个包各自独立版本；`packages/<包名>/package.json` 是版本的唯一来源，根 `README.md`、`README.en.md` 包表里的版本号是它的镜像，三处必须一致。
 - **版本号由脚本推进，不手改**。功能提交完成、三连检查通过后跑 `pnpm run release:patch`：
   - 它以最近一条 `chore(release)` 提交为基线，把之后动过的包统一 patch+1，并同步两份根 README 的包表；打印出来的清单就是这次要发版的包。
-  - 首次发版或基线缺失时显式列包：`pnpm run release:patch -- --only console,mail`；也可以 `--base <ref>` 指定基线。
+  - 首次发版或基线缺失时显式列包：`pnpm run release:patch -- --only workbench,mail`；也可以 `--base <ref>` 指定基线。
   - 脚本默认只升 patch；破坏性变更按下一行显式加 `-- --minor`（或 `--major`）。
   - 某个包的 `package.json` 已有未提交改动时脚本会停下（防止连跑两次双重递增），确认要覆盖再加 `--force`。
 - `pnpm run version:check` 是机械校验，CI 也跑它：两份根 README 的包表版本必须等于各包 `package.json`；发版提交消息里的 `<包名> <版本>` 必须与 `package.json` 一致。不一致 CI 直接失败。

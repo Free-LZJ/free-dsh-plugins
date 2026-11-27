@@ -9,7 +9,7 @@
       // Mapped to the source entry for the same reason as decision above: CI
       // typechecks a fresh checkout before any lib/ exists, and the package
       // export points at the built declaration (lib/types/client/contract-entry.d.ts).
-      "@free-lzj/dsh-console/contract": ["./packages/console/src/client/contract-entry.ts"],
+      "@free-lzj/dsh-workbench/contract": ["./packages/workbench/src/client/contract-entry.ts"],
     },
     "target": "es2024",
     "module": "esnext",

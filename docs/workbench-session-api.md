@@ -1,6 +1,6 @@
 # 宿主会话服务的真名与入口（实测记录）
 
-> **2026-10-30 更正：本文件早前版本把结论写反了。** 真机证据（mail 的分类会话、console/mail 的
+> **2026-10-30 更正：本文件早前版本把结论写反了。** 真机证据（mail 的分类会话、workbench/mail 的
 > `session` 动作、真实 Jira 派单、E2E 测试邮件）表明：宿主里**有** `sessionController`，它的
 > `create` / `resolveAgent` / `rename` / `followup` 可以从 Host 插件调用；`agents.createSession`
 > **不存在**。早前「`sessionController` 只在 Remote 层 / 第三方 Host 插件够不到建会话」的结论作废。
@@ -31,17 +31,17 @@
 ## 现在的落地位置（2026-11-10 之后）
 
 - **工作台核心**（`@free-lzj/dsh-decision` 的 `TaskEngine`）：规则文件、任务链（`tasks.json`）、撤销窗口、到期执行。看板读的是任务，不再是「命中记录」。
-- **会话能力**：`packages/console/src/workbench/session-port.ts`（工具用）与 `packages/console/src/abilities/ports.ts`（动作用）都在 `attachSession` 里登记工作区——**这是「会话掉进未分组」的唯一修法**。
-- **连接器**：`mail` 发事件（`mail.received`）并提供邮件域动作；工作台内置的 `dsh` 连接器（`packages/console/src/abilities/`，原 `connector-dsh` → `abilities` 包）提供会话/投递/通知/脚本/MCP/HTTP/大模型，外加插话/会话间转述/等会话，并把「等会话」的等待探针注册进引擎。
-- `open_session` 工具建会话后发 `console.tool.invoked`，由 `console:tool` 触发器把这次派单变成一条任务。
+- **会话能力**：`packages/workbench/src/workbench/session-port.ts`（工具用）与 `packages/workbench/src/abilities/ports.ts`（动作用）都在 `attachSession` 里登记工作区——**这是「会话掉进未分组」的唯一修法**。
+- **连接器**：`mail` 发事件（`mail.received`）并提供邮件域动作；工作台内置的 `dsh` 连接器（`packages/workbench/src/abilities/`，原 `connector-dsh` → `abilities` 包）提供会话/投递/通知/脚本/MCP/HTTP/大模型，外加插话/会话间转述/等会话，并把「等会话」的等待探针注册进引擎。
+- `open_session` 工具建会话后发 `workbench.tool.invoked`，由 `workbench:tool` 触发器把这次派单变成一条任务。
 
 ## 以下为旧记录（保留作踩坑）
 
-- **工作台**：`packages/console/src/workbench/session-port.ts` 把上面四步实现成 `SessionPort`，通过
-  `ctx.console.sessions` 交给连接器；`open_session` 工具与真实执行器都走它。
+- **工作台**：`packages/workbench/src/workbench/session-port.ts` 把上面四步实现成 `SessionPort`，通过
+  `ctx.workbench.sessions` 交给连接器；`open_session` 工具与真实执行器都走它。
 - **看板**：规则动作（或工具）建的会话会 `recordSessionCard` 成卡片，助手输出进卡片日志，
   `turn/end` 把卡片移到「已处理」。
-- **mail**：`triage/mount.ts` 的会话端口**优先**用 `ctx.console.sessions`；自己那套 `agents` 端口
+- **mail**：`triage/mount.ts` 的会话端口**优先**用 `ctx.workbench.sessions`；自己那套 `agents` 端口
   只作为旧宿主兜底。mail 不再拥有建会话逻辑。
 - **`readRunningSessions`** 仍从 `agents` 注册表读「正在跑」，因为那是宿主对运行中代理的登记处；
   **创建**不再走 `agents`。
@@ -59,7 +59,7 @@
 ## 已知残留
 
 - mail 的模型分类器仍会建一条可见的「邮件分诊」会话（这次只修了读回，没换实现）。要去掉它，下一步
-  把分类改成 `ctx.llm` 直调（console 的 `LlmClassifier` 已验证），这是独立改动。
+  把分类改成 `ctx.llm` 直调（workbench 的 `LlmClassifier` 已验证），这是独立改动。
 - 「正在跑的会话」列表仍只认 `agents` 注册表；`sessionController` 建的会话是否出现在那里取决于宿主，
   看板卡片不受影响。
 
@@ -88,4 +88,4 @@ provider 名写错会得到 `no adapter registered for provider "..."`。真实�
 | `deepseek-official` | API key |
 
 模型名用目录 id（`deepseek-chat` / `deepseek-reasoner` 这类）。本仓的 `LlmClassifier`
-（`packages/console/src/workbench/llm-classifier.ts`）用的就是这套，并且已经真机跑通。
+（`packages/workbench/src/workbench/llm-classifier.ts`）用的就是这套，并且已经真机跑通。

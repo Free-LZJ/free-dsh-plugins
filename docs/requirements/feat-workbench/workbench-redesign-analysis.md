@@ -31,7 +31,7 @@ v3 修正三处：
 1. **定位错位** —— 首页主体是「已接入插件目录」，接入的插件只有两三个、内容永远不变。没有信息增量，做得再漂亮也是空壳。
 2. **层级缺失** —— 全页等权：header、注意力队列、插件卡用同一种 `settings-card` 材质；卡片只承载「标题 + 描述」，扫视时只能逐字读。
 3. **数据空转** —— 决定这个页面价值的字段没接。分支的看板是模拟执行器 + 内存会话，从「没信息」变成「假信息」。
-4. **能力放错地方** —— 完整可用的决策内核（条件→规则→动作、命中记录、撤销，约 4000 行）住在 `packages/mail` 里，而它本该是工作台的核心；分支又在 `console` 里重写了一套更弱的「分类器 + 路由表」。
+4. **能力放错地方** —— 完整可用的决策内核（条件→规则→动作、命中记录、撤销，约 4000 行）住在 `packages/mail` 里，而它本该是工作台的核心；分支又在 `workbench` 里重写了一套更弱的「分类器 + 路由表」。
 
 改法：工作台变成**带视图导航的多视图页面**（看板 / 规则 / 聚焦 / 连接器）；决策内核上移并成为唯一的规则引擎；邮件降为连接器；「进行中 / 等你回答 / 跑完未读」直接用 `ctx.uiSession.sessionStatus`；接不上的显示为禁用 + 原因，不给假按钮。
 
@@ -51,7 +51,7 @@ v3 修正三处：
 
 ## 1. 现状诊断
 
-### 1.1 现有首页（`main`，console 0.2.x）
+### 1.1 现有首页（`main`，workbench 0.2.x）
 
 `header`（标题 + 搜索 + 布局切换 + 通知）→ 注意力队列 → 插件目录（grid / list / compact）。
 
@@ -114,16 +114,16 @@ v3 修正三处：
 用户已定「决策之后属于工作台，邮件只是一个入口」。要拆成两件事：
 
 - **产品归属**：规则界面（规则列表、命中记录、撤销、预设）长在工作台，邮件面板里不再有自己的规则入口。
-- **代码位置**：内核不该物理搬进 `console` 的 `src/`，因为 mail 需要 import 它，而 `console` 现在不依赖 mail。三种放法：
+- **代码位置**：内核不该物理搬进 `workbench` 的 `src/`，因为 mail 需要 import 它，而 `workbench` 现在不依赖 mail。三种放法：
 
 | 放法 | 结果 | 代价 |
 |---|---|---|
-| **A 搬进 `packages/console/src/decision/`** | mail 编译期依赖 console（方向可接受，无环） | console 再长 1500 行内核；第三个连接器进来时 console 承担全部重量 |
-| **B 留在 `packages/mail`，console 反向 import** | —— | 方向错了，console 会为 jira/钉钉再复制一遍 |
-| **C 抽 `@free-lzj/dsh-decision`（Host-only）** | console 和 mail 都依赖它；内核无来源概念 | 多一个包，多一条构建/发布线 |
+| **A 搬进 `packages/workbench/src/decision/`** | mail 编译期依赖 workbench（方向可接受，无环） | workbench 再长 1500 行内核；第三个连接器进来时 workbench 承担全部重量 |
+| **B 留在 `packages/mail`，workbench 反向 import** | —— | 方向错了，workbench 会为 jira/钉钉再复制一遍 |
+| **C 抽 `@free-lzj/dsh-decision`（Host-only）** | workbench 和 mail 都依赖它；内核无来源概念 | 多一个包，多一条构建/发布线 |
 | | **推荐 C** | |
 
-推荐 C 的理由：连接器会越来越多（Jira / 钉钉 / webhook），内核单独立包后，新连接器只依赖内核、不依赖工作台；`console` 只负责界面与命中记录展示。这与 `rules/design-patterns.md` 的注册表写法和现有 `channels.ts` 的模式一致。
+推荐 C 的理由：连接器会越来越多（Jira / 钉钉 / webhook），内核单独立包后，新连接器只依赖内核、不依赖工作台；`workbench` 只负责界面与命中记录展示。这与 `rules/design-patterns.md` 的注册表写法和现有 `channels.ts` 的模式一致。
 
 **量化依据（2026-10-27 实测）**：`triage/` 里**完全不出现邮件字段**的文件已有 1075 行 —— `registry` 81 + `store` 96 + `runs` 107 + `rules` 268 + `config` 390 + `pending` 133。再加上 `triage.ts`（编排，516 行）与 `types.ts`（393 行）里的通用部分，要搬的内核约 1500 行，远超「不值得单开包」的 1000 行门槛。**Q9 定案：抽 `@free-lzj/dsh-decision`。**
 
@@ -136,7 +136,7 @@ v3 修正三处：
 | `ActionTask.summary: MailSummaryLike` | `EventTask.payload: EventPayload`（来源 id + 通用字段 + 来源扩展） |
 | `MatchContext.summary / accountName / body` | `EventContext.event / source / body` |
 | 12 个邮件条件（发件人、主题、`List-Id`…） | 留在 mail，注册到内核的 `ConditionRegistry` |
-| 9 个邮件动作（标已读、星标、移动、归档、`session`、`http`、`mcp`、`script`、`notify`） | 两类：**通用动作**（`session`/`http`/`mcp`/`script`/`notify`/`console.raise`）进内核；**邮件动作**留 mail |
+| 9 个邮件动作（标已读、星标、移动、归档、`session`、`http`、`mcp`、`script`、`notify`） | 两类：**通用动作**（`session`/`http`/`mcp`/`script`/`notify`/`workbench.raise`）进内核；**邮件动作**留 mail |
 | `MailLike` 的 IMAP 端口 | 留在 mail |
 
 迁移后 mail 只剩：IMAP 收信 + 邮件条件 + 邮件动作 + 一个 adapter（`MailLike` → `EventPayload`）。
@@ -160,15 +160,15 @@ v3 修正三处：
 | `repo.ts` | 66 | mail | `List-Id` → 仓库名，纯邮件知识 |
 | `actions/session.ts` `http.ts` `mcp.ts` `script.ts` `notify.ts` | 210+48+60+74+72 | **内核** | 与来源无关的出口动作 |
 | `actions/flag.ts` `move.ts` `archive.ts` `mark-read.ts` `followup.ts` `context.ts` `index.ts` | 33+73+37+37+54+173+57 | mail | 邮件专有动作与端口 |
-| 客户端规则界面 | — | **console** | 从 mail 顶栏搬到工作台「规则」视图 |
+| 客户端规则界面 | — | **workbench** | 从 mail 顶栏搬到工作台「规则」视图 |
 
-口径：内核约 **2100 行**（含 `triage.ts` 与 `types.ts` 的拆出部分），mail 留约 **1000 行**，console 新增规则 UI。
+口径：内核约 **2100 行**（含 `triage.ts` 与 `types.ts` 的拆出部分），mail 留约 **1000 行**，workbench 新增规则 UI。
 
 ### 2.5 由此产生的边界调整
 
 - 邮件面板的「规则」按钮消失，改由工作台「规则」视图承担；邮件面板只保留读邮件本身。
 - 工作台的「规则」视图不再是 `routing.json` 一张表，而是决策的**规则文件 + 条件/动作注册表 + 命中记录 + 撤销**，与 mail 现有能力对齐。
-- 「看板」与「规则」是同一条流水线的两端：决策产出的 `session` 动作 → 一张卡 + 一个执行器会话；决策产出的 `notify`/`console.raise` → 注意力队列。**看板不是独立系统，是决策结果的一个视图。**
+- 「看板」与「规则」是同一条流水线的两端：决策产出的 `session` 动作 → 一张卡 + 一个执行器会话；决策产出的 `notify`/`workbench.raise` → 注意力队列。**看板不是独立系统，是决策结果的一个视图。**
 
 ---
 
@@ -236,7 +236,7 @@ v3 修正三处：
 | **连接器** | 哪些入口通了、能往哪出 | 低 | 含事件模拟器（开发工具区） |
 | **应用** | 打开接入的面板（邮件、工作树…） | 低 | 原「插件目录」，从折叠区升为一级导航（已定 2026-10-27） |
 
-两个 panel（`console` / `console-focus`）共用同一份导航，选中态随当前 panel 变。
+两个 panel（`workbench` / `workbench-focus`）共用同一份导航，选中态随当前 panel 变。
 
 ### 4.1 视图的注册方式（已定 2026-10-27：方案 C）
 
@@ -244,15 +244,15 @@ DSH 里「页面」= main 槽的一个 keyed entry，一次只渲染一个（`ui
 
 | 方案 | 做法 | 代价 |
 |---|---|---|
-| **A 面板内切视图** | 全部视图在 `console` 一个 panel 里用状态切换 | 最简单；但「聚焦」不算独立页面，刷新即回看板 |
+| **A 面板内切视图** | 全部视图在 `workbench` 一个 panel 里用状态切换 | 最简单；但「聚焦」不算独立页面，刷新即回看板 |
 | **B 借会话页导航** | 「聚焦」注册成 `conversation.view`（先例：`ui-trajectory` 就是 `ctx.slots.register({ name:'conversation.view', order:10, label })`） | 天然与 对话/轨迹/上下文 并列、直接拿到会话上下文；但它属于会话页，不是工作台页面 |
-| **C 两个 main panel** | `console`（工作台）+ `console-focus`（聚焦页），导航调 `ctx.layout.selectPanel` | 字面上实现「独立页面」；切面板会重挂载，且 layout 不持久化 → 当前视图要自己存进 prefs |
+| **C 两个 main panel** | `workbench`（工作台）+ `workbench-focus`（聚焦页），导航调 `ctx.layout.selectPanel` | 字面上实现「独立页面」；切面板会重挂载，且 layout 不持久化 → 当前视图要自己存进 prefs |
 
-**已定（2026-10-27）**：选 **C** —— `console`（工作台）+ `console-focus`（聚焦页）两个 main panel，顶部导航调 `ctx.layout.selectPanel`；「当前视图」写进 `$DSH_HOME/dsh-console/prefs.json`（已有 `layout` 字段的先例）。
+**已定（2026-10-27）**：选 **C** —— `workbench`（工作台）+ `workbench-focus`（聚焦页）两个 main panel，顶部导航调 `ctx.layout.selectPanel`；「当前视图」写进 `$DSH_HOME/dsh-workbench/prefs.json`（已有 `layout` 字段的先例）。
 
 实现注意：
 
-- 两个 panel 各自注册自己的顶栏导航，**视觉与状态必须一致**（同一份「当前视图」来源），否则从 `console-focus` 切回来会闪一下。
+- 两个 panel 各自注册自己的顶栏导航，**视觉与状态必须一致**（同一份「当前视图」来源），否则从 `workbench-focus` 切回来会闪一下。
 - `selectPanel` 对未注册的 key **会抛**（`ui-layout/src/client/service.ts:72-77`），切换前要判存在，且失败原因要显示出来（现有 `shell.tsx:170-201` 已经踩过这个坑，照抄那套处理）。
 - 刷新后 layout 不恢复 → 启动时按 `prefs.currentView` 调一次 `selectPanel`。
 
@@ -352,7 +352,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 
 | 想要 | 能不能拿 | 出处 |
 |---|---|---|
-| 会话列表、标题、cwd、running | 能 | `sessionController.list()`（console 已用，`index.ts:172-183`） |
+| 会话列表、标题、cwd、running | 能 | `sessionController.list()`（workbench 已用，`index.ts:172-183`） |
 | 会话级 UI 状态：running / 等你回答 / 跑完未读 | 能 | `ctx.uiSession.sessionStatus`（可 `getSnapshot` + `subscribe`，见 §5.2） |
 | 投影值（状态、模型、token、最后活动） | 能 | `ctx.sessionProjections.snapshot()/onChanged()`（`packages/api/session-controller/src/control.ts:22-30,62-75`） |
 | 会话事件流（工具调用、assistant 输出） | 能，但要自己做摘要层 | `SessionEventStream` / `uiConversation` 事件注册 |
@@ -361,7 +361,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 
 ### 5.8 形态选择（已定 2026-10-27）
 
-已选 **C：独立 main panel（`console-focus`）+ 摘要形态**（§4.1）。因此本页不做「假装嵌入」，也不做会话页 tab。
+已选 **C：独立 main panel（`workbench-focus`）+ 摘要形态**（§4.1）。因此本页不做「假装嵌入」，也不做会话页 tab。
 
 可选增强（不进 v0）：把「当前会话深度聚焦」另做一个 `conversation.view`，与 对话/轨迹/上下文 并列 —— 它能拿到完整会话上下文，深度可以做满。那是另一件事，不与本页冲突。
 
@@ -383,7 +383,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 
 | 来源 | 内容 | 谁维护 |
 |---|---|---|
-| `console.notices` / `console.raise` | 插件举起的一条可点事项 | console 自己（内存 + 50 条上限） |
+| `workbench.notices` / `workbench.raise` | 插件举起的一条可点事项 | workbench 自己（内存 + 50 条上限） |
 | `ctx.uiSession.sessionStatus` | 会话在等我回答 / 跑完未读 | ui-session |
 
 两边都会出现「有个会话要你处理」，直接并排显示就是同一件事报两次。规则：
@@ -433,7 +433,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 
 | 期 | 内容 | 关键点 |
 |---|---|---|
-| **P0** | 顶栏 + 视图导航 + 看板视图重排（卡片解剖、列头、空态、详情 Modal、统计条）+ `console-focus` 骨架 | 纯前端，不动数据；先解决「简陋」。聚焦页此期只接 `list()` 现有字段（标题/running/cwd） |
+| **P0** | 顶栏 + 视图导航 + 看板视图重排（卡片解剖、列头、空态、详情 Modal、统计条）+ `workbench-focus` 骨架 | 纯前端，不动数据；先解决「简陋」。聚焦页此期只接 `list()` 现有字段（标题/running/cwd） |
 | **P1a** | **决策内核上移**：抽 `@free-lzj/dsh-decision`，mail 改为消费者，行为不变 | 纯重构，靠 mail 现有测试兜底；先泛化 `EventPayload` / `EventContext` 两个类型 |
 | **P1b** | 工作台「规则」视图：规则列表、条件/动作清单、命中记录、撤销窗口 | 界面从 mail 顶栏搬到工作台；mail 面板移除该入口 |
 | **P2** | **执行器真实化**：卡片绑真实 DSH 会话；聚焦页接 `ctx.uiSession.sessionStatus`（running / pendingInteraction / completionUnread） | 这一步让页面脱离演示：`running` 与「未读」都变真，且不用自造状态 |
@@ -482,7 +482,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 
 | 验收点 | 结论 | 证据 |
 |---|---|---|
-| 3 秒三问：状态条数字与列表一致 | ✅ | 数字由 Host 算（`awaiting` 按会话去重）、列表从同一份快照渲染；测试 `items.spec.ts` 与 `console-host.spec.ts` |
+| 3 秒三问：状态条数字与列表一致 | ✅ | 数字由 Host 算（`awaiting` 按会话去重）、列表从同一份快照渲染；测试 `items.spec.ts` 与 `workbench-host.spec.ts` |
 | 看板至少一张带完整解剖的卡；空列有解释 | ✅ | 详情弹窗含判据/时间线/会话日志；三列空态各有一句说明 |
 | 一张卡不点开能回答「哪来的、多急、谁在干、干到哪」 | ✅ | 卡片行：来源标签、优先级、执行器 + 状态点、相对时间 |
 | 真实性：未接入入口禁用 + 原因；无演示数据混入 | ✅ | 连接器占位标注「未接入真实系统」；执行器名单来自 `/workbench/state.executors`；路由指向不存在的执行器会 hold 并说明 |
@@ -492,7 +492,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 **全部达成**（2026-10-28）：
 
 - P1a 第四刀按 §10.5 收口：五个动作 + 匹配 + 到期执行 + 撤销进了内核，主编排按同一节的判断留在连接器。
-- P2 执行器真实化**已打通**：`~/.dsh/profiles/desktop/cordis.patch.yml` 里给 console 配了
+- P2 执行器真实化**已打通**：`~/.dsh/profiles/desktop/cordis.patch.yml` 里给 workbench 配了
   `workbenchWorkspace`，运行中实例的状态接口返回 `executors = dsh, codex, session`、
   `executorNote = ''`——真实执行器已注册。
 - 三档状态全部有真实来源：在跑＝Host 会话快照、等你处置＝工作台条目（并列出「等的是哪件」）、
@@ -504,12 +504,12 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 **2026-10-28 追加：规则引擎归位（Q8 落地）**
 
 - 规则引擎不再住在 mail 里：`@free-lzj/dsh-decision` 新增 `DecisionEngine`（规则文件 / 命中记录 /
-  待确认 / 撤销 / 到期执行），由工作台 Host 半边持有**唯一实例**，经 `ctx.console.decision`
+  待确认 / 撤销 / 到期执行），由工作台 Host 半边持有**唯一实例**，经 `ctx.workbench.decision`
   露给连接器。
-- 规则页读 `/dsh-console/rules/*`，不再打 `/dsh-mail/triage/*`；「没有连接器提供规则」与
+- 规则页读 `/dsh-workbench/rules/*`，不再打 `/dsh-mail/triage/*`；「没有连接器提供规则」与
   「引擎没响应」是两种说法，页面分开讲。
 - mail 只做装配：注册词表 / 条件 / 动作，把收到的事件喂给引擎；没装工作台时自建同类引擎、
-  写同一个目录（`$DSH_HOME/dsh-console/rules`），旧 `mail/triage` 数据只搬不删。
+  写同一个目录（`$DSH_HOME/dsh-workbench/rules`），旧 `mail/triage` 数据只搬不删。
 - **一个引擎只接一个连接器**：规则文件的词表是一份语法，两份词表读同一份文件会互相把对方的
   规则当成写歪的条目丢掉。将来「邮件 + Jira 共用一份规则」是设计变更（词表要合并、条件与动作
   要加前缀），不是加大注册表就完事。
@@ -561,7 +561,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 ### 聚焦页的定位（2026-10 定：看完就走）
 
 「点一条会话跳到看板卡片」这件事做不到三处小改就完，因为 `shell.tsx` 里是**两个独立外壳**：
-`ConsoleShell`（看板/规则/连接器/应用）与 `FocusShell`（聚焦页），各自持有 `useState`，不共享。
+`WorkbenchShell`（看板/规则/连接器/应用）与 `FocusShell`（聚焦页），各自持有 `useState`，不共享。
 
 要在两页之间跳转，得先把「当前页 + 待打开卡片」提升到共同父级——那是结构性改动。所以先定一件事：
 
@@ -584,7 +584,7 @@ ctx.uiWorkspace.openSession(target: SessionTarget): void
 
 | # | 决策 |
 |---|---|
-| Q1 | 视图注册 → **C：两个 main panel**（`console` + `console-focus`） |
+| Q1 | 视图注册 → **C：两个 main panel**（`workbench` + `workbench-focus`） |
 | Q2 | 导航控件 → **视觉 1:1 复刻对话页页签**（`Button` + `aria-current`，不写 tablist） |
 | Q3 | 聚焦页内容 → **当前会话 + 未读会话**；实现直接用 `ctx.uiSession.sessionStatus`，另白拿一档「等你回答」（见 §5.2-5.3） |
 | Q4 | 第一个真连接器 → **邮件** |

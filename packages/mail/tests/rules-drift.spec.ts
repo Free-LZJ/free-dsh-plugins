@@ -2,7 +2,7 @@
  * 生产规则与测试 fixture 的漂移。
  *
  * 门禁（rules-golden）证明的是「fixture 里的每条出边都被走到」；但如果生产
- * `~/.dsh/dsh-console/rules/` 改了规则、fixture 没跟着改，门禁会继续绿着，而线上已经
+ * `~/.dsh/dsh-workbench/rules/` 改了规则、fixture 没跟着改，门禁会继续绿着，而线上已经
  * 在走一条没人测过的分支——这正是「规则分支有问题却没人发现」的那条缝。
  *
  * 这里用**同一台引擎**把生产目录与 fixture 各加载一遍，比「骨架」：图 id、节点 id、
@@ -23,7 +23,7 @@ import type { Flow, TaskEngine } from '@free-lzj/dsh-decision'
 import { bootFrom, FIXTURES } from './rules-harness.ts'
 
 /** 生产规则目录：工作台把规则写在这里。 */
-const PRODUCTION = join(homedir(), '.dsh', 'dsh-console', 'rules')
+const PRODUCTION = join(homedir(), '.dsh', 'dsh-workbench', 'rules')
 
 /** 有生产规则才跑。 */
 const hasProduction = existsSync(join(PRODUCTION, 'events', 'mail-new.yml'))

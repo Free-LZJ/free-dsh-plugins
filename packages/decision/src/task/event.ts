@@ -25,7 +25,7 @@ import type { NodeOutcome, TaskNode } from './node.ts'
  * 连接器的端口在需要时再读一次。
  */
 export interface TaskEvent {
-  /** 事件类型，由连接器命名：`mail.received`、`webhook.push`、`console.tool.invoked`。 */
+  /** 事件类型，由连接器命名：`mail.received`、`webhook.push`、`workbench.tool.invoked`。 */
   readonly type: string
   /** 哪个连接器发的。 */
   readonly source: string
@@ -75,7 +75,7 @@ export interface TriggerContext {
  */
 export interface TaskTrigger extends TaskNode<TaskEvent, TriggerContext, TriggerOutcome> {
   readonly kind: 'trigger'
-  /** 全局唯一的触发器 id：`mail:new`、`console:tool`。 */
+  /** 全局唯一的触发器 id：`mail:new`、`workbench:tool`。 */
   readonly id: string
   /** 哪个连接器注册的。 */
   readonly connector: string

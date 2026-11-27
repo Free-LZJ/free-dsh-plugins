@@ -43,18 +43,18 @@
 | `packages/decision/src/task/runner.ts` | `runChain` 依次：分类 → 按 priority 遍历规则首命中（`stopOnMatch:false` 继续）→ 按命中顺序执行各自 `then` |
 | `packages/decision/src/bpmn/compile.ts` | 把规则列表编译成一串 `exclusiveGateway`；`stopOnMatch:false` 用「命中后 token 交给下一条网关」表达 |
 | `packages/decision/src/bpmn/execute.ts` | 判定**预取**后才跑流程；流程内只有同步路由与动作 |
-| `packages/console/src/client/rules.tsx` | 规则页：列表 + 条件值编辑 + 启停 + 排序 + 试跑 + 撤销/承认 |
-| `packages/console/src/client/rule-tree.tsx` | 只读树：触发 → 规则列 → 动作 span。**动作不是节点**，无端口、不可连线 |
-| `packages/console/src/client/styles.ts` | 树用 CSS flex + 0.5px 细线自绘，无布局算法 |
+| `packages/workbench/src/client/rules.tsx` | 规则页：列表 + 条件值编辑 + 启停 + 排序 + 试跑 + 撤销/承认 |
+| `packages/workbench/src/client/rule-tree.tsx` | 只读树：触发 → 规则列 → 动作 span。**动作不是节点**，无端口、不可连线 |
+| `packages/workbench/src/client/styles.ts` | 树用 CSS flex + 0.5px 细线自绘，无布局算法 |
 | `packages/decision/src/task/record.ts` | `Task.nodes` 是**已发生**的节点顺序（扁平数组，无 parentId、无边） |
 
 ### 运行态事实
 
-- 生效规则：`~/.dsh/dsh-console/rules/rules.yml`，`version: 1`、`connector: mail`、11 条规则。
+- 生效规则：`~/.dsh/dsh-workbench/rules/rules.yml`，`version: 1`、`connector: mail`、11 条规则。
 - 动作 kind 分布：`markRead` 6、`notify` 9、`session` 4、`move` 6。
 - 条件 kind 分布：`from` 4、`classifier` 6、`regex` 1、`header` 1。
 - 分类：6 条规则共用一次模型判定（label 并集 + `&labeldict` 锚点去重）。
-- 证据：`pnpm run test` 1019 通过；`bpmn-smoke` profile 中 `/dsh-console/rules/state` 返回 11 条、`connector: true`。
+- 证据：`pnpm run test` 1019 通过；`bpmn-smoke` profile 中 `/dsh-workbench/rules/state` 返回 11 条、`connector: true`。
 
 ### 模型事实
 
@@ -194,13 +194,13 @@ tasks.json 持久化 → 看板与规则页读同一份 → 画布叠加运行�
 - 修改 `task/record.ts`：`TaskNodeRecord` 增 `flowId` `parentId` `path`（嵌套定位）。
 - 退役 `bpmn/`（编译与执行），保留到迁移完成后再删。
 
-### console（Host）
+### workbench（Host）
 
 - 新增路由：`/rules/flow`（GET，返回图 + 布局）、`/rules/node`（POST，增删改一个节点）、`/rules/edge`（POST，增删一条边）、`/rules/flow/save`（POST，整图保存）。
 - 修改 `/rules/state`：附带 `version` 与 `flows[]`，页面据此知道是 v1 还是 v2。
 - 新增 SSE 事件 `rules.changed`，规则文件变化时推送。
 
-### console（浏览器）
+### workbench（浏览器）
 
 - 新增 `src/client/flow/`：`canvas.tsx`（React Flow 画布）、`node-*.tsx`（各类型节点外观）、`inspector.tsx`（节点属性面板）、`palette.tsx`（节点库，从 `/rules/node-types` 取可用 kind）、`to-yaml.ts`（画布状态 → YAML 结构体）。
 - 修改 `rules.tsx`：视图切换「列表 / 流程」，流程视图用画布。
@@ -337,9 +337,9 @@ R-06 的补充：这让「撤销」重新变成**真的能撤销**，而不是�
 | S3 节点插件契约（动作即节点，`group` 三类） | `decision/src/flow/registry.ts`、`connector.ts` 增 `nodes` | §4 | 面板能列出全部可用 kind；`classify` 与 `mail.fetch` 都在动作库 |
 | S4 读正文节点 `mail.fetch` | `mail/src/nodes/fetch.ts` | §4.1 | 正文进 `memory`，任务记录里搜不到正文 |
 | S5 自动布局与手动位置 | `decision/src/flow/layout.ts` | §5 | 同一图多次布局坐标稳定；人工 `pos` 不被覆盖 |
-| S6 画布与写回 | `console/src/client/flow/` | §6 §7 | 加节点→连线→保存→重载，图不变形 |
-| S7 运行时高亮 | `console/src/client/flow/` | §8 | 一条真实执行后图上路径高亮 |
-| S8 规则迁移 | `~/.dsh/dsh-console/rules/rules.yml` | §10 | 一次性转换；11 条逐条比对表全部一致；转完 v1 路径删除 |
+| S6 画布与写回 | `workbench/src/client/flow/` | §6 §7 | 加节点→连线→保存→重载，图不变形 |
+| S7 运行时高亮 | `workbench/src/client/flow/` | §8 | 一条真实执行后图上路径高亮 |
+| S8 规则迁移 | `~/.dsh/dsh-workbench/rules/rules.yml` | §10 | 一次性转换；11 条逐条比对表全部一致；转完 v1 路径删除 |
 | S9 缺口闭合 | R-01…R-06 的六条口径 | §3 §10 | 每项一条回归测试 |
 
 ## Plan 已确认结论与阻断

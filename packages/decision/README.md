@@ -1,6 +1,6 @@
 # @free-lzj/dsh-decision
 
-**库，不是插件。** 来源无关的决策内核：一个**可实例化的规则引擎**（规则文件、条件与动作注册表、命中记录、待确认队列、撤销与到期执行）。连接器（邮件、Jira、钉钉…）依赖它，把自己认识的事件和动作注册进来；工作台（`@free-lzj/dsh-console`）持有那唯一一份引擎，并读它产出的规则与命中记录。
+**库，不是插件。** 来源无关的决策内核：一个**可实例化的规则引擎**（规则文件、条件与动作注册表、命中记录、待确认队列、撤销与到期执行）。连接器（邮件、Jira、钉钉…）依赖它，把自己认识的事件和动作注册进来；工作台（`@free-lzj/dsh-workbench`）持有那唯一一份引擎，并读它产出的规则与命中记录。
 
 因为它没有 `apply`、没有浏览器半边、没有 Loader 行，所以**不能 `dsh plugin add`**——它是被别的插件 `import` 的普通依赖。
 
@@ -46,9 +46,9 @@ engine.unuse() / engine.stop()         // 连接器卸载 / 插件停下；三�
 
 `use()` 的入参（`EngineConnector`）里没有「邮件」「工单」这类词，也没有任何实现的名字——
 这是 [`rules/design-patterns.md`](../../rules/design-patterns.md) 的可机械判断检查项。
-工作台（`@free-lzj/dsh-console`）持有**唯一一份**引擎并通过 `ctx.console.decision` 露出来；
+工作台（`@free-lzj/dsh-workbench`）持有**唯一一份**引擎并通过 `ctx.workbench.decision` 露出来；
 邮件插件把自己的词表注册上去，没装工作台时自己 `new` 一个同类的、写同一个
-`$DSH_HOME/dsh-console/rules/`，所以两种装法都只有一份规则状态。
+`$DSH_HOME/dsh-workbench/rules/`，所以两种装法都只有一份规则状态。
 
 两份记录都只对**调度字段**有要求：命中记录要 `at`、队列要 `dueAt`/`kind`。事件本身、动作配置、重放需要的摘要都是连接器的字段，内核原样存取——所以抽包没有改动任何一份已有文件的形状。
 
