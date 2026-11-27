@@ -130,6 +130,29 @@ export class SideChatSource {
   }
 }
 
+/** The part of a slot entry that says who registered it. */
+export interface SlotSeat {
+  readonly options?: { readonly id?: string | undefined } | undefined
+  readonly registrant?: string | undefined
+}
+
+/** The settings-section id dsh-sidenote registers when its client half loads. */
+const SIDENOTE_ID = 'dsh-sidenote'
+
+/**
+ * Whether dsh-sidenote's client half is loaded.
+ *
+ * It exposes no service to ask for, and it only writes its localStorage record
+ * once a side chat already exists — so a fresh install would look identical to
+ * a missing one. Its settings section, however, is registered unconditionally
+ * at load time, which makes that slot the reliable presence probe.
+ * @param entries - the `settings.section` entries currently registered.
+ * @returns whether one of them belongs to dsh-sidenote.
+ */
+export function hasSidenote(entries: readonly SlotSeat[]): boolean {
+  return entries.some(entry => entry.options?.id === SIDENOTE_ID || entry.registrant === SIDENOTE_ID)
+}
+
 /** Whether two sets hold the same ids; sizes differ fast, so check that first. */
 export function same(left: SideChatSnapshot, right: SideChatSnapshot): boolean {
   if (left === right) return true

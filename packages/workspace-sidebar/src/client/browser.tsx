@@ -79,6 +79,12 @@ export interface BrowserInjected {
   /** The side chats dsh-sidenote hides from the shipped browser. */
   sideChats: SideChatSource
   /**
+   * Whether dsh-sidenote is installed. Its menu group and its filtering only
+   * mean something when it is; a deployment without it hides both.
+   * @returns true while dsh-sidenote's client half is loaded.
+   */
+  hasSideChats?(): boolean
+  /**
    * Open one session in the conversation panel.
    * @param sessionId - the session to open.
    */
@@ -348,16 +354,20 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
     }
   }, [query, searchRemote])
 
+  // Without dsh-sidenote there is nothing to hide and no switch worth showing:
+  // a stale `only` in localStorage would otherwise blank the whole list.
+  const sideChatsOn = props.hasSideChats?.() ?? true
+
   const baseGroups = useMemo(
     () => {
-      const side = view.sideChat === 'show'
+      const side = view.sideChat === 'show' || !sideChatsOn
         ? undefined
         : { mode: view.sideChat, ids: sideChats } satisfies SideChatView
       return view.groupBy === 'flat'
         ? buildFlat(sessions, snapshot, hidden, query, view.archivedFilter, side)
         : buildGroups(sessions, snapshot, hidden, query, view.archivedFilter, side, view.orderBy)
     },
-    [sessions, snapshot, hidden, sideChats, query, view.groupBy, view.orderBy, view.archivedFilter, view.sideChat],
+    [sessions, snapshot, hidden, sideChats, sideChatsOn, query, view.groupBy, view.orderBy, view.archivedFilter, view.sideChat],
   )
 
   // A workspace whose directory sits inside another listed workspace becomes
@@ -474,6 +484,7 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
           <ViewOptions
             view={view}
             copy={copy}
+            hasSideChats={sideChatsOn}
             onChange={(next) => {
               setView(next)
               writeView(next)
@@ -824,6 +835,8 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
 interface ViewOptionsProps {
   readonly view: ViewState
   readonly copy: Copy
+  /** The side-chat group only exists when dsh-sidenote is installed. */
+  readonly hasSideChats: boolean
   readonly onChange: (next: ViewState) => void
 }
 
@@ -848,13 +861,16 @@ const ORDER_ID: Record<OrderBy, string> = {
 }
 
 /**
- * Render the presentation menu: grouping, row order, archives, side chats.
- * @param props - current choices, copy, and the change sink.
- * @returns the icon button plus its menu.
+ * Build the presentation menu rows.
+ *
+ * Separated from the component so the side-chat group's presence is testable
+ * without a DOM: the group is the only part that depends on another plugin.
+ * @param copy - the active dictionary.
+ * @param hasSideChats - whether dsh-sidenote is installed.
+ * @returns rows in display order.
  */
-function ViewOptions({ view, copy, onChange }: ViewOptionsProps) {
-  const [open, setOpen] = useState(false)
-  const items: MenuEntry[] = [
+export function viewMenu(copy: Copy, hasSideChats: boolean): MenuEntry[] {
+  return [
     { type: 'label', id: 'group-by', text: copy('viewOptions') },
     { id: 'workspace', label: copy('groupByWorkspace'), icon: <IconFolderCloseRegular size={14} /> },
     { id: 'workspace-tree', label: copy('groupByTree'), icon: <IconWorkspaceTreeOutlineRegular size={14} /> },
@@ -868,12 +884,26 @@ function ViewOptions({ view, copy, onChange }: ViewOptionsProps) {
     { id: 'hide-archived', label: copy('filterHideArchived'), icon: <IconArchiveOutlineRegular size={14} /> },
     { id: 'show-archived', label: copy('filterShowArchived') },
     { id: 'only-archived', label: copy('filterOnlyArchived') },
-    { type: 'separator', id: 'sep-side' },
-    { type: 'label', id: 'side-by', text: copy('sideChatLabel') },
-    { id: 'hide-side', label: copy('sideChatHide'), icon: <IconBranchOutlineRegular size={14} /> },
-    { id: 'show-side', label: copy('sideChatShow') },
-    { id: 'only-side', label: copy('sideChatOnly') },
+    ...(hasSideChats
+      ? [
+          { type: 'separator', id: 'sep-side' } satisfies MenuEntry,
+          { type: 'label', id: 'side-by', text: copy('sideChatLabel') } satisfies MenuEntry,
+          { id: 'hide-side', label: copy('sideChatHide'), icon: <IconBranchOutlineRegular size={14} /> },
+          { id: 'show-side', label: copy('sideChatShow') },
+          { id: 'only-side', label: copy('sideChatOnly') },
+        ]
+      : []),
   ]
+}
+
+/**
+ * Render the presentation menu: grouping, row order, archives, side chats.
+ * @param props - current choices, copy, the side-chat availability, and the change sink.
+ * @returns the icon button plus its menu.
+ */
+function ViewOptions({ view, copy, hasSideChats, onChange }: ViewOptionsProps) {
+  const [open, setOpen] = useState(false)
+  const items = viewMenu(copy, hasSideChats)
   return (
     <Menu
       open={open}
@@ -881,7 +911,12 @@ function ViewOptions({ view, copy, onChange }: ViewOptionsProps) {
       dense
       portal
       items={items}
-      selectedIds={[view.groupBy, ORDER_ID[view.orderBy], ARCHIVED_ID[view.archivedFilter], SIDE_CHAT_ID[view.sideChat]]}
+      selectedIds={[
+        view.groupBy,
+        ORDER_ID[view.orderBy],
+        ARCHIVED_ID[view.archivedFilter],
+        ...(hasSideChats ? [SIDE_CHAT_ID[view.sideChat]] : []),
+      ]}
       onClose={() => setOpen(false)}
       onSelect={(id) => {
         setOpen(false)

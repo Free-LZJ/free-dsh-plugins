@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { readSideChatIds, SIDE_CHATS_KEY, SideChatSource, same } from '../src/client/side-chat.ts'
+import { hasSidenote, readSideChatIds, SIDE_CHATS_KEY, SideChatSource, same } from '../src/client/side-chat.ts'
 
 /** 一个内存版 storage，够用且不碰全局。 */
 function storageOf(initial: Record<string, string> = {}) {
@@ -85,5 +85,20 @@ describe('SideChatSource', () => {
     expect(source.getSnapshot().size).toBe(0)
     off()
     source.dispose()
+  })
+})
+
+describe('hasSidenote', () => {
+  it('认出 settings.section 里 dsh-sidenote 的条目', () => {
+    expect(hasSidenote([{ options: { id: 'other' } }, { options: { id: 'dsh-sidenote' } }])).toBe(true)
+  })
+
+  it('没有那条记录就是没装', () => {
+    expect(hasSidenote([])).toBe(false)
+    expect(hasSidenote([{ options: { id: 'other' } }, { registrant: 'someone-else' }])).toBe(false)
+  })
+
+  it('条目没带 options 也不炸', () => {
+    expect(hasSidenote([{}, { registrant: 'dsh-sidenote' }])).toBe(true)
   })
 })

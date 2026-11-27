@@ -11,7 +11,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { buildFlat, buildGroups, followParents, groupTree, owningParentFolder, watermarkRows } from '../src/client/browser.tsx'
+import { buildFlat, buildGroups, followParents, groupTree, owningParentFolder, viewMenu, watermarkRows } from '../src/client/browser.tsx'
 import type { HiddenSnapshot } from '../src/client/visibility.ts'
 
 /** 两个快照的形参类型，直接从被测函数取，免得依赖某一份契约副本。 */
@@ -431,5 +431,23 @@ describe('侧边对话', () => {
       ids: new Set(['s-side']),
     })
     expect(groups).toEqual([])
+  })
+})
+
+
+describe('展示方式菜单', () => {
+  const copy = ((key: string) => key) as Parameters<typeof viewMenu>[0]
+
+  it('装了侧边对话插件才出现那一组', () => {
+    const ids = viewMenu(copy, true).map(entry => entry.id)
+    expect(ids).toEqual(expect.arrayContaining(['sep-side', 'side-by', 'hide-side', 'show-side', 'only-side']))
+  })
+
+  it('没装就整组不出现，其它选项照旧', () => {
+    const ids = viewMenu(copy, false).map(entry => entry.id)
+    expect(ids).not.toContain('hide-side')
+    expect(ids).not.toContain('only-side')
+    expect(ids).not.toContain('sep-side')
+    expect(ids).toEqual(expect.arrayContaining(['workspace', 'order-manual', 'only-archived']))
   })
 })
