@@ -26,6 +26,7 @@
 | [`@free-lzj/dsh-mail`](packages/mail/README.md) | `0.5.0` | 邮箱面板：读 / 搜 / 标已读 / 星标 / 移动 / 删除（**不发信**）；同时是**邮件 I/O 提供方**（`ctx.mail`）。再带一套**规则分诊**：把新邮件按邮件头 / 正则 / 附件 / 模型判断分流到已读、移动、开会话、脚本、MCP、HTTP，带**命中记录与撤销**——规则状态与界面在工作台，它作为连接器注册自己的条件与动作。装了工作台时它列在工作台里，不再单独占侧边栏 |
 | [`@free-lzj/dsh-worktree`](packages/worktree/README.md) | `0.5.1` | **工作树管理页**：按**仓库**分组列出全部工作树，可配置检出目录（默认 `<仓库>/.agents/worktrees`）、可开关「创建前拉取上游更新」；会话标题栏与空会话首屏各有一个入口，直接在新检出里开会话，也能进入 / 删除已有检出（**任何** Git 已注册的检出都能删，不只是本插件建的那几个）。原检出不动；布局与官方实验 bundle「Git 工作树」一致 |
 | [`@free-lzj/dsh-browser-use`](packages/browser-use/README.md) | `0.1.3` | 用 `@` 提一个**你自己浏览器里已经开着的标签页**，然后让 agent 读它、点它、填它、上传下载、看控制台与网络——不是新开干净窗口，BrowserSkill 的扩展带着你已有的登录态。插件里嵌了整套 BrowserSkill 工具（`bsk_session` / `bsk_page` / `bsk_inspect` / `bsk_interact` / `bsk_tabs` / `bsk_assist`，以 `mcp__browser-skill__*` 暴露）和一个 `browser-use` 技能，装它就不必再装 `browser-skill` 技能；「加一类可 @ 的东西」在 Host 侧只是再写一个 provider
+| [`@free-lzj/dsh-backlog`](packages/backlog/README.md) | `0.1.0` | **跨会话遗留项台账**：会话跑完剩下「要人动手」的事——删临时文件、验收改动、没修的缺陷——agent 用 `backlog_add` / `backlog_list` / `backlog_close` 记下来，人下次在面板里勾完成或丢弃。它与已有机制都不重叠：不是通知（状态轴是「做没做完」而不是「看没看过」）、不是决策任务（往往没有可执行动作）、也不是 `todo_write`（会话结束就失效）。系统提示里注入一段守则，让 agent 自己想起来记 |
 | [`@free-lzj/dsh-workspace-sidebar`](packages/workspace-sidebar/README.md) | `0.2.0` | **接管侧边栏的会话浏览区**：以 `priority: -1` 遮蔽官方的 `sidebar.workspaces`，仍按工作区分组、搜索、折叠、新建与会话行菜单，但**不渲染工作台标记为隐藏的会话与工作区**——工作台派出去的会话因此只留在它自己的「执行体」页。不装时侧边栏照旧由官方渲染 |
 
 每个包的安装步骤、配置字段、面板细节与已知限制都在它自己的 README 里（上表链接）。下面是这些包共有的约定，以及本仓库自身的开发说明。
@@ -134,12 +135,13 @@ pnpm monorepo，`packages/*` 一个目录就是一个包：
 | [`packages/browser-use`](packages/browser-use) | `@free-lzj/dsh-browser-use`（`@` 提及已打开的标签页 + 内嵌 BrowserSkill 全套 MCP 工具与技能） |
 | [`packages/worktree`](packages/worktree) | `@free-lzj/dsh-worktree`（工作树管理：设置 / 按仓库分组 / 新建 / 进入 / 删除） |
 | [`packages/workspace-sidebar`](packages/workspace-sidebar) | `@free-lzj/dsh-workspace-sidebar`（接管侧边栏会话浏览区：按工作区分组 + 隐藏工作台的执行体） |
+| [`packages/backlog`](packages/backlog) | `@free-lzj/dsh-backlog`（跨会话遗留项台账：agent 记，人闭合） |
 
 ```sh
 pnpm install
 pnpm run typecheck   # 每个包，两个半边一起
 pnpm run build       # tsc 出类型 + tsdown 出 lib/index.js（Node 半边）、lib/client.js（浏览器半边）
-pnpm run test        # vitest：131 个 spec 文件 / 1529 个测试（含 1 个 Windows 跳过项）
+pnpm run test        # vitest：158 个 spec 文件 / 1850 个测试（含 1 个 Windows 跳过项）
 ```
 
 先 `build` 再 `test`：产物本身有契约测试（注册 id、`dsh.client` 声明、`exports["./client"]`、浏览器入口没有向 Host 半边取值，以及 `workbench` 的契约产物仍是可被内联的普通模块），没有 `lib/` 时其中一条会显示为 skipped。

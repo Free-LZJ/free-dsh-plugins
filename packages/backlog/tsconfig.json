@@ -1,0 +1,22 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // The browser half renders .tsx; the Host half stays plain TypeScript.
+    "jsx": "react-jsx",
+    "rootDir": ".",
+    // One physical copy of each merged module.
+    //
+    // This package pins the 0.2.x harness pre-release like the workbench does,
+    // and pnpm can link two peer-variant copies of the same version: TypeScript
+    // then refuses to merge `SlotMap` / `LocaleNamespaceMap` across them.
+    //
+    // The workbench contract resolves through node_modules on purpose (the same
+    // arrangement mail uses): its source entry pulls the workbench's whole
+    // compilation unit in, and `rootDir` here is this package.
+    "paths": {
+      "@deepseek-ai/*": ["./node_modules/@deepseek-ai/*"]
+    }
+  },
+  "include": ["src", "tests"]
+}
