@@ -22,6 +22,14 @@ export interface TaskContext {
   readonly event: TaskEvent
   /** 动作模板里的变量（触发器给的，或规则里写死的）。 */
   readonly vars: Readonly<Record<string, string>>
+  /**
+   * 不落盘的那一层：邮件正文、HTML 这类大体积或敏感数据。
+   *
+   * 和图的 `memory` 是同一份——动作节点是图上的节点，它看到的正文必须与上游
+   * `mail.fetch` 写进去的是同一个值。任务落盘时丢弃，所以挂起恢复后为空：
+   * 动作**不得**把它当成可重放的输入（重放读不到，这是有意的）。
+   */
+  readonly memory?: Readonly<Record<string, unknown>>
   /** 正在跑的这格。 */
   readonly node: { readonly id: string; readonly kind: string }
   /** 各连接器挂上来的端口；按需取自己那份。 */

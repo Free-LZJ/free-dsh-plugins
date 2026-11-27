@@ -230,7 +230,11 @@ async function resolvePrompt(
   context: TaskContext,
 ): Promise<{ ok: true; text: string } | { ok: false; outcome: ActionOutcome }> {
   if (spec.instructions !== undefined) {
-    const filled = fillTemplate(spec.instructions, context.vars)
+    // 正文是 `memory` 那一层（不落盘）里的东西，占位符名固定是 `{body}`——它是**保留名**，
+    // 由上游 `mail.fetch` 写进 memory。变量排在后面：规则自己算出来的变量与正文同名时，
+    // 规则说了算，邮件正文不能覆盖 `{issueKey}` 这类结论。
+    const body = typeof context.memory?.['body'] === 'string' ? context.memory['body'] : ''
+    const filled = fillTemplate(spec.instructions, { ...(body === '' ? {} : { body }), ...context.vars })
     if (filled.trim() !== '') return { ok: true, text: filled }
   }
   const fromEvent = context.vars['prompt'] ?? ''

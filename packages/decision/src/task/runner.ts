@@ -520,6 +520,9 @@ export class TaskRunner {
             context.signal,
             { nodeId: spec.id, flowId: context.flowId },
             context.vars,
+            // 正文这一层不落盘，只能顺着这条通道递进去：动作节点要投递的正文
+            // 由上游 `mail.fetch` 写进 `memory`，它不在 `vars` 里。
+            context.memory,
           )
           // `wait` 必须原样上去：它是「派发成功但要等回信」，丢在这一层就变成假完成了。
           const sessionId = outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }
@@ -676,6 +679,7 @@ export class TaskRunner {
     signal?: Readonly<Record<string, unknown>>,
     origin?: { readonly nodeId: string; readonly flowId?: string },
     graphVars?: Readonly<Record<string, unknown>>,
+    memory?: Readonly<Record<string, unknown>>,
   ): Promise<ActionRun> {
     const task = this.deps.store.get(taskId)
     if (task === undefined) return { ok: true, detail: '任务已经不在了' }
@@ -730,7 +734,7 @@ export class TaskRunner {
 
     let outcome: NodeOutcome
     try {
-      outcome = await action.run(spec, this.contextOf(task, ports, nodeId, spec.kind, signal, graphVars))
+      outcome = await action.run(spec, this.contextOf(task, ports, nodeId, spec.kind, signal, graphVars, memory))
     } catch (thrown: unknown) {
       // 契约要求动作不抛（折成失败结果），但真抛了也不能让它悄悄穿过去：这一格的
       // 记账在这一层，抛出去就没有记录了。
@@ -1279,6 +1283,7 @@ export class TaskRunner {
     kind: string,
     signal?: Readonly<Record<string, unknown>>,
     graphVars?: Readonly<Record<string, unknown>>,
+    memory?: Readonly<Record<string, unknown>>,
   ): TaskContext {
     return {
       task,
@@ -1289,6 +1294,7 @@ export class TaskRunner {
       vars: { ...this.varsOf(task), ...(graphVars === undefined ? {} : flattenVars(graphVars)) },
       node: { id: nodeId, kind },
       ports,
+      ...(memory === undefined ? {} : { memory }),
       ...(signal === undefined ? {} : { signal }),
       now: this.deps.now(),
       log: line => this.deps.warn(line),

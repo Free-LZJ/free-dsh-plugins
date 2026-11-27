@@ -24,11 +24,12 @@ import {
   Button, MenuSurface, Tag, useDismissOnOutsidePointer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  ConsoleLayout, ConsoleLogEntry, ConsoleNoticeRecord, ConsoleView, RunningSession,
+  ConsoleLayout, ConsoleLogEntry, ConsoleNoticeRecord, ConsoleView, RunOp, RunRecord, RunningSession,
 } from '../protocol.ts'
 import type { PanelRow } from './registry.ts'
 import { useAnchoredMenu } from './anchor.ts'
 import { FocusPage } from './focus.tsx'
+import { RunsPage } from './runs.tsx'
 import { ViewNav } from './nav.tsx'
 import { RulesView, type TriageSource } from './rules.tsx'
 import { AppsView, ConnectorsView } from './views.tsx'
@@ -37,6 +38,9 @@ import { AttentionQueue } from './attention.tsx'
 import { NoticeDetail, NoticeGroupList, isUnread } from './notice-detail.tsx'
 import type { Translate } from './locales.ts'
 import { CLS } from './styles.ts'
+
+/** 没有台账的部署：选择器永远读到空数组，而不是让整页画不出来。 */
+const noRuns = <S,>(select: (runs: readonly RunRecord[]) => S): S => select([])
 
 /** What opening one panel produced: success, or a reason worth showing. */
 export interface PanelOutcome {
@@ -59,6 +63,16 @@ export interface ShellInjected {
   readonly awaiting: () => number
   /** The sessions working right now, as the Host last refreshed them. */
   readonly running: () => readonly RunningSession[]
+  /**
+   * Selector hook over the execution ledger.
+   *
+   * A hook, not a getter: the ledger changes while the page is open (a session
+   * settles, a call finishes), and every such change arrives as a new Host
+   * snapshot.
+   */
+  readonly useRuns?: <S>(select: (runs: readonly RunRecord[]) => S, equal?: (a: S, b: S) => boolean) => S
+  /** Ask the Host to stop, hide, restore or archive one execution row. */
+  readonly actOnRun?: (id: string, op: RunOp) => Promise<{ ok: boolean; message?: string }>
   /** What automations did on their own, newest first. */
   readonly log: () => readonly ConsoleLogEntry[]
   /** The layout the user saved on the Host. */
@@ -239,6 +253,15 @@ export function ConsoleShell(props: ConsoleShellProps): ReactNode {
             }}
             onTogglePin={props.togglePin}
             setLayout={props.setLayout}
+          />
+        )}
+        {current === 'runs' && (
+          <RunsPage
+            t={t}
+            useRuns={props.useRuns ?? noRuns}
+            {...(props.openSession === undefined ? {} : { openSession: props.openSession })}
+            {...(props.canOpenSession === undefined ? {} : { canOpenSession: props.canOpenSession })}
+            {...(props.actOnRun === undefined ? {} : { actOnRun: props.actOnRun })}
           />
         )}
         {current === 'focus' && <p className={CLS.viewMeta}>{t('viewFocusSwitched')}</p>}

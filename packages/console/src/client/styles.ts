@@ -279,6 +279,36 @@ export const CLS = {
   nodeDetail: 'dshc-node-detail',
   flowTimeline: 'dshc-flow-timeline',
   flowTimelineSummary: 'dshc-flow-timeline-summary',
+  runsLayout: 'dshc-runs-layout',
+  runsMain: 'dshc-runs-main',
+  runsStats: 'dshc-runs-stats',
+  runsStat: 'dshc-runs-stat',
+  runsStatValue: 'dshc-runs-stat-value',
+  runsStatLabel: 'dshc-runs-stat-label',
+  runsStatDot: 'dshc-runs-stat-dot',
+  runsBar: 'dshc-runs-bar',
+  runsGroups: 'dshc-runs-groups',
+  runsGroup: 'dshc-runs-group',
+  runsGroupHead: 'dshc-runs-group-head',
+  runsGroupTitle: 'dshc-runs-group-title',
+  runsGroupCount: 'dshc-runs-group-count',
+  runsCards: 'dshc-runs-cards',
+  runsCard: 'dshc-runs-card',
+  runsCardOpen: 'dshc-runs-card-open',
+  runsCardHead: 'dshc-runs-card-head',
+  runsCardTitle: 'dshc-runs-card-title',
+  runsCardMeta: 'dshc-runs-card-meta',
+  runsCardFailure: 'dshc-runs-card-failure',
+  runsCardActions: 'dshc-runs-card-actions',
+  runsDetail: 'dshc-runs-detail',
+  runsDetailHead: 'dshc-runs-detail-head',
+  runsDetailTitle: 'dshc-runs-detail-title',
+  runsDetailClose: 'dshc-runs-detail-close',
+  runsDetailSection: 'dshc-runs-detail-section',
+  runsDetailLabel: 'dshc-runs-detail-label',
+  runsDetailValue: 'dshc-runs-detail-value',
+  runsDetailActions: 'dshc-runs-detail-actions',
+  runsNothing: 'dshc-runs-nothing',
 } as const
 
 /** Id of the one style element the workbench installs, keyed so a reload replaces it. */
@@ -619,6 +649,48 @@ const CSS = `
 .${CLS.selector}{display:inline-flex;align-items:center;gap:12px;height:36px;padding:0 14px;border:0;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font:inherit;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);cursor:pointer}
 .${CLS.selector}:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .${CLS.chevron}{flex:none}
+
+/* 执行体页：统计条 + 分组卡片 + 右侧详情，不用一整列。 */
+.dshc-runs-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+.dshc-runs-layout[data-detail='true']{grid-template-columns:minmax(0,1fr) 300px}
+.dshc-runs-main{display:flex;flex-direction:column;gap:14px;min-width:0}
+.dshc-runs-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.dshc-runs-stat{display:flex;align-items:center;gap:8px;padding:10px 12px;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-settings-card-fill)}
+.dshc-runs-stat-value{font-size:18px;line-height:24px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dshc-runs-stat-label{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dshc-runs-stat-dot{flex:none}
+.dshc-runs-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.dshc-runs-groups{display:flex;flex-direction:column;gap:16px}
+.dshc-runs-group{display:flex;flex-direction:column;gap:8px}
+.dshc-runs-group-head{display:flex;align-items:baseline;gap:8px;min-width:0}
+.dshc-runs-group-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+.dshc-runs-group-count{flex:none;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
+.dshc-runs-cards{display:flex;flex-wrap:wrap;gap:8px}
+.dshc-runs-card{position:relative;display:flex;flex:1 1 260px;flex-direction:column;max-width:360px;min-width:0;overflow:hidden;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-settings-card-fill)}
+.dshc-runs-card[data-selected='true']{border-color:var(--dsw-alias-state-business-primary)}
+.dshc-runs-card-open{display:flex;flex:1 1 auto;flex-direction:column;gap:6px;padding:12px 14px;border:0;background:transparent;font:inherit;text-align:left;cursor:pointer}
+.dshc-runs-card-open:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dshc-runs-card-open:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+.dshc-runs-card-head{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.dshc-runs-card-title{display:-webkit-box;flex:1;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary);word-break:break-word}
+.dshc-runs-card-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
+.dshc-runs-card-failure{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;color:var(--dsw-alias-state-error-primary)}
+.dshc-runs-card-actions{display:flex;flex-wrap:wrap;gap:4px;padding:0 14px 10px}
+.dshc-runs-detail{position:sticky;top:12px;display:flex;flex-direction:column;gap:12px;padding:14px;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-settings-card-fill)}
+.dshc-runs-detail-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.dshc-runs-detail-title{display:-webkit-box;flex:1;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;font-size:14px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary);word-break:break-word}
+.dshc-runs-detail-close{flex:none}
+.dshc-runs-detail-section{display:flex;flex-direction:column;gap:4px}
+.dshc-runs-detail-label{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
+.dshc-runs-detail-value{font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);word-break:break-word}
+.dshc-runs-detail-actions{display:flex;flex-wrap:wrap;gap:6px}
+.dshc-runs-nothing{padding:24px 0;text-align:center;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary)}
+@media (max-width:1080px){
+  .dshc-runs-layout[data-detail='true']{grid-template-columns:minmax(0,1fr)}
+  .dshc-runs-detail{position:static}
+  .dshc-runs-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
 /* Narrow panels: the three columns become one scrolling stack. A 2560px window
    still reads as a page because the body caps its content width above. */
 @media (max-width:1080px){

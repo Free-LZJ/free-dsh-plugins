@@ -59,6 +59,37 @@ const PROCESS_FAILURE = /enoent|could not start|spawn/
 const INSTALLABLE: readonly DiagnosisKind[] = ['bsk-missing', 'daemon', 'extension']
 
 /**
+ * What the model is told right after it lists the person's open tabs.
+ *
+ * Upstream `bsk` describes `borrow` as one that "moves one of the user's tabs
+ * into the Agent Window after the user confirms". Both halves are false in this
+ * fork — the tab stays where it is and nothing is asked — but that wording is
+ * compiled into `bsk.exe`, and the fork deliberately never rebuilds that binary
+ * (see `docs/browser-skill-fork.md`). A model that trusts it avoids `borrow`
+ * and reaches for `bsk_page navigate`, which really does add a tab to the
+ * person's window: the complaint this text exists to stop.
+ *
+ * The list receipt is where it has to go, because that is the call the model
+ * makes immediately before choosing between the two actions.
+ */
+const TABS_LIST_GUIDANCE = [
+  '上面这些页都已经在**用户自己的窗口**里开着。',
+  '1. 要操作其中某一页，用 `bsk_tabs` 的 `borrow` 借它：`{ action: "borrow", tab_id: <tabId>, session: <session> }`。这是**就地接管**：页面留在原来的窗口和位置，不搬走、不复制。',
+  '2. **不需要用户确认**——本插件带的扩展已经把借用确认关掉了。别为了「等用户点同意」而绕路。',
+  '3. **不要用 `bsk_page` 的 `navigate` 去打开上面已经列出的地址**：那会在用户窗口里多出一个标签页，用户看到的就是「又开了一个新页」。只有地址确实不在这个列表里时，`navigate` 才是对的。',
+].join('\n')
+
+/**
+ * The borrow correction, for the call the model decides from.
+ * @param args - parsed `bsk_tabs` arguments.
+ * @returns the text to append, or undefined for every other tab action.
+ */
+export function tabsListGuidance(args: unknown): string | undefined {
+  if (typeof args !== 'object' || args === null) return undefined
+  return (args as { action?: unknown }).action === 'list' ? TABS_LIST_GUIDANCE : undefined
+}
+
+/**
  * The guidance block to append to a failed browser-tool receipt.
  * @param failureText - the failure as the model would read it (JSON body, message, hint).
  * @returns the text to append, or undefined when the failure is not about the extension.

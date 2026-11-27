@@ -27,7 +27,7 @@ import {
 const DEFAULT_WAIT_MINUTES = 240
 
 /** 转述默认最多带多少字。 */
-const DEFAULT_RELAY_CHARS = 4000
+export const DEFAULT_RELAY_CHARS = 4000
 
 /** 投递方式。 */
 export type DeliverMode = 'steer' | 'followup'
@@ -36,32 +36,35 @@ export type DeliverMode = 'steer' | 'followup'
 const shortId = shortSessionId
 
 /**
- * 把一段话交给一个会话。
+ * 把一段话交给一个会话（不依赖任务上下文的那一半）。
  *
- * `steer` 是「插到最近一步之前」，`followup` 是「排队等它空闲」。宿主没有
- * `steer` 时**退化成 followup 而不是失败**：话还是送到了，只是晚一点。
- * @param context - 动作上下文。
+ * 抽出来是给 agent 工具（`session_interject` / `session_relay`）复用：工具调用
+ * 不属于任何任务链，没有 `TaskContext`，但「怎么投、投不进去怎么退化」必须是同一份，
+ * 否则两处会各自演化出不同的退化语义。
+ * @param sessions - 会话端口。
  * @param target - 目标会话。
  * @param text - 要说的话。
  * @param mode - 想要的方式。
+ * @param source - 消息出处（宿主会校验它的 `kind`）。
  * @returns 实际用了哪种方式。
  */
-async function deliver(context: TaskContext, target: string, text: string, mode: DeliverMode): Promise<DeliverMode> {
-  const sessions = portsOf(context).sessions as DshSessionPort
+export async function deliverVia(
+  sessions: DshSessionPort,
+  target: string,
+  text: string,
+  mode: DeliverMode,
+  source: Readonly<Record<string, unknown>>,
+): Promise<DeliverMode> {
   // 插话那条直接交给 agent（不经过会话端口），消息得在这里造全：宿主只认带
   // `id` 与 `source.kind` 的消息，缺了它写进日志后整条会话读不出来。
-  const source = {
-    plugin: 'console',
-    task: context.task.id,
-    ...(mode === 'steer' ? { steer: true } : { followup: true }),
-  }
+  const full = { ...source, ...(mode === 'steer' ? { steer: true } : { followup: true }) }
   if (mode === 'followup') {
-    await sessions.followup(target, text, source)
+    await sessions.followup(target, text, full)
     return 'followup'
   }
   const agent = await sessions.agent(target)
   if (agent === undefined) throw new Error('会话已经不在了')
-  const message = userMessage(text, source)
+  const message = userMessage(text, full)
   if (agent.steer !== undefined) {
     agent.steer(message)
     return 'steer'
@@ -69,6 +72,21 @@ async function deliver(context: TaskContext, target: string, text: string, mode:
   // 旧宿主只认 followup：退化成排队投递，别把一句话的事报成失败。
   agent.followup(message)
   return 'followup'
+}
+
+/**
+ * 动作里的投递：出处记成「哪个任务投的」。
+ * @param context - 动作上下文。
+ * @param target - 目标会话。
+ * @param text - 要说的话。
+ * @param mode - 想要的方式。
+ * @returns 实际用了哪种方式。
+ */
+async function deliver(context: TaskContext, target: string, text: string, mode: DeliverMode): Promise<DeliverMode> {
+  return await deliverVia(portsOf(context).sessions as DshSessionPort, target, text, mode, {
+    plugin: 'console',
+    task: context.task.id,
+  })
 }
 
 /** 向会话插话的配置。 */
@@ -132,6 +150,53 @@ export interface RelaySpec extends ActionSpecLike {
   readonly maxChars?: number
 }
 
+/** 一次转述要什么。 */
+export interface RelayRequest {
+  readonly from: string
+  readonly to: string
+  readonly prefix?: string
+  readonly maxChars?: number
+}
+
+/** 读出来的转述稿；失败时带上「哪一类」失败，好让任务链区分「重试有用」与「配置不对」。 */
+export type RelayPlan =
+  | { readonly ok: true; readonly from: string; readonly to: string; readonly text: string; readonly chars: number }
+  | { readonly ok: false; readonly reason: string; readonly failure: 'config' | 'transient' }
+
+/**
+ * 读源会话的最后回复并加上前缀（不投递）。
+ *
+ * 用 `readSurface` 而不是 `resolveAgent`：前者读日志、不激活会话，后者会顺手把死会话
+ * 拉起来——转述不该有这个副作用。
+ * @param query - 会话读服务；没有就是「这个部署读不了会话」。
+ * @param request - 从哪、给谁、带多少字。
+ * @returns 要投的话，或为什么读不出来。
+ */
+export async function planRelay(
+  query: SessionQueryLike | undefined,
+  request: RelayRequest,
+): Promise<RelayPlan> {
+  const from = request.from.trim()
+  const to = request.to.trim()
+  if (from === '') return { ok: false, reason: 'session.relay 缺少 from：要写明从哪个会话取结论', failure: 'config' }
+  if (to === '') return { ok: false, reason: 'session.relay 缺少 to：要写明交给哪个会话', failure: 'config' }
+  if (query === undefined) return { ok: false, reason: '这个部署没有会话读服务（sessionQuery），转述不了', failure: 'config' }
+  let text: string | undefined
+  try {
+    const snapshot = await query.readSurface(from)
+    text = lastAssistantText(snapshot.events)
+  } catch (error: unknown) {
+    return { ok: false, reason: `读会话 ${shortId(from)} 失败：${describe(error)}`, failure: 'transient' }
+  }
+  if (text === undefined) return { ok: false, reason: `会话 ${shortId(from)} 还没有回复可转`, failure: 'transient' }
+  const limit = typeof request.maxChars === 'number' && Number.isInteger(request.maxChars) && request.maxChars > 0
+    ? request.maxChars
+    : DEFAULT_RELAY_CHARS
+  const cut = text.length > limit ? `${text.slice(0, limit)}…（原文 ${String(text.length)} 字，已截断）` : text
+  const prefix = request.prefix ?? `来自会话 ${shortId(from)}：`
+  return { ok: true, from, to, text: prefix + cut, chars: cut.length }
+}
+
 /**
  * 把源会话的最后一条回复转给目标会话。
  *
@@ -164,39 +229,23 @@ export const relayAction: ActionNode<RelaySpec, TaskContext> = defineAction({
     maxChars: { type: 'number', label: '最多带多少字', default: DEFAULT_RELAY_CHARS, hint: '超长截断并注明。' },
   },
   async run(spec, context): Promise<ActionOutcome> {
-    const from = spec.from?.trim()
-    const to = spec.to?.trim()
-    if (from === undefined || from === '') return failure('session.relay 缺少 from：要写明从哪个会话取结论', 'config')
-    if (to === undefined || to === '') return failure('session.relay 缺少 to：要写明交给哪个会话', 'config')
-    const query = portsOf(context).sessionQuery
-    if (query === undefined) {
-      return failure('这个部署没有会话读服务（sessionQuery），转述不了', 'config')
-    }
-    let text: string | undefined
+    const plan = await planRelay(portsOf(context).sessionQuery as SessionQueryLike | undefined, {
+      from: spec.from ?? '',
+      to: spec.to ?? '',
+      ...(spec.prefix === undefined ? {} : { prefix: spec.prefix }),
+      ...(spec.maxChars === undefined ? {} : { maxChars: spec.maxChars }),
+    })
+    if (!plan.ok) return failure(plan.reason, plan.failure)
     try {
-      const snapshot = await (query as SessionQueryLike).readSurface(from)
-      text = lastAssistantText(snapshot.events)
-    } catch (error: unknown) {
-      return failure(`读会话 ${shortId(from)} 失败：${describe(error)}`, 'transient')
-    }
-    if (text === undefined) {
-      return failure(`会话 ${shortId(from)} 还没有回复可转`, 'transient')
-    }
-    const limit = typeof spec.maxChars === 'number' && Number.isInteger(spec.maxChars) && spec.maxChars > 0
-      ? spec.maxChars
-      : DEFAULT_RELAY_CHARS
-    const cut = text.length > limit ? `${text.slice(0, limit)}…（原文 ${String(text.length)} 字，已截断）` : text
-    const prefix = spec.prefix ?? `来自会话 ${shortId(from)}：`
-    try {
-      const used = await deliver(context, to, prefix + cut, spec.mode ?? 'followup')
+      const used = await deliver(context, plan.to, plan.text, spec.mode ?? 'followup')
       return {
         ok: true,
-        detail: `已把会话 ${shortId(from)} 的最后回复转给会话 ${shortId(to)}（${String(cut.length)} 字，${used}）`,
-        sessionId: to,
-        data: { from, to, mode: used, chars: cut.length },
+        detail: `已把会话 ${shortId(plan.from)} 的最后回复转给会话 ${shortId(plan.to)}（${String(plan.chars)} 字，${used}）`,
+        sessionId: plan.to,
+        data: { from: plan.from, to: plan.to, mode: used, chars: plan.chars },
       }
     } catch (error: unknown) {
-      return failure(`转给会话 ${shortId(to)} 失败：${describe(error)}`, 'internal')
+      return failure(`转给会话 ${shortId(plan.to)} 失败：${describe(error)}`, 'internal')
     }
   },
 })

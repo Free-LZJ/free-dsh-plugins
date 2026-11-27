@@ -12,7 +12,7 @@ import { Readable, Writable } from 'node:stream'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { isMutationRequest, isSameOrigin, registerRoutes, type RouteHost } from '../src/routes.ts'
-import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH } from '../src/paths.ts'
+import { ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, RUNS_PATH, RUN_ACTION_PATH, STATE_PATH } from '../src/paths.ts'
 import type { ConsoleHost } from '../src/console-host.ts'
 import type { ConsoleState } from '../src/protocol.ts'
 
@@ -75,6 +75,9 @@ const STATE: ConsoleState = {
   currentView: 'board',
   pinned: [],
   running: [],
+  runs: [],
+  hiddenSessionIds: [],
+  hiddenWorkspaceIds: [],
   log: [],
   revision: 1,
 }
@@ -83,7 +86,7 @@ const STATE: ConsoleState = {
 interface Bench {
   routes: Map<string, Handler>
   written: unknown[]
-  saved: { layout: string[]; view: string[]; channels: unknown[]; pinned: unknown[]; cleared: number; activated: number }
+  saved: { layout: string[]; view: string[]; channels: unknown[]; pinned: unknown[]; cleared: number; activated: number; runs: { id: string; op: string }[] }
   host: RouteHost
   detach: () => void
 }
@@ -95,7 +98,7 @@ interface Bench {
 function bench(): Bench {
   const routes = new Map<string, Handler>()
   const written: unknown[] = []
-  const saved = { layout: [] as string[], view: [] as string[], channels: [] as unknown[], pinned: [] as unknown[], cleared: 0, activated: 0 }
+  const saved = { layout: [] as string[], view: [] as string[], channels: [] as unknown[], pinned: [] as unknown[], cleared: 0, activated: 0, runs: [] as { id: string; op: string }[] }
   const openGates: (() => void)[] = []
   const detach = (): void => {
     for (const close of openGates.splice(0)) close()
@@ -110,6 +113,10 @@ function bench(): Bench {
       },
       clearNotices: () => {
         saved.cleared += 1
+      },
+      runAction: (id: string, op: string) => {
+        saved.runs.push({ id, op })
+        return Promise.resolve({ ok: true })
       },
     } as unknown as ConsoleHost,
     state: () => STATE,
@@ -165,9 +172,9 @@ async function call(route: Benchmark, req: IncomingMessage): Promise<RecordedRes
 type Benchmark = Bench
 
 describe('console routes', () => {
-  it('mounts the five paths the page speaks to', () => {
+  it('mounts the paths the page speaks to', () => {
     const { routes } = bench()
-    expect([...routes.keys()].sort()).toEqual([ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, STATE_PATH].sort())
+    expect([...routes.keys()].sort()).toEqual([ACTIVATE_PATH, CONFIG_PATH, EVENTS_PATH, ITEM_PATH, RUNS_PATH, RUN_ACTION_PATH, STATE_PATH].sort())
   })
 
   it('asks the Host to bring the desktop window forward', async () => {
@@ -290,5 +297,57 @@ describe('request guards', () => {
       url: CONFIG_PATH,
       headers: { 'x-dsh-console': '1', 'content-type': 'application/json; charset=utf-8' },
     }))).toBe(true)
+  })
+})
+
+describe('execution routes', () => {
+  it('answers the ledger to a same-origin read', async () => {
+    const route = bench()
+    const res = await call(route, request({ url: RUNS_PATH, headers: { 'sec-fetch-site': 'same-origin' } }))
+    expect(res.status).toBe(200)
+    expect(res.json).toEqual({ runs: [], hiddenSessionIds: [], hiddenWorkspaceIds: [] })
+  })
+
+  it('refuses a ledger read from another site', async () => {
+    const route = bench()
+    const res = await call(route, request({ url: RUNS_PATH, headers: { 'sec-fetch-site': 'cross-site' } }))
+    expect(res.status).toBe(403)
+  })
+
+  it('runs one verb against one row', async () => {
+    const route = bench()
+    const res = await call(route, request({
+      url: RUN_ACTION_PATH,
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-console': '1' },
+      body: JSON.stringify({ id: 'run-1', op: 'stop' }),
+    }))
+    expect(res.status).toBe(200)
+    expect(route.saved.runs).toEqual([{ id: 'run-1', op: 'stop' }])
+  })
+
+  it('refuses an execution action that is not a mutation', async () => {
+    const route = bench()
+    const res = await call(route, request({
+      url: RUN_ACTION_PATH,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'run-1', op: 'stop' }),
+    }))
+    expect(res.status).toBe(403)
+    expect(route.saved.runs).toEqual([])
+  })
+
+  it('refuses an unknown verb and an empty id', async () => {
+    const route = bench()
+    const send = (body: unknown): Promise<RecordedResponse> => call(route, request({
+      url: RUN_ACTION_PATH,
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-console': '1' },
+      body: JSON.stringify(body),
+    }))
+    expect((await send({ id: 'run-1', op: 'burn' })).status).toBe(400)
+    expect((await send({ id: '', op: 'stop' })).status).toBe(400)
+    expect(route.saved.runs).toEqual([])
   })
 })

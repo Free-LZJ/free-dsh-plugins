@@ -2,8 +2,63 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    // The browser half renders `.tsx`; the Host half stays plain TypeScript.
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    "paths": {
+      "@free-lzj/dsh-decision": [
+        "../../packages/decision/src/index.ts"
+      ],
+      "@free-lzj/dsh-console/contract": [
+        "./src/client/contract-entry.ts"
+      ],
+      "@deepseek-ai/cordis": [
+        "./node_modules/@deepseek-ai/cordis"
+      ],
+      "@deepseek-ai/cordis-plugin-loader": [
+        "./node_modules/@deepseek-ai/cordis-plugin-loader"
+      ],
+      "@deepseek-ai/dsh-client-locale": [
+        "./node_modules/@deepseek-ai/dsh-client-locale"
+      ],
+      "@deepseek-ai/dsh-client-store": [
+        "./node_modules/@deepseek-ai/dsh-client-store"
+      ],
+      "@deepseek-ai/dsh-client-ui-layout": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-layout"
+      ],
+      "@deepseek-ai/dsh-client-ui-primitives": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-primitives"
+      ],
+      "@deepseek-ai/dsh-client-ui-renderer": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-renderer"
+      ],
+      "@deepseek-ai/dsh-client-ui-session": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-session"
+      ],
+      "@deepseek-ai/dsh-client-ui-settings": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "@deepseek-ai/dsh-client-ui-sidebar": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "@deepseek-ai/dsh-client-ui-slots": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "@deepseek-ai/dsh-client-ui-workspace": [
+        "./node_modules/@deepseek-ai/dsh-client-ui-workspace"
+      ],
+      "@deepseek-ai/dsh-host-webserver": [
+        "./node_modules/@deepseek-ai/dsh-host-webserver"
+      ],
+      "@deepseek-ai/dsh-tools": [
+        "./node_modules/@deepseek-ai/dsh-tools"
+      ],
+      "@deepseek-ai/schemastery": [
+        "./node_modules/@deepseek-ai/schemastery"
+      ]
+    }
   },
-  "include": ["src", "tests"]
+  "include": [
+    "src",
+    "tests"
+  ]
 }

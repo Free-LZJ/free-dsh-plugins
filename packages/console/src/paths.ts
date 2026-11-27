@@ -37,6 +37,17 @@ export const EVENTS_PATH = `${ROUTE_PREFIX}/events`
  */
 export const ACTIVATE_PATH = `${ROUTE_PREFIX}/activate`
 
+/**
+ * 执行体列表。
+ *
+ * 与 `/state` 分开：状态是首页每次刷新都要的整屏数据，执行体台账可以长到五百行，
+ * 只在该页打开时读一次，不必挤进首屏。
+ */
+export const RUNS_PATH = `${ROUTE_PREFIX}/runs`
+
+/** 对一行执行体做动作：停止、从侧边栏隐藏/放回。 */
+export const RUN_ACTION_PATH = `${ROUTE_PREFIX}/run`
+
 /** The board's full state: cards, sessions, connectors, routing version. */
 export const WORKBENCH_STATE_PATH = `${ROUTE_PREFIX}/workbench/state`
 

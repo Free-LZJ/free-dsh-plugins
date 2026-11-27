@@ -75,6 +75,7 @@ function taskContext(input: {
   readonly ports: Readonly<Record<string, unknown>>
   readonly vars?: Readonly<Record<string, string>>
   readonly signal?: Readonly<Record<string, unknown>>
+  readonly memory?: Readonly<Record<string, unknown>>
 }): TaskContext {
   return {
     task: {
@@ -96,6 +97,7 @@ function taskContext(input: {
     node: { id: 'node-1', kind: 'session' },
     ports: input.ports,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
+    ...(input.memory === undefined ? {} : { memory: input.memory }),
     now: new Date('2026-11-10T00:00:00.000Z'),
     log: () => undefined,
   }
@@ -207,6 +209,55 @@ describe('session 动作', () => {
     const delivered = calls.find(call => call.startsWith('followup:')) ?? ''
     expect(delivered).toContain('修 PROJ-229782，第 5 轮')
     expect(delivered).not.toContain('{issueKey}')
+  })
+
+  it('邮件正文以 {body} 填进提示词：派单会话不必再去翻邮件', async () => {
+    // 正文只活在图的 memory 里（persist: false），动作层以前根本拿不到它，
+    // 派单提示词只能说「去读那封邮件」。现在规则写 {body} 就能把它带进去。
+    const calls: string[] = []
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
+    const outcome = await sessionAction.run(
+      { kind: 'session', workspace: cwd, awaitSession: 'none', instructions: '单号 {issueKey}\n邮件原文：\n{body}' },
+      taskContext({
+        ports: { sessions: port },
+        vars: { issueKey: 'PROJ-231325' },
+        memory: { body: '姚丽萍 分配了一个问题（正文里写着 {issueKey}）' },
+      }),
+    )
+    expect(outcome).toMatchObject({ ok: true })
+    const delivered = calls.find(call => call.startsWith('followup:')) ?? ''
+    expect(delivered).toContain('单号 PROJ-231325')
+    expect(delivered).toContain('邮件原文：')
+    expect(delivered).toContain('姚丽萍 分配了一个问题')
+    // 正文里的占位符原样保留：替换是一次性的，不拿正文再展开一遍。
+    expect(delivered).toContain('（正文里写着 {issueKey}）')
+  })
+
+  it('上游变量优先于正文：正文不能冒充规则变量', async () => {
+    const calls: string[] = []
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
+    await sessionAction.run(
+      { kind: 'session', workspace: cwd, awaitSession: 'none', instructions: '只修 {issueKey}' },
+      taskContext({ ports: { sessions: port }, vars: { issueKey: 'PROJ-229782' }, memory: { issueKey: 'PROJ-000000' } }),
+    )
+    const delivered = calls.find(call => call.startsWith('followup:')) ?? ''
+    expect(delivered).toContain('只修 PROJ-229782')
+    expect(delivered).not.toContain('PROJ-000000')
+  })
+
+  it('没有正文时 {body} 只是空着，不留一个花括号给别人看', async () => {
+    const calls: string[] = []
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
+    await sessionAction.run(
+      { kind: 'session', workspace: cwd, awaitSession: 'none', instructions: '背景：{body}' },
+      taskContext({ ports: { sessions: port } }),
+    )
+    const delivered = calls.find(call => call.startsWith('followup:')) ?? ''
+    expect(delivered).toContain('背景：')
+    expect(delivered).not.toContain('{body}')
   })
 
   it('事件带来的正文不填模板：写信的人不该能改我们的提示词', async () => {

@@ -12,6 +12,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
+import type { RunLedger } from '../runs/ledger.ts'
+import { titleFromPath } from '../runs/describe.ts'
 import type { ActionOutcome, ActionSpecLike, FailureKind, SessionPort, TaskConnector, TaskContext } from '@free-lzj/dsh-decision'
 
 /** 会话服务里本插件用得到的那部分。 */
@@ -55,6 +57,8 @@ export interface WorkspaceRegistryLike {
 
 /** 一个工作区。 */
 export interface WorkspaceLike {
+  /** Host 给的工作区 id；旧实现没有这个字段时只是账上少一个 id。 */
+  readonly workspaceId?: string
   readonly title?: string
   attachSession(sessionId: string): Promise<void>
 }
@@ -264,6 +268,8 @@ export interface DshPorts {
   readonly llm?: LlmLike
   /** 会话读服务；转述（session.relay）要它，没有就只能说「这个部署读不了会话」。 */
   readonly sessionQuery?: SessionQueryLike
+  /** 执行体台账；没有台账时动作照跑，只是界面里看不到这一行。 */
+  readonly runs?: RunLedger
   readonly [key: string]: unknown
 }
 
@@ -310,7 +316,12 @@ export interface DshSessionPort extends SessionPort {
  * @param log - 一句日志出口。
  * @returns 会话端口。
  */
-export function createDshSessionPort(ctx: ServiceLookup, log: (line: string) => void): DshSessionPort {
+export function createDshSessionPort(
+  ctx: ServiceLookup,
+  log: (line: string) => void,
+  runs?: RunLedger,
+  options: { readonly hidden?: () => boolean; readonly workspace?: () => string | undefined } = {},
+): DshSessionPort {
   const controller = (): SessionControllerLike | undefined =>
     ctx.get('sessionController') as SessionControllerLike | undefined
   const registry = (): WorkspaceRegistryLike | undefined =>
@@ -323,15 +334,22 @@ export function createDshSessionPort(ctx: ServiceLookup, log: (line: string) => 
   const bornAt = new Map<string, number>()
   /** 见过它 running 的会话：之后再看到 idle 才算真的干完了。 */
   const sawRunning = new Set<string>()
+  /** 会话 → 台账行：改名、挂工作区、落定状态都要回到同一行。 */
+  const runOf = new Map<string, string>()
 
   /** 把一个会话挂到它 cwd 对应的工作区；失败只说一句。 */
   const attach = async (cwd: string, sessionId: string): Promise<void> => {
     const table = registry()
     if (table === undefined) return
+    // 与 open_session 端口同一条纪律：会话在自己目录里跑，归属可以是工作台自己的工作区。
+    const home = options.workspace?.()?.trim()
+    const target = home === undefined || home === '' ? cwd : home
     try {
-      const existing = await table.resolveByPath(cwd).catch(() => undefined)
-      const workspace = existing ?? await table.create(cwd)
+      const existing = await table.resolveByPath(target).catch(() => undefined)
+      const workspace = existing ?? await table.create(target)
       await workspace.attachSession(sessionId)
+      const row = runOf.get(sessionId)
+      if (row !== undefined) runs?.settle(row, { workspace: String(workspace.workspaceId) })
     } catch (error: unknown) {
       // 截头 8 位只剩 `session-`，日志里看不出是哪个会话；留前缀 + id 前 8 位。
       log(`会话 ${sessionId.slice(0, 16)} 没能登记到工作区 ${cwd}：${describe(error)}`)
@@ -351,6 +369,16 @@ export function createDshSessionPort(ctx: ServiceLookup, log: (line: string) => 
       const created_ = await service.create(request)
       created.add(created_.sessionId)
       bornAt.set(created_.sessionId, Date.now())
+      const entry = runs?.record({
+        kind: 'session',
+        title: titleFromPath(request.cwd),
+        sessionId: created_.sessionId,
+        cwd: request.cwd,
+        // 工作台起的会话默认不进侧边栏：它们的家是执行体页。
+        ...(options.hidden?.() === false ? {} : { hidden: true }),
+        origin: { source: 'session' },
+      })
+      if (entry !== undefined) runOf.set(created_.sessionId, entry.id)
       return { sessionId: created_.sessionId }
     },
 
@@ -363,11 +391,13 @@ export function createDshSessionPort(ctx: ServiceLookup, log: (line: string) => 
       if (service === undefined) throw new Error('这个部署没有会话服务（sessionController）')
       if (service.rename !== undefined) {
         await service.rename({ sessionId, title })
-        return
+      } else {
+        const resolved = await service.resolveAgent(sessionId)
+        if ('error' in resolved) throw new Error(`会话 ${sessionId} 不可用`)
+        resolved.agent.session?.append?.('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
       }
-      const resolved = await service.resolveAgent(sessionId)
-      if ('error' in resolved) throw new Error(`会话 ${sessionId} 不可用`)
-      resolved.agent.session?.append?.('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
+      const row = runOf.get(sessionId)
+      if (row !== undefined) runs?.settle(row, { title })
     },
 
     setPermission() {
@@ -529,9 +559,14 @@ export function toolsPortOf(service: unknown): ToolsLike | undefined {
  * @param log - 一句日志出口。
  * @returns 端口袋子（属性是 getter）。
  */
-export function createDshPorts(ctx: ServiceLookup, log: (line: string) => void): DshPorts {
+export function createDshPorts(
+  ctx: ServiceLookup,
+  log: (line: string) => void,
+  runs?: RunLedger,
+  options: { readonly hidden?: () => boolean; readonly workspace?: () => string | undefined } = {},
+): DshPorts {
   const ports: Record<string, unknown> = {
-    sessions: createDshSessionPort(ctx, log),
+    sessions: createDshSessionPort(ctx, log, runs, options),
     fetch: globalThis.fetch.bind(globalThis),
   }
   const lazy = (name: string, read: () => unknown): void => {
@@ -542,6 +577,8 @@ export function createDshPorts(ctx: ServiceLookup, log: (line: string) => void):
   lazy('llm', () => ctx.get('llm'))
   lazy('sessionQuery', () => ctx.get('sessionQuery'))
   lazy('console', () => ctx.get('console'))
+  // 台账是同步的：动作拿到它就立刻能记一行，不必再等一个异步服务。
+  if (runs !== undefined) ports.runs = runs
   return ports as DshPorts
 }
 

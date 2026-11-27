@@ -36,6 +36,7 @@ import type {
 } from './protocol.ts'
 import { emptyPrefs, readPrefs, readRecords, writePrefs, writeRecords, type ConsolePrefs, type ConsoleRecords } from './store.ts'
 import type { WorkbenchSessionPort } from './workbench/session-port.ts'
+import type { RunLedger } from './runs/ledger.ts'
 
 /** The most notices kept for one browser session. */
 export const NOTICE_LIMIT = 50
@@ -183,6 +184,9 @@ export class ConsoleHost extends Service {
    */
   private running: readonly RunningSession[] = []
   private runningTimer: NodeJS.Timeout | undefined
+  /** 执行体台账；没接上时页面只显示 unning。 */
+  private runLedger: RunLedger | undefined
+  private runsUnsubscribe: (() => void) | undefined
   /** 下一次「snooze 到点」的唤醒；到点把条目放回队列。 */
   private snoozeTimer: NodeJS.Timeout | undefined
   /** 自动化日志，最新在前，长度封顶 {@link LOG_LIMIT}。 */
@@ -226,6 +230,7 @@ export class ConsoleHost extends Service {
     this.ctx.effect(() => () => {
       if (this.runningTimer !== undefined) clearInterval(this.runningTimer)
       if (this.snoozeTimer !== undefined) clearTimeout(this.snoozeTimer)
+      this.runsUnsubscribe?.()
       return this.writing
     }, 'console: stop the running and snooze timers')
   }
@@ -560,6 +565,78 @@ export class ConsoleHost extends Service {
     return this.sessionPort
   }
 
+  /**
+   * Attach the execution ledger.
+   *
+   * The ledger owns its own file and writes on its own schedule; the host only needs
+   * to know when a row moved so the page (and the sidebar plugin reading
+   * `hiddenSessionIds`) sees the change without polling.
+   * @param ledger - the run ledger this workbench writes to.
+   */
+  attachRuns(ledger: RunLedger): void {
+    this.runLedger = ledger
+    this.runsUnsubscribe = ledger.subscribe(() => { this.bump() })
+  }
+
+  /** @returns the execution ledger, or undefined before mount. */
+  get runs(): RunLedger | undefined {
+    return this.runLedger
+  }
+
+  /**
+   * 对一行执行体做一件事。
+   *
+   * 四个动词对应界面上那一排按钮，它们各自落到哪个宿主服务不一样（停止走会话控制器、
+   * 归档走工作区表、隐藏只改台账），所以集中在这里而不是散在路由里：路由只做 HTTP。
+   * 「这一行已经不在了」是正常竞态（另一个标签页刚清过），回一句人话而不是 500。
+   * @param id - 台账行 id。
+   * @param op - 要做的动作。
+   * @returns 成功，或一句能显示的拒绝原因。
+   */
+  async runAction(id: string, op: 'stop' | 'hide' | 'show' | 'archive'): Promise<{ ok: boolean; message?: string }> {
+    const ledger = this.runLedger
+    if (ledger === undefined) return { ok: false, message: '这个部署没有执行体台账' }
+    const row = ledger.list().find((run) => run.id === id)
+    if (row === undefined) return { ok: false, message: '这一行已经不在了' }
+    // 隐藏只改台账：会话照跑，侧边栏按 hiddenSessionIds 把它略过。
+    if (op === 'hide' || op === 'show') {
+      ledger.settle(id, { hidden: op === 'hide' })
+      return { ok: true }
+    }
+    if (row.sessionId === undefined) {
+      if (op === 'stop') {
+        ledger.settle(id, { state: 'stopped' })
+        return { ok: true }
+      }
+      return { ok: false, message: '这一行没有会话可归档' }
+    }
+    if (op === 'stop') {
+      const controller = this.ctx.get('sessionController') as
+        | { cancel?(request: { readonly sessionId: string }): Promise<unknown> }
+        | undefined
+      if (controller?.cancel === undefined) return { ok: false, message: '这个部署不能中止会话' }
+      try {
+        await controller.cancel({ sessionId: row.sessionId })
+      } catch (error: unknown) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error) }
+      }
+      ledger.settle(id, { state: 'stopped' })
+      return { ok: true }
+    }
+    const registry = this.ctx.get('workspaceRegistry') as
+      | { archiveSession?(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<unknown> }
+      | undefined
+    if (registry?.archiveSession === undefined) return { ok: false, message: '这个部署不能归档会话' }
+    try {
+      await registry.archiveSession(row.sessionId, { stopActivity: true })
+    } catch (error: unknown) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    // 归档的会话本来就不在侧边栏；账上标一下，界面才知道它是「已归档」而不是「跑完了」。
+    ledger.settle(id, { state: 'stopped', hidden: true })
+    return { ok: true }
+  }
+
 
   /**
    * 这条会话属于哪条链路。
@@ -605,6 +682,9 @@ export class ConsoleHost extends Service {
       currentView: this.prefs.currentView ?? DEFAULT_VIEW,
       pinned: this.prefs.pinned,
       running: this.running,
+      runs: this.runLedger?.list() ?? [],
+      hiddenSessionIds: this.runLedger?.hiddenSessionIds() ?? [],
+      hiddenWorkspaceIds: this.runLedger?.hiddenWorkspaceIds() ?? [],
       log: this.logEntries,
       revision: this.revision,
     }

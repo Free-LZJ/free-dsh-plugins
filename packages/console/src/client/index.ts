@@ -33,7 +33,7 @@ import { createElement } from 'react'
 import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   CONSOLE_FOCUS_PANEL_ID, CONSOLE_PANEL_ID, type ConsoleLayout,
-  type ConsoleNoticeRecord, type ConsoleView, type WorkbenchState,
+  type ConsoleNoticeRecord, type ConsoleView, type RunOp, type RunRecord, type WorkbenchState,
 } from '../protocol.ts'
 import type { ConsoleClientService, ConsolePanelDescriptor } from './contract.ts'
 import { bindSelector, link } from './link.ts'
@@ -160,6 +160,11 @@ export function apply(ctx: ClientContext): void {
     subscribe: (fn: () => void) => link.subscribe(fn),
   }
   const useNotices = bindSelector<readonly ConsoleNoticeRecord[]>(notices)
+  const runs = {
+    getSnapshot: (): readonly RunRecord[] => link.getSnapshot()?.runs ?? [],
+    subscribe: (fn: () => void) => link.subscribe(fn),
+  }
+  const useRuns = bindSelector<readonly RunRecord[]>(runs)
   // 看板数据面只有读：写动作全在 boardFace 上，按任务 id 一个一个来。
   const workbenchFace: WorkbenchFace = {
     useBoard,
@@ -403,6 +408,7 @@ export function apply(ctx: ClientContext): void {
     t,
     useRows,
     useNotices,
+    useRuns,
     awaiting: () => link.getSnapshot()?.awaiting ?? 0,
     running: () => link.getSnapshot()?.running ?? [],
     log: () => link.getSnapshot()?.log ?? [],
@@ -418,6 +424,7 @@ export function apply(ctx: ClientContext): void {
     },
     actOnItem: (id: string, actionId: string) => link.actOnItem({ op: 'act', id, actionId }),
     dismissItem: (id: string) => link.actOnItem({ op: 'dismiss', id }),
+    actOnRun: (id: string, op: RunOp) => link.runAction({ id, op }),
     markSeen: (id: string) => link.markSeen(id),
     markAllSeen: () => link.markAllSeen(),
     openNotice,

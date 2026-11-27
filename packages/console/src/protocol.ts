@@ -15,6 +15,10 @@
  * @module @free-lzj/dsh-console/protocol
  */
 
+import type { RunRecord } from './runs/types.ts'
+
+export type { RunRecord }
+
 /** How stern a notice is; channels and the notification centre style it alike. */
 export type NoticeTone = 'info' | 'success' | 'warn' | 'error'
 
@@ -160,10 +164,10 @@ export const CONSOLE_LAYOUTS: readonly ConsoleLayout[] = ['grid', 'list', 'compa
  * shows what wants an answer are two different questions. They used to share
  * one page, so the queue crowded the board and the board buried the queue.
  */
-export type ConsoleView = 'board' | 'notify' | 'rules' | 'focus' | 'connectors' | 'apps'
+export type ConsoleView = 'board' | 'notify' | 'runs' | 'rules' | 'focus' | 'connectors' | 'apps'
 
 /** The six views, in navigation order. */
-export const CONSOLE_VIEWS: readonly ConsoleView[] = ['board', 'notify', 'rules', 'focus', 'connectors', 'apps']
+export const CONSOLE_VIEWS: readonly ConsoleView[] = ['board', 'notify', 'runs', 'rules', 'focus', 'connectors', 'apps']
 
 /**
  * One thing an automation did on its own.
@@ -222,6 +226,19 @@ export interface ConsoleState {
    * simply reports none.
    */
   readonly running: readonly RunningSession[]
+  /**
+   * Every execution the workbench started, newest first.
+   *
+   * A run outlives its page view: sessions, one-off model calls and preset-driven
+   * agents share this list so the workbench can show what it launched even after a
+   * session's transcript scrolls away. Carried in the state for the same reason as
+   * `running` — one picture across tabs.
+   */
+  readonly runs: readonly RunRecord[]
+  /** Session ids the sidebar must leave out; consumed by the sidebar plugin. */
+  readonly hiddenSessionIds: readonly string[]
+  /** Workspace ids the sidebar must leave out. */
+  readonly hiddenWorkspaceIds: readonly string[]
   /** What automations did on their own, newest first, capped. */
   readonly log: readonly ConsoleLogEntry[]
   readonly revision: number
@@ -234,6 +251,25 @@ export const BUILTIN_CHANNELS = ['desktop', 'inapp', 'sound'] as const
 export const CONSOLE_SERVICE = 'console'
 
 /** Main-panel key (and sidebar entry id) the workbench shell occupies. */
+/**
+ * 对一行执行体可以做的动作。
+ *
+ * 放在 protocol 而不是 routes：Host 侧的路由与浏览器半边都要用它，而浏览器半边
+ * 不该 import Host 的运行时代码。
+ */
+export type RunOp = 'stop' | 'hide' | 'show' | 'archive'
+
+/**
+ * 一个执行体的三种形态。
+ *
+ * 与 `runs/types.ts` 里的 `RunKind` 是同一条枚举，这里再声明一次是为了让浏览器
+ * 半边只依赖 protocol，不必摸到 Host 的台账模块。
+ */
+export type RunKindView = 'session' | 'llm' | 'agent'
+
+/** 执行体在界面上的一行状态。 */
+export type RunStateView = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
+
 export const CONSOLE_PANEL_ID = 'console'
 
 /**

@@ -174,14 +174,17 @@ ctx.console?.log({
 - `ok: false` 表示「试过但失败了」，日志里标成警告色——日志不能读起来像成功。
 - 它不是审计台账：完整历史留在做事的那个插件里（例如邮件插件自己的命中记录）。
 
-### 7. agent 可调用的两个工具
+### 7. agent 可调用的五个工具
 
-除了插件之间调的 `ctx.console`，Host 半边还给**会话里的 agent** 注册了两个工具（走 `ctx.tools`，同样按可选依赖处理）：
+除了插件之间调的 `ctx.console`，Host 半边还给**会话里的 agent** 注册了五个工具（走 `ctx.tools`，同样按可选依赖处理）：
 
 | 工具 | 用途 | 关键约束 |
 |---|---|---|
 | `console_notify` | 让 agent 主动推一条通知（桌面通知 + 通知中心 + 提示音） | 不阻塞、不等人回答；需要人做决定时仍然要在对话里问 |
 | `open_session` | 在一个已存在的工作目录里新建工作区并开会话，把 `prompt` 作为第一条消息投递进去 | `cwd` 必须是**已存在**的绝对路径；本工具不建目录；**只服务交互场景**（人要开一个会话），不制造看板任务 |
+| `session_list` | 列出正在跑与最近动过的会话（`match` 按标题/目录模糊过滤，`withinMinutes` 默认 1440） | 只读；运行中的排前面，同 id 只出现一次 |
+| `session_interject` | 往一个正在跑的会话里插一句话（默认 `steer` 改方向，也可 `followup` 排队） | 不能给自己插话；会话已经不在了会报错，不会静默失败 |
+| `session_relay` | 把某个会话的**最后一条回复**转述给另一个会话（可加前缀、可截断） | 源会话还没有回复时明确失败（transient），不转一段空的过去 |
 
 `open_session` 解决的是「活要落在某个具体仓库里干」：会话的工作目录在创建那一刻就定了，所以想在读完工单 / 读完邮件之后再决定去哪个仓库，只能让当前会话用这个工具开下一跳。顺序与邮件插件的会话动作一致——先通过工作台的会话端口 `createSession({cwd, agentPreset?})` 建出会话，再 `rename` 起名，最后 `followup` 投递第一条消息。这个端口在本机由 `sessionController` 实现（2026-10-30 实测：`create` / `resolveAgent` / `rename` / `followup` 在 Host 侧可用；`agents.createSession` 不存在）；宿主没有该服务时工具报「这个部署没有提供建会话的能力」，不会建出半成品会话。
 
@@ -189,7 +192,11 @@ ctx.console?.log({
 
 **会话归它派生自的那条任务，不自己开一条。** 调用它的会话如果挂在某条任务链上，工具只在那条链上补一格 `session` 节点（会话 id、标题、工作目录），没有归属任务就什么都不挂——以前它会给每次派单发一条 `console.tool.invoked`、看板上凭空多出一张卡，那条路已经删了。事件流要开会话，用连接器的 `session` 动作（它还能挂起等会话跑完），不要靠工具。
 
-缺 `tools` 时不注册（只记一行日志）；缺会话端口（`sessionController`，旧版宿主）时 `open_session` 报一句能读的原因。
+这三个会话工具解决的是同一个问题：**同一件事不要开两条链**。派单最贵的错不是漏派，而是同一张工单被两个人各派一次——两条会话在同一个仓库里互相踩，比没派还麻烦。所以派单会话有义务先 `session_list` 查一眼：已经有人在做的，用 `session_interject` 把新信息插进去就够了；只是相关的，用 `session_relay` 把它的结论取来当背景。什么时候该插话、什么时候该新开，由会话里的 agent 按提示词判断（见 `packages/mail/defaults/basic.yml` 与工单工作流里的 `instructions`），不是硬编码的控制流。
+
+`session.wait` **没有**做成工具：工具是同步的请求-响应，而「等某个会话干完」是任务链的挂起语义，走连接器的 `session` 动作（它能把任务挂起再被探针唤醒），塞进工具只会卡住调用方的这一轮。
+
+缺 `tools` 时不注册（只记一行日志）；缺会话端口（`sessionController`，旧版宿主）时 `open_session` / `session_interject` / `session_relay` 报一句能读的原因。
 
 ### 8. 内置 DSH 动作连接器与能力总览
 
@@ -202,6 +209,24 @@ ctx.console?.log({
 动作记录里的 `plugin` 是 `console`：看板把「谁派的这一格」记成工作台自己，不是某个外部插件。
 
 装配在 `src/index.ts` 的 `apply` 里：先取 `lookup = { get: name => ctx.get(name) }`，用它建 `createDshPorts(lookup, log)`（会话 / 投递 / 通知等宿主端口），再 `decision.register(createDshConnector(lookup, { log, ports }))` 与 `decision.registerProbe(customWaitProbe(ports))`，两者都套在 `ctx.effect` 里，工作台被禁用时一起撤掉。缺某个宿主服务（例如旧版没有 `sessionController`）不会阻止注册：那个动作在目录里标「本部署没有」，真调用时才报一句能读的原因。
+
+### 9. 执行体台账：谁在替工作台干活
+
+工作台派单（`open_session` 工具与会话动作）、调一次模型（`llm` 动作）、起一个自定义 agent，都会在**执行体**页留一行。一行不是「一个会话」——它有 `kind`：
+
+| kind | 什么时候出现 | 有 `sessionId` 吗 |
+|---|---|---|
+| `session` | 工作台建的会话（`open_session` 工具、连接器的 `session` 动作） | 有 |
+| `llm` | `llm` 动作发起的一次模型调用（邮件分诊这类「只想问一句」的场景） | 没有 |
+| `agent` | 交给某个 agent preset 干的一轮活 | 有 |
+
+每行带 `state`（`running` / `waiting` / `done` / `failed` / `stopped`，看的是「在思考 / 等输入 / 干完了 / 挂了 / 被停了」，不是进程在不在）、`origin`（`taskId` / `ruleId` / `flowId` / `nodeId`，即它是哪条规则、哪个任务、哪张图的哪个节点派出来的）与失败原因。
+
+页面上是统计条 + 两个 `SegmentedControl`（类别 / 时间窗）+ **按归属分组的卡片网格**（未归属的归到「工作台直接发起」）+ 右侧固定详情：点开一张卡看归属、时间、会话、「打开会话 / 停止 / 隐藏 / 归档」。失败原因直接印在卡片上，不用点开才看得见。
+
+台账落在 `$DSH_HOME/dsh-console/runs.json`（`0600`、临时文件 + `rename`），最多 500 行，超出按时间挤掉最旧的；读到旧格式（裸数组、没有 `version`）会被迁移函数接住，不改历史行的语义。
+
+**隐藏**：工作台建的会话默认记 `hidden`，装了 [`@free-lzj/dsh-workspace-sidebar`](https://github.com/Free-LZJ/free-dsh-plugins/tree/main/packages/workspace-sidebar) 时它们从侧边栏消失、只出现在执行体页；没装那个包时侧边栏仍是官方渲染，会话照旧出现。隐藏是**视图过滤**，不是归档：会话照常跑，也照常能在这里点开。
 
 ## 安装
 
@@ -237,6 +262,8 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 |---|---|---|---|
 | `channels` | `('desktop' \| 'inapp' \| 'sound')[]` | 全部三个 | 通知走哪些渠道。设置 → 通用 → **通知** 里多选；选中的结果记在偏好里，这一行只是**新装的默认值** |
 | `layout` | `'grid' \| 'list' \| 'compact'` | `grid` | 首页布局。首页右上角切换；同上，这一行是默认值 |
+| `hideWorkbenchSessions` | `boolean` | `true` | 工作台建的会话是否从侧边栏隐藏（需要装 `@free-lzj/dsh-workspace-sidebar`；没装时这一行无效，侧边栏仍是官方渲染） |
+| `runsWorkspace` | `string` | `<DSH_HOME>/dsh-console/runs` | 工作台建的会话**归属**到哪个工作区。会话本身仍在派单要求的目录里跑，只是侧边栏与执行体页把它挂到这个工作区下；留空即用默认目录 |
 
 看板**没有**连接器、分类器、执行器之类的配置：它们归连接器自己（`ctx.console.tasks`），工作台不用一行 YAML 去开关别人包里的实现。看板上有哪些连接器、能用哪些动作，取决于装了什么：`dsh` 是**内置**的，邮件域动作来自 `@free-lzj/dsh-mail`（另装），第三方包还能再注册自己的。
 
@@ -249,6 +276,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 - **页头 + 视图导航**：页头左侧页面标题 16/24、字重 500，右侧是通知按钮；导航条 1:1 复刻对话页页签——`gap: 36px`、13/16 字重 500、tertiary，选中项用 `--dsw-alias-state-business-primary` + 2px 底条，底部一条 0.5px 发丝线（`--dsw-alias-border-l3`）。导航是 `Button` + `aria-current="page"`，不声明 `role="tablist"`（那是 `ui-primitives` 的语义）。页头、导航与内容区共用同一层 `bg-layer-1`，整页读起来是一张纸，不是「页头透壁纸、内容区实底」的色带。
 - **看板**：状态条与三列卡片，卡片用 DSH 的设置卡片材质（R20 + `--dsw-alias-settings-card-fill` / `--dsw-alias-settings-card-stroke`）；状态永远带文字，不只靠色点。三列等高于看板可用高度，卡片多了各自滚动；<1080px 时降为单列。
 - **应用**：已接入的插件卡片。标题 14/20 字重 500、说明 12/18 tertiary；卡片末尾的「⋯」`Menu` 里是**置顶 / 取消置顶**。搜索与三种布局的 `SegmentedControl` 收在这一视图里，不再占页头。
+- **执行体**：左栏是统计条 + 筛选 + 卡片网格（`auto-fill` 的 230px 列，不是一排列表），右栏是固定详情。卡片用与看板同一套设置卡片材质；类别、状态都带文字（色点只是辅证）；<1080px 时详情掉到卡片下面、统计变两列。
 - **通知中心**：角标数的是**还需要你决定的**条目（与状态条同一个数）；面板里按「月 / 周 / 日」三级分节、逐级展开，默认只展开最新的一月一周一日，未读的条目带一个圆点，底部可以「全部标为已读」或清空。**列表只给一行摘要**——点开是详情弹层：发生了什么、什么时候、正文与 `detail` 全文，然后才是「能做什么」（跳来源 / 条目的动作 / 标为已读 / 忽略）。打开详情即记已读。
 - **设置 → 通用 → 通知**：渠道从多选下拉里选（`Menu` 的 `selectedIds`）。设置行用 DSH 的设置行几何——标题 14/22、说明 12/18 tertiary、`padding: 16px 0`、`border-bottom: 0.5px solid var(--dsw-alias-border-l2)`。
 - **宽度**：内容区最大 1440px 并居中，2560px 的窗口不会被拉成一条横贯全屏的表格；<720px 时页头与内容留白收窄。空态只有一种排版（一个共用的 `dshc-empty`）。
@@ -270,8 +298,8 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 
 ## 数据边界
 
-- **路由**：`/dsh-console/state`（读快照）、`/dsh-console/events`（SSE：状态与通知）、`/dsh-console/config`（写配置）、`/dsh-console/activate`（把 DSH 窗口带到前台，见下）。读路由只回答同源请求；写路由额外要求 `x-dsh-console: 1` 与 JSON content-type——跨站表单发不出这个自定义头。看板另有三条：`/dsh-console/workbench/state`（读看板）、`/dsh-console/workbench/ingest`（投递事件）、`/dsh-console/workbench/action`（派单 / 移卡 / 插话 / 暂停 / 继续 / 结束），同一套守卫；其中 ingest 目前只接受同源请求，外部 webhook 接入要先补签名校验。事件流引擎另有七条（路由名沿用 `rules`，改的是文件不是路径）：`/dsh-console/rules/state`、`/rules/runs`、`/rules/enable`、`/rules/condition`、`/rules/priority`、`/rules/undo`、`/rules/test`，同一套守卫。
-- **状态**：`$DSH_HOME/dsh-console/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。当前视图只有四个值住在 `main:console` 里，`focus` 对应第二个 `main` 面板 `console-focus`——切到它是 `ctx.layout.selectPanel`，而布局不持久化，所以刷新后靠这个字段恢复。看板另有 `$DSH_HOME/dsh-console/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）。
+- **路由**：`/dsh-console/state`（读快照）、`/dsh-console/events`（SSE：状态与通知）、`/dsh-console/config`（写配置）、`/dsh-console/activate`（把 DSH 窗口带到前台，见下）。执行体另有两条：`/dsh-console/runs`（GET/HEAD，读台账与隐藏集合）与 `/dsh-console/run`（POST：`stop` / `hide` / `show` / `archive`）。读路由只回答同源请求；写路由额外要求 `x-dsh-console: 1` 与 JSON content-type——跨站表单发不出这个自定义头。看板另有三条：`/dsh-console/workbench/state`（读看板）、`/dsh-console/workbench/ingest`（投递事件）、`/dsh-console/workbench/action`（派单 / 移卡 / 插话 / 暂停 / 继续 / 结束），同一套守卫；其中 ingest 目前只接受同源请求，外部 webhook 接入要先补签名校验。事件流引擎另有七条（路由名沿用 `rules`，改的是文件不是路径）：`/dsh-console/rules/state`、`/rules/runs`、`/rules/enable`、`/rules/condition`、`/rules/priority`、`/rules/undo`、`/rules/test`，同一套守卫。
+- **状态**：`$DSH_HOME/dsh-console/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。视图白名单是 `CONSOLE_VIEWS`，多数视图住在 `main:console` 里，`focus` 对应第二个 `main` 面板 `console-focus`——切到它是 `ctx.layout.selectPanel`，而布局不持久化，所以刷新后靠这个字段恢复。看板另有 `$DSH_HOME/dsh-console/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）；执行体台账在 `runs.json`（同一写法，最多 500 行，旧格式由迁移函数接住）。
 - **事件流状态**：`$DSH_HOME/dsh-console/rules/` 下的 `events/*.yml`（事件流：触发器 + 判定图）、`workflows/*.yml`（子工作流）、`runs.json`（命中记录）、`pending.json`（待确认队列：撤销窗口里的动作与等人批准的建议）。都是 `0600`、原子写；坏 JSON 回落成空，图解析失败时**保留上一份可用的图**并报错。目录被监听，改完下一件事就用新图，不用重启。旧格式的 `rules.yml` 仍读得懂（只在没有事件流时生效），首次启动时上一版的 `$DSH_HOME/mail/triage/` 或更早的 `$DSH_HOME/mailflow/` 里的状态文件也会被搬过来（**只搬不删**，旧目录留着）。
 - **通知**：条目与自动化日志落在 `records.json`（最多 50 条条目、100 条日志，旧的被挤出），重启后原样读回（含 `seenAt`）；不对外发送。
 - **点通知回前台**：桌面通知被点中时，页面先记已读，再 POST `/dsh-console/activate` 请 Host 把窗口带到前台，然后按 `sessionId` → `task` → `link` → 通知中心的顺序落到来源。Host 侧不 import Electron：Windows 上先用 `reg query` 确认 `dsh://` 协议已注册，再 `cmd /c start dsh://open`，交给桌面客户端的单实例逻辑聚焦窗口；子进程的环境变量里会摘掉 `ELECTRON_RUN_AS_NODE`（宿主自己带着它以 node 模式运行，不摘的话协议处理器也会跑成 node、什么都不做，这条是实测出来的）；协议没注册就**什么都不做**（否则系统会弹「找不到应用」），非 Windows 或非桌面客户端直接回答「这里没有窗口可唤」，页面照旧 `window.focus()` 降级。
@@ -281,6 +309,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/console"
 
 - **事件流视图不再依赖某个连接器，但它需要连接器才有内容**：图、命中记录与撤销归工作台自己的 `DecisionEngine`（`@free-lzj/dsh-decision`），页面读 `/dsh-console/rules/*`。没有连接器注册时这页说「还没有连接器」，不画空列表——「没有事件流」与「没有连接器」是两件事；「引擎没响应」又是第三件，文案分开。今天工作台内置 `dsh` 连接器（DSH 宿主动作 + 等待探针，见「内置 DSH 动作连接器与能力总览」），`@free-lzj/dsh-mail` 另装时再注册邮件自己的条件与动作；它把自己的条件与动作注册进这个引擎，并优先使用工作台的实例（没装工作台时自己建同一个类、写同一个目录），所以图永远只有一个读/写者。
 - **规则视图只读回来了最近 20 条命中**：引擎最多给 100 条，页面画 20 条再报一句「共 N 条」；再往前翻要等搜索/分页，v0 不做。
+- **执行体的「隐藏」只对装了 `@free-lzj/dsh-workspace-sidebar` 的部署生效**：侧边栏是官方 `sidebar.workspaces` 渲染的，工作台只能往台账里写标记；没有那个包接管这一块时，官方的渲染不会读我们的标记。**没装不是坏了**——执行体页照常列出这些行，只是侧边栏里也看得见。`llm` 行没有 `sessionId`（一次调用不是会话），所以它没有「打开会话」按钮，只有停止与隐藏。
 - **`dsh` 执行器要显式打开**：`workbenchWorkspace` 填一个目录、且宿主的 `sessionController` 可用，`dsh` 才注册成真实会话（派单就跑一轮真实对话）。留空则该 id **根本不存在**，路由表指着它只会得到「执行器未注册」的 hold，而不是一个假装在跑的壳。真实会话**不支持暂停**（一轮对话没法暂停），`end` 会停掉这一轮，`interrupt` 会把话投进会话。没有第二种 `dsh` 实现：派给 DSH 就是把卡变成一条真实会话。
 - **`codex` 仍是模拟执行器**：只跑固定脚本、不调模型、不改代码；接真实 agent 是以后实现同一执行器接口的事，不是改看板。
 - **读盘完成会推进一次 revision 并推送**：重启后页面若在读盘完成前问过一次（拿到 revision 0 的空板），之后带 `since=0` 的轮询本会被判成「没变」，看板就一直空着——卡片其实在磁盘上。现在 `load()` 结束时 bump 一次，`ingest` 也先等 `ready`，重启后第一张卡不会和恢复中的卡片交错。
