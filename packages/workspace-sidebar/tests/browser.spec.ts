@@ -27,6 +27,8 @@ interface RowSpec {
   readonly origin?: 'subagent'
   readonly archived?: boolean
   readonly blank?: boolean
+  /** `retainedBy.mainView` count: non-zero means the main view sits on this row. */
+  readonly mainView?: number
 }
 
 /**
@@ -45,7 +47,7 @@ function sessionsOf(rows: readonly RowSpec[]): Sessions {
       origin: row.origin,
       running: false,
       blank: row.blank ?? false,
-      retainedBy: { kind: 'manual' },
+      retainedBy: { mainView: row.mainView ?? 0 },
       updatedAt: row.updatedAt ?? 0,
     }
   }
@@ -320,45 +322,45 @@ describe('水位线与置顶', () => {
   ])
   const workspaces = workspacesOf([{ id: 'w-1', members: ['s-old', 's-new', 's-mid', 's-blank'] }])
 
-  it('水位线只截非空行，草稿行永远留着', () => {
+  it('水位线只截本组行，草稿行不参与', () => {
     const rows = must(buildGroups(sessions, workspaces, hiding(), '', 'default', undefined, 'updated')[0]).rows
     const sliced = watermarkRows(rows, 2)
-    expect(sliced.rows.map((row) => String(row.session.id))).toEqual(['s-new', 's-mid', 's-blank'])
+    expect(sliced.rows.map((row) => String(row.session.id))).toEqual(['s-new', 's-mid'])
     expect(sliced.hidden).toBe(1)
   })
 
   it('手动排序保持宿主顺序，拖拽才能落得住', () => {
     // 宿主 sessionIds 刻意不按更新时间：manual 必须原样保留，否则
     // insertSessionBefore 写下的顺序会被「最近更新」立刻抹掉。
-    const unordered = workspacesOf([{ id: 'w-1', members: ['s-old', 's-mid', 's-new', 's-blank'] }])
+    const unordered = workspacesOf([{ id: 'w-1', members: ['s-old', 's-mid', 's-new'] }])
     const rows = must(buildGroups(sessions, unordered, hiding(), '', 'default')[0]).rows
-    expect(rows.map((row) => String(row.session.id))).toEqual(['s-old', 's-mid', 's-new', 's-blank'])
+    expect(rows.map((row) => String(row.session.id))).toEqual(['s-old', 's-mid', 's-new'])
   })
 
   it('手动排序里置顶仍然浮到最前', () => {
     const pinned = workspacesOf(
-      [{ id: 'w-1', members: ['s-old', 's-mid', 's-new', 's-blank'] }],
+      [{ id: 'w-1', members: ['s-old', 's-mid', 's-new'] }],
       [],
       ['s-mid'],
     )
     const rows = must(buildGroups(sessions, pinned, hiding(), '', 'default')[0]).rows
-    expect(rows.map((row) => String(row.session.id))).toEqual(['s-mid', 's-old', 's-new', 's-blank'])
+    expect(rows.map((row) => String(row.session.id))).toEqual(['s-mid', 's-old', 's-new'])
   })
 
   it('置顶的行排在同组最前面，即使更新更早', () => {
     const pinned = workspacesOf(
-      [{ id: 'w-1', members: ['s-old', 's-new', 's-mid', 's-blank'] }],
+      [{ id: 'w-1', members: ['s-old', 's-new', 's-mid'] }],
       [],
       ['s-old'],
     )
     const rows = must(buildGroups(sessions, pinned, hiding(), '', 'default')[0]).rows
     expect(rows.map((row) => String(row.session.id))[0]).toBe('s-old')
-    expect(rows.map((row) => String(row.session.id)).slice(1)).toEqual(['s-new', 's-mid', 's-blank'])
+    expect(rows.map((row) => String(row.session.id)).slice(1)).toEqual(['s-new', 's-mid'])
   })
 
   it('单列模式同样把置顶行放前面', () => {
     const pinned = workspacesOf(
-      [{ id: 'w-1', members: ['s-old', 's-new', 's-mid', 's-blank'] }],
+      [{ id: 'w-1', members: ['s-old', 's-new', 's-mid'] }],
       [],
       ['s-mid'],
     )
@@ -366,54 +368,36 @@ describe('水位线与置顶', () => {
     expect(rows.map((row) => String(row.session.id)).slice(0, 2)).toEqual(['s-mid', 's-new'])
   })
 
-  it('每个工作区只留最新一条草稿行，废弃的不堆积', () => {
-    const withBlanks = sessionsOf([
+  it('主视图没停在上面的草稿一律隐藏', () => {
+    const drafts = sessionsOf([
       { id: 's-live', title: '在用', updatedAt: 50 },
       { id: 's-blank-1', title: '旧空会话', updatedAt: 10, blank: true },
       { id: 's-blank-2', title: '新空会话', updatedAt: 40, blank: true },
-      { id: 's-blank-3', title: '更旧空会话', updatedAt: 5, blank: true },
     ])
-    const groups = buildGroups(withBlanks, workspacesOf([]), hiding(), '', 'default')
+    const groups = buildGroups(drafts, workspacesOf([{ id: 'w-1', members: ['s-live', 's-blank-1', 's-blank-2'] }]), hiding(), '', 'default')
+    const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
+    expect(shown).toEqual(['s-live'])
+  })
+
+  it('主视图停在哪条草稿上，就只有那条草稿可见', () => {
+    const drafts = sessionsOf([
+      { id: 's-live', cwd: 'C:\\work\\w-1', updatedAt: 50 },
+      { id: 's-blank-1', cwd: 'C:\\work\\w-1', updatedAt: 10, blank: true },
+      { id: 's-blank-2', cwd: 'C:\\work\\w-1', updatedAt: 40, blank: true, mainView: 1 },
+    ])
+    const groups = buildGroups(drafts, workspacesOf([{ id: 'w-1', members: ['s-live', 's-blank-1', 's-blank-2'] }]), hiding(), '', 'default')
     const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
     expect(shown).toEqual(['s-live', 's-blank-2'])
   })
 
-  it('同一工作区里草稿只留最新一条，与 cwd 无关', () => {
+  it('搜索不把草稿翻出来，哪怕它正停在主视图上', () => {
     const drafts = sessionsOf([
-      { id: 's-a', title: '甲', cwd: 'C:\\work\\one', updatedAt: 10, blank: true },
-      { id: 's-b', title: '乙', cwd: 'C:\\work\\one\\sub', updatedAt: 30, blank: true },
-      { id: 's-c', title: '丙', cwd: '', updatedAt: 20, blank: true },
-      { id: 's-live', title: '真会话', cwd: 'C:\\work\\one', updatedAt: 40 },
+      { id: 's-live', title: '派单处理', cwd: 'C:\\work\\w-1', updatedAt: 50 },
+      { id: 's-blank', title: '派单草稿', cwd: 'C:\\work\\w-1', updatedAt: 40, blank: true, mainView: 1 },
     ])
-    const groups = buildGroups(
-      drafts,
-      workspacesOf([{ id: 'w-1', members: ['s-a', 's-b', 's-c', 's-live'] }]),
-      hiding(),
-      '',
-      'default',
-    )
+    const groups = buildGroups(drafts, workspacesOf([{ id: 'w-1', members: ['s-live', 's-blank'] }]), hiding(), '派单', 'default')
     const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
-    expect(shown).toEqual(['s-live', 's-b'])
-  })
-
-  it('每个工作区各留一条草稿，工作树也有自己的草稿位', () => {
-    const drafts = sessionsOf([
-      { id: 's-repo-1', cwd: 'C:\\repo', updatedAt: 10, blank: true },
-      { id: 's-repo-2', cwd: 'C:\\repo', updatedAt: 20, blank: true },
-      { id: 's-tree-1', cwd: 'C:\\repo\\wt', updatedAt: 5, blank: true },
-    ])
-    const groups = buildGroups(
-      drafts,
-      workspacesOf([
-        { id: 'w-repo', members: ['s-repo-1', 's-repo-2'] },
-        { id: 'w-tree', members: ['s-tree-1'] },
-      ]),
-      hiding(),
-      '',
-      'default',
-    )
-    const shown = groups.map((group) => group.rows.map((row) => String(row.session.id)))
-    expect(shown).toEqual([['s-repo-2'], ['s-tree-1']])
+    expect(shown).toEqual(['s-live'])
   })
 })
 
