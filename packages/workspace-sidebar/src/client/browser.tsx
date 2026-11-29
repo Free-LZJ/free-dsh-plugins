@@ -1317,27 +1317,11 @@ function visibleRows(
   const needle = query.trim().toLocaleLowerCase()
   const archived = new Set<string>(workspaces.archivedSessionIds.map(String))
   const pinned = new Set<string>(workspaces.pinnedSessionIds.map(String))
-  // A blank session is a workspace's unsent draft: the row has to stay, because
-  // it is the only way back to what you typed before switching away, and the
-  // shipped browser keeps it too. What it must not be is a second row named
-  // after the folder, so the newest blank per directory is kept and the rest
-  // (abandoned drafts) are dropped — otherwise every "new session" piles up.
-  const newestBlank = new Map<string, { id: string; at: number }>()
-  for (const id of sessions.ids) {
-    const session = sessions.byId[id]
-    if (session === undefined || !session.blank) continue
-    const cwd = session.cwd ?? ''
-    const known = newestBlank.get(cwd)
-    if (known === undefined || session.updatedAt > known.at) {
-      newestBlank.set(cwd, { id: String(session.id), at: session.updatedAt })
-    }
-  }
   const visible = new Map<string, Row>()
   for (const id of sessions.ids) {
     const session = sessions.byId[id]
     if (session === undefined) continue
     if (session.origin === 'subagent') continue
-    if (session.blank && newestBlank.get(session.cwd ?? '')?.id !== String(session.id)) continue
     if (hidden.sessions.has(String(session.id))) continue
     if (side !== undefined && side.ids.has(String(session.id)) === (side.mode === 'hide')) continue
     const isArchived = archived.has(String(session.id))
@@ -1347,6 +1331,32 @@ function visibleRows(
     visible.set(String(session.id), { session, archived: isArchived, pinned: pinned.has(String(session.id)) })
   }
   return visible
+}
+
+/**
+ * Keep at most one unsent draft per group.
+ *
+ * A blank session is a workspace's unsent draft: the row has to stay, because
+ * it is the only way back to what you typed before switching away, and the
+ * shipped browser keeps the current one too. What it must not be is a pile of
+ * rows named after the folder, so the newest draft wins and the abandoned ones
+ * are dropped. Grouping decides what "one" means — a worktree is its own
+ * workspace, so it gets its own draft row.
+ *
+ * @param rows - every row belonging to one group.
+ * @returns the non-draft rows plus the group's newest draft, in host order.
+ */
+function keepOneDraft(rows: readonly Row[]): readonly Row[] {
+  let draft: Row | undefined
+  const rest: Row[] = []
+  for (const row of rows) {
+    if (!row.session.blank) {
+      rest.push(row)
+      continue
+    }
+    if (draft === undefined || row.session.updatedAt > draft.session.updatedAt) draft = row
+  }
+  return draft === undefined ? rest : [...rest, draft]
 }
 
 /**
@@ -1395,7 +1405,7 @@ export function buildGroups(
       path: workspace.path,
       title: workspaceLabel(workspace.title, workspace.path),
       createdAt: workspace.createdAt,
-      rows: orderRows(rows, orderBy),
+      rows: orderRows(keepOneDraft(rows), orderBy),
     })
   }
 
@@ -1404,7 +1414,7 @@ export function buildGroups(
     if (claimed.has(id)) continue
     loose.push(row)
   }
-  if (loose.length > 0) groups.push({ key: '', title: '', rows: orderRows(loose, orderBy) })
+  if (loose.length > 0) groups.push({ key: '', title: '', rows: orderRows(keepOneDraft(loose), orderBy) })
 
   return groups
 }
@@ -1427,9 +1437,9 @@ export function buildFlat(
   archivedFilter: ArchivedFilter,
   side?: SideChatView,
 ): readonly Group[] {
-  const rows = [...visibleRows(sessions, workspaces, hidden, query, archivedFilter, side).values()]
-  rows.sort(byAccountOrder)
-  return rows.length === 0 ? [] : [{ key: FLAT_KEY, title: '', rows }]
+  const rows = keepOneDraft([...visibleRows(sessions, workspaces, hidden, query, archivedFilter, side).values()])
+  const sorted = [...rows].sort(byAccountOrder)
+  return sorted.length === 0 ? [] : [{ key: FLAT_KEY, title: '', rows: sorted }]
 }
 
 /**

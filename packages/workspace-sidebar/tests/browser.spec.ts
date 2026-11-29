@@ -377,6 +377,44 @@ describe('水位线与置顶', () => {
     const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
     expect(shown).toEqual(['s-live', 's-blank-2'])
   })
+
+  it('同一工作区里草稿只留最新一条，与 cwd 无关', () => {
+    const drafts = sessionsOf([
+      { id: 's-a', title: '甲', cwd: 'C:\\work\\one', updatedAt: 10, blank: true },
+      { id: 's-b', title: '乙', cwd: 'C:\\work\\one\\sub', updatedAt: 30, blank: true },
+      { id: 's-c', title: '丙', cwd: '', updatedAt: 20, blank: true },
+      { id: 's-live', title: '真会话', cwd: 'C:\\work\\one', updatedAt: 40 },
+    ])
+    const groups = buildGroups(
+      drafts,
+      workspacesOf([{ id: 'w-1', members: ['s-a', 's-b', 's-c', 's-live'] }]),
+      hiding(),
+      '',
+      'default',
+    )
+    const shown = groups.flatMap((group) => group.rows.map((row) => String(row.session.id)))
+    expect(shown).toEqual(['s-live', 's-b'])
+  })
+
+  it('每个工作区各留一条草稿，工作树也有自己的草稿位', () => {
+    const drafts = sessionsOf([
+      { id: 's-repo-1', cwd: 'C:\\repo', updatedAt: 10, blank: true },
+      { id: 's-repo-2', cwd: 'C:\\repo', updatedAt: 20, blank: true },
+      { id: 's-tree-1', cwd: 'C:\\repo\\wt', updatedAt: 5, blank: true },
+    ])
+    const groups = buildGroups(
+      drafts,
+      workspacesOf([
+        { id: 'w-repo', members: ['s-repo-1', 's-repo-2'] },
+        { id: 'w-tree', members: ['s-tree-1'] },
+      ]),
+      hiding(),
+      '',
+      'default',
+    )
+    const shown = groups.map((group) => group.rows.map((row) => String(row.session.id)))
+    expect(shown).toEqual([['s-repo-2'], ['s-tree-1']])
+  })
 })
 
 describe('侧边对话', () => {
