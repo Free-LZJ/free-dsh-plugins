@@ -80,7 +80,7 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/workspace-sid
 | 拖拽排序 | 会话可在工作区内拖动改顺序，工作区可拖动改排列（调宿主的 `insertSessionBefore` / `insertWorkspaceBefore`）；拖动只在「手动排序」下看得出来，「最近更新」会按时间重排 |
 | 搜索 | 输入即本地过滤（标题与目录）；同时以 250ms 防抖问宿主全文搜索，命中带片段、点开即打开会话，还会有「还有更多命中」提示 |
 | 折叠 | 每个工作区可折叠，折叠状态记在 `localStorage`（`dsh.workspace-sidebar.collapsed.v1`） |
-| 空会话（草稿） | 每个工作区只留最新一条，标题是「继续输入…」，点它回到离开前的未发送输入；更早的废弃草稿不进列表，避免每次点「新建会话」都堆一行 |
+| 空会话（草稿） | 和官方一致：只在你正停在那条草稿上时出现，切走就隐藏；草稿本身留在会话里，在该工作区点「新建会话」会复用同一个 blank，未发送的输入还在。搜索也不把草稿翻出来 |
 | 打开 / 新建 | 点行打开会话；组头与页头各有「新建会话」 |
 | 行菜单 | 打开、复制会话 id、置顶 / 取消置顶、归档 / 取消归档（都走宿主的 `uiWorkspace`，不是本包自己的状态） |
 | 行级插槽 | 转发 `sidebar.session.row.leading` / `trailing` / `hover` 与 `sidebar.workspaces.session.row.action`，其它插件在这些位置注册的东西照常出现 |

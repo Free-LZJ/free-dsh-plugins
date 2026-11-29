@@ -1322,6 +1322,13 @@ function visibleRows(
     const session = sessions.byId[id]
     if (session === undefined) continue
     if (session.origin === 'subagent') continue
+    // A blank session is a workspace's unsent draft. The shipped browser shows
+    // it only while the main view sits on it and hides it as soon as you switch
+    // away; the draft itself stays in the session, so "New Session" in that
+    // workspace reuses the same blank and your unsent text is still there.
+    if (session.blank && (session.retainedBy.mainView ?? 0) === 0) continue
+    // Drafts never match a search: they carry no conversation to search.
+    if (session.blank && needle !== '') continue
     if (hidden.sessions.has(String(session.id))) continue
     if (side !== undefined && side.ids.has(String(session.id)) === (side.mode === 'hide')) continue
     const isArchived = archived.has(String(session.id))
@@ -1331,32 +1338,6 @@ function visibleRows(
     visible.set(String(session.id), { session, archived: isArchived, pinned: pinned.has(String(session.id)) })
   }
   return visible
-}
-
-/**
- * Keep at most one unsent draft per group.
- *
- * A blank session is a workspace's unsent draft: the row has to stay, because
- * it is the only way back to what you typed before switching away, and the
- * shipped browser keeps the current one too. What it must not be is a pile of
- * rows named after the folder, so the newest draft wins and the abandoned ones
- * are dropped. Grouping decides what "one" means — a worktree is its own
- * workspace, so it gets its own draft row.
- *
- * @param rows - every row belonging to one group.
- * @returns the non-draft rows plus the group's newest draft, in host order.
- */
-function keepOneDraft(rows: readonly Row[]): readonly Row[] {
-  let draft: Row | undefined
-  const rest: Row[] = []
-  for (const row of rows) {
-    if (!row.session.blank) {
-      rest.push(row)
-      continue
-    }
-    if (draft === undefined || row.session.updatedAt > draft.session.updatedAt) draft = row
-  }
-  return draft === undefined ? rest : [...rest, draft]
 }
 
 /**
@@ -1405,7 +1386,7 @@ export function buildGroups(
       path: workspace.path,
       title: workspaceLabel(workspace.title, workspace.path),
       createdAt: workspace.createdAt,
-      rows: orderRows(keepOneDraft(rows), orderBy),
+      rows: orderRows(rows, orderBy),
     })
   }
 
@@ -1414,7 +1395,7 @@ export function buildGroups(
     if (claimed.has(id)) continue
     loose.push(row)
   }
-  if (loose.length > 0) groups.push({ key: '', title: '', rows: orderRows(keepOneDraft(loose), orderBy) })
+  if (loose.length > 0) groups.push({ key: '', title: '', rows: orderRows(loose, orderBy) })
 
   return groups
 }
@@ -1437,7 +1418,7 @@ export function buildFlat(
   archivedFilter: ArchivedFilter,
   side?: SideChatView,
 ): readonly Group[] {
-  const rows = keepOneDraft([...visibleRows(sessions, workspaces, hidden, query, archivedFilter, side).values()])
+  const rows = [...visibleRows(sessions, workspaces, hidden, query, archivedFilter, side).values()]
   const sorted = [...rows].sort(byAccountOrder)
   return sorted.length === 0 ? [] : [{ key: FLAT_KEY, title: '', rows: sorted }]
 }
@@ -1611,12 +1592,7 @@ function byAccountOrder(left: Row, right: Row): number {
  */
 export function orderRows(rows: readonly Row[], orderBy: OrderBy): Row[] {
   const next = [...rows]
-  const sorted = orderBy === 'updated' ? next.sort(byAccountOrder) : next.sort(byPinOnly)
-  // The draft row is a way back to unsent text, not a conversation that moved:
-  // keep it below the real rows so it never pushes them down.
-  const drafts = sorted.filter((row) => row.session.blank)
-  if (drafts.length === 0) return sorted
-  return [...sorted.filter((row) => !row.session.blank), ...drafts]
+  return orderBy === 'updated' ? next.sort(byAccountOrder) : next.sort(byPinOnly)
 }
 
 /**
