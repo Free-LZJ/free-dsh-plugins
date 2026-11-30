@@ -12,6 +12,8 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-session/client'
 import { assertNever } from './util.ts'
 import { workspaceTitleOf } from './util.ts'
+import { rowStateOf } from '../row-status.ts'
+import type { ReadState } from '../read-state.ts'
 
 /**
  * Session identity as the session-controller contract spells it. Taking it from
@@ -88,6 +90,10 @@ export interface GroupNode {
   expanded: boolean
   /** The group contains the selected session (active folder tint; supplied here so the renderer never scans). */
   containsCurrent: boolean
+  /** A visible member (or one of its subagents) is running: the header breathes. */
+  runningInside: boolean
+  /** A visible member is unread and nothing in the group is running: the header shows a dot. */
+  unreadInside: boolean
   /** Visible session rows (empty while the group is folded). */
   sessions: readonly SessionNode[]
 }
@@ -419,6 +425,51 @@ function sessionNode(
 }
 
 /**
+ * Summarize what a group's header must announce, folded or not.
+ *
+ * The header speaks for the whole group, so it is computed from every visible
+ * member rather than from the rendered rows (a folded group renders none).
+ * Running wins over unread, matching the row state precedence.
+ * @param sessions - the group's visible members.
+ * @param list - sessions list snapshot (subagent catalog lookups).
+ * @param statuses - unified UI status by Session.
+ * @param archived - registry-global archive set; an archived member never lights the header.
+ * @param read - read watermark state, when the status filter owns one.
+ * @returns the two header facts.
+ */
+function groupAttention(
+  sessions: readonly SessionSummary[],
+  list: SessionListState,
+  statuses: SessionStatuses,
+  archived: ReadonlySet<SessionId>,
+  read: ReadState | undefined,
+): { runningInside: boolean; unreadInside: boolean } {
+  let runningInside = false
+  let unreadInside = false
+  for (const session of sessions) {
+    if (archived.has(session.id)) continue
+    const status = statuses.get(session.id)
+    const running = (status?.running ?? session.running) === true
+    if (running || runningChildCount(list, session.id, statuses) > 0) {
+      runningInside = true
+      continue
+    }
+    if (unreadInside || read === undefined) continue
+    const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+    const state = rowStateOf({
+      id: session.id,
+      blank: session.blank,
+      running,
+      ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
+      completed: status?.completionUnread === true,
+      updatedAt: session.updatedAt,
+    }, read)
+    if (state === 'unread') unreadInside = true
+  }
+  return { runningInside, unreadInside }
+}
+
+/**
  * Derive the workspace browser groups with every session as a top-level row.
  *
  * Every group shows, except that the archived-only filter drops groups
@@ -440,6 +491,7 @@ export function deriveGroups(
   rowState: SessionRowState,
   statuses: SessionStatuses,
   view: TreeView,
+  read?: ReadState,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -451,6 +503,7 @@ export function deriveGroups(
   const groups: GroupNode[] = []
   for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
     const expanded = expandedGroups.has(g.key)
+    const attention = groupAttention(g.sessions, list, statuses, archived, read)
     groups.push({
       key: g.key,
       workspaceId: g.workspaceId,
@@ -460,6 +513,8 @@ export function deriveGroups(
       sessionCount: g.sessions.length,
       expanded,
       containsCurrent: g.key === currentGroup,
+      runningInside: attention.runningInside,
+      unreadInside: attention.unreadInside,
       sessions: expanded
         ? sectionMembers(g.sessions, pinned, archived)
           .map(session => sessionNode(session, list, statuses, pinned, archived))

@@ -10,6 +10,7 @@ import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/c
 import type { SessionId } from './tree.ts'
 import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from './tree.ts'
 import type { StatusTab } from '../row-status.ts'
+import type { SideChatFilter } from './visibility.ts'
 
 /** Browser-local order account for the hierarchy-free flat Session list. */
 export const FLAT_SESSION_ORDER_KEY = '__flat_session_order__'
@@ -31,6 +32,8 @@ type WorkspaceViewState = {
   archivedFilter?: ArchivedFilter
   /** Flat-list status filter; omitted in snapshots written before the fourth state and read as 'all'. */
   statusTab?: StatusTab
+  /** dsh-sidenote side chats: hidden by default, and omitted in snapshots written before the switch. */
+  sideChat?: SideChatFilter
 }
 
 type SessionOrderSource = {
@@ -70,6 +73,7 @@ type WorkspaceViewActions = {
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
   setStatusTab: (draft: WorkspaceViewState, tab: StatusTab) => void
+  setSideChat: (draft: WorkspaceViewState, filter: SideChatFilter) => void
 }
 
 /** Copy read-only projections into the persisted mutable store representation. */
@@ -94,6 +98,9 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       sessionOrderByAccount: {},
       archivedFilter: 'default',
       statusTab: 'all',
+      // The shipped browser never lists side chats; keep that as the default and
+      // let the presentation menu reveal them.
+      sideChat: 'hide',
     }),
     // Private key: the official plugin still runs (its entry stays registered at
     // priority 0 and only the component is shadowed), so sharing
@@ -149,6 +156,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
       setStatusTab: (d, tab: StatusTab) => { d.statusTab = tab },
+      setSideChat: (d, filter: SideChatFilter) => { d.sideChat = filter },
     },
   })
 }

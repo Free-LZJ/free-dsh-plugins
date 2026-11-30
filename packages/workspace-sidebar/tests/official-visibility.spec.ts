@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { visibleSessionList, visibleWorkspaces } from '../src/client/official/visibility.ts'
+import {
+  filterSideChatList, filterSideChatWorkspaces, sideChatView,
+  visibleSessionList, visibleWorkspaces,
+} from '../src/client/official/visibility.ts'
 import type { HiddenSnapshot } from '../src/client/visibility.ts'
 
 const nothingHidden: HiddenSnapshot = { sessions: new Set(), workspaces: new Set() }
@@ -59,5 +62,49 @@ describe('visibleSessionList', () => {
     const list = sessionList(['s1'])
     const workspaces = [workspace('a', ['s1'])]
     expect(visibleSessionList(list, workspaces, hide(['zzz'], ['zzz']))).toBe(list)
+  })
+})
+
+describe('侧边对话三档', () => {
+  const ids = new Set(['side-1'])
+
+  it('show 不筛任何东西', () => {
+    expect(sideChatView('show', true, ids)).toBeUndefined()
+  })
+
+  it('没有安装 dsh-sidenote 时三档都不生效', () => {
+    expect(sideChatView('hide', false, ids)).toBeUndefined()
+    expect(sideChatView('only', false, ids)).toBeUndefined()
+  })
+
+  it('hide 与 only 各自带出模式与集合', () => {
+    expect(sideChatView('hide', true, ids)).toEqual({ mode: 'hide', ids })
+    expect(sideChatView('only', true, ids)).toEqual({ mode: 'only', ids })
+  })
+
+  it('hide 剔除侧聊会话，其余保持原顺序', () => {
+    const list = sessionList(['s1', 'side-1', 's2'])
+    const filtered = filterSideChatList(list, { mode: 'hide', ids })
+    expect(filtered.ids).toEqual(['s1', 's2'])
+    expect(Object.keys(filtered.byId)).toEqual(['s1', 's2'])
+  })
+
+  it('only 只留侧聊会话，且没有侧聊时给出空结果', () => {
+    const list = sessionList(['s1', 'side-1'])
+    expect(filterSideChatList(list, { mode: 'only', ids }).ids).toEqual(['side-1'])
+    expect(filterSideChatList(list, { mode: 'only', ids: new Set(['zzz']) }).ids).toEqual([])
+  })
+
+  it('没有可筛的会话时保持对象身份', () => {
+    const list = sessionList(['s1'])
+    expect(filterSideChatList(list, { mode: 'hide', ids })).toBe(list)
+    expect(filterSideChatList(list, undefined)).toBe(list)
+  })
+
+  it('only 只留含侧聊会话的工作区，hide 原样返回', () => {
+    const workspaces = [workspace('a', ['s1']), workspace('b', ['side-1'])]
+    expect(filterSideChatWorkspaces(workspaces, { mode: 'only', ids }).map(entry => entry.workspaceId)).toEqual(['b'])
+    expect(filterSideChatWorkspaces(workspaces, { mode: 'hide', ids })).toBe(workspaces)
+    expect(filterSideChatWorkspaces(workspaces, undefined)).toBe(workspaces)
   })
 })

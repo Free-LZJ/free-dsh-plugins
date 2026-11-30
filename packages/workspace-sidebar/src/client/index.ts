@@ -47,7 +47,7 @@ import { cssText as pickerCssText } from './official/WorkspacePickFlow.module.cs
 import { en, zh, type SidebarKey } from './locales.ts'
 import { hasSidenote, SideChatSource } from './side-chat.ts'
 import { planTitleRequests, TITLE_FETCH_LIMIT } from './titles.ts'
-import { combineHiddenSets, WorkbenchHiddenSource } from './visibility.ts'
+import { WorkbenchHiddenSource } from './visibility.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -146,10 +146,18 @@ export function apply(ctx: Context): void {
   const sideChats = new SideChatSource()
   ctx.effect(() => () => sideChats.dispose(), 'workspace-sidebar: side chats')
 
-  // One hidden set for the browser: the workbench's exclusions and the
-  // dsh-sidenote side chats are the same kind of exclusion to a renderer that
-  // builds its own list.
-  const hiddenSets = combineHiddenSets(hidden, sideChats)
+  // The workbench's exclusions and dsh-sidenote's side chats are two different
+  // questions: the workbench hides unconditionally, while side chats are a
+  // presentation switch the user owns ('hide' | 'show' | 'only'). The browser
+  // takes them as separate hooks so it can offer that switch.
+  const hiddenSets = hidden
+  const sideChatIds: HostObservable<ReadonlySet<string>> = sideChats
+  // dsh-sidenote registers its settings section unconditionally at load, which
+  // is the only reliable presence probe (it publishes no service).
+  const sideChatPresence: HostObservable<boolean> = {
+    getSnapshot: () => hasSidenote(ctx.slots.entries('settings.section')),
+    subscribe: listener => ctx.slots.subscribe('settings.section', listener),
+  }
 
   // Sessions asked about for their title projection. The controller answers a
   // repeat request with an already-settled promise, so asking twice is wasted
@@ -227,6 +235,8 @@ export function apply(ctx: Context): void {
       workspaceShortcuts: shortcutControls.state,
       shortcuts,
       hiddenSets,
+      sideChats: sideChatIds,
+      hasSideChats: sideChatPresence,
     },
     startSession: (workspaceId, options) => {
       const service = ctx.get('uiWorkspace')
@@ -307,7 +317,6 @@ export function apply(ctx: Context): void {
   // side-chat and title-projection services to the forked browser as those
   // additions are wired in (see the package README).
   void titled
-  void hasSidenote
   void planTitleRequests
   void TITLE_FETCH_LIMIT
   void describe
