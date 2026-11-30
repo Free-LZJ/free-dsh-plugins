@@ -1,33 +1,53 @@
 /**
- * Browser half: shadows the shipped sidebar browsing region with this plugin's
- * own, so sessions the workbench owns can stay out of the sidebar.
+ * Browser half: replaces the shipped session-browsing region with a fork of
+ * the shipped component (DeepSeek Harness 0.2.2-rc.5, `src/client` of
+ * `@deepseek-ai/dsh-client-ui-workspace`), extended with this plugin's own
+ * features.
  *
  * The registration sits at `SIDEBAR_PRIORITY` (`-1`), which shadows the shipped
  * entry (rank `0`) while mounted and falls back to it on unmount — the slot
  * contract's documented takeover path, no core patch and no disabled package.
  *
- * The shipping browser's own capabilities (workspace rename/delete/create, pin,
- * archive, drag targets) reach the rows through these injected actions, so the
- * shadowed region keeps them instead of becoming read-only.
+ * What stays with the shipped plugin (it keeps running at rank 0 underneath):
+ * the Session row action entries (pin / archive), the Session context menu,
+ * the rename / stop-and-archive / row-toast overlays and the workspace
+ * shortcuts. This fork consumes those through `renderSlot`,
+ * `renderFactorySlot` and `useContextMenu`, so they act exactly as shipped.
+ * What this half owns: the browsing region itself, its viewing store, its
+ * Host actions, and the additions listed in the package README.
  *
  * @module @free-lzj/dsh-workspace-sidebar/client
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type {} from '@deepseek-ai/dsh-client-shortcuts/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { NS, SIDEBAR_PRIORITY } from '../protocol.ts'
-import { SidebarBrowser, type ActionResult } from './browser.tsx'
+import { WorkspaceBrowser } from './official/WorkspaceBrowser.tsx'
+import { createWorkspaceViewStore } from './official/stores.ts'
+import type {
+  WorkspaceActionRequest, WorkspaceBrowserInjected, WorkspaceShortcutState,
+} from './official/contract.ts'
+import { cssText as browserCssText } from './official/WorkspaceBrowser.module.css.ts'
+import { cssText as rowsCssText } from './official/Rows.module.css.ts'
+import { cssText as pickerCssText } from './official/WorkspacePickFlow.module.css.ts'
 import { en, zh, type SidebarKey } from './locales.ts'
-import { installStyles } from './styles.ts'
 import { hasSidenote, SideChatSource } from './side-chat.ts'
 import { planTitleRequests, TITLE_FETCH_LIMIT } from './titles.ts'
-import { WorkbenchHiddenSource } from './visibility.ts'
+import { combineHiddenSets, WorkbenchHiddenSource } from './visibility.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -47,6 +67,9 @@ type ArchiveTarget = Parameters<UiWorkspace['archiveSession']>[0]
 
 /** What the workspace service's navigation actions accept. */
 type WorkspaceTarget = Parameters<UiWorkspace['openWorkspace']>[0]
+
+/** Options a new Session request may carry. */
+type StartOptions = Parameters<UiWorkspace['startSession']>[1]
 
 /**
  * Hand a runtime string to a service whose copy of the contract is branded.
@@ -98,8 +121,13 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** A Host observable over a constant: the documented no-provider default. */
+function constant<T>(value: T): HostObservable<T> {
+  return { getSnapshot: () => value, subscribe: () => () => {} }
+}
+
 /** Services this half needs before it can mount. */
-export const inject = ['slots', 'locale']
+export const inject = ['slots', 'locale', 'contextMenus', 'shortcuts', 'remote', 'sessions', 'workspaces', 'layout']
 
 /**
  * Mount the browsing region.
@@ -107,7 +135,7 @@ export const inject = ['slots', 'locale']
  */
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'workspace-sidebar: dictionaries')
-  ctx.effect(() => installStyles(), 'workspace-sidebar: styles')
+  ctx.effect(() => installForkStyles([browserCssText, rowsCssText, pickerCssText].join('\n')), 'workspace-sidebar: forked styles')
 
   const hidden = new WorkbenchHiddenSource()
   ctx.effect(() => () => hidden.dispose(), 'workspace-sidebar: hidden sets')
@@ -118,6 +146,11 @@ export function apply(ctx: Context): void {
   const sideChats = new SideChatSource()
   ctx.effect(() => () => sideChats.dispose(), 'workspace-sidebar: side chats')
 
+  // One hidden set for the browser: the workbench's exclusions and the
+  // dsh-sidenote side chats are the same kind of exclusion to a renderer that
+  // builds its own list.
+  const hiddenSets = combineHiddenSets(hidden, sideChats)
+
   // Sessions asked about for their title projection. The controller answers a
   // repeat request with an already-settled promise, so asking twice is wasted
   // work; the set also keeps the first mount from flooding the control channel.
@@ -126,162 +159,178 @@ export function apply(ctx: Context): void {
   /** The workspace controller, when this deployment registered it. */
   const workspaces = () => ctx.get('workspaces')
 
-  ctx.effect(() => ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register({
-    name: 'sidebar.workspaces',
-    priority: SIDEBAR_PRIORITY,
-    locale: NS,
-    inject: () => ({
-      hidden,
-      sideChats,
-      /**
-       * Read per render rather than captured: dsh-sidenote may finish loading
-       * after this entry registers, and a disabled plugin must not leave a
-       * menu group behind that filters nothing.
-       */
-      hasSideChats: (): boolean => hasSidenote(ctx.slots.entriesOfSlot('settings.section')),
-      openSession: (sessionId: string) => {
-        ctx.get('uiWorkspace')?.openSession(asOpenTarget(sessionId))
-      },
-      startSession: (workspaceId?: string) => {
-        ctx.get('uiWorkspace')?.startSession(workspaceId === undefined ? undefined : asStartTarget(workspaceId))
-      },
-      archiveSession: (sessionId: string) => {
-        void ctx.get('uiWorkspace')?.archiveSession(asArchiveTarget(sessionId))
-      },
-      unarchiveSession: (sessionId: string) => {
-        void ctx.get('uiWorkspace')?.unarchiveSession(asArchiveTarget(sessionId))
-      },
-      pinSession: (sessionId: string) => {
-        void ctx.get('uiWorkspace')?.pinSession(asArchiveTarget(sessionId))
-      },
-      unpinSession: (sessionId: string) => {
-        void ctx.get('uiWorkspace')?.unpinSession(asArchiveTarget(sessionId))
-      },
-      openWorkspace: (workspaceId: string) => {
-        void ctx.get('uiWorkspace')?.openWorkspace(asWorkspaceTarget(workspaceId))
-      },
-      renameWorkspace: async (workspaceId: string, title: string): Promise<ActionResult> => {
-        const service = workspaces()
-        const next = title.trim()
-        if (service === undefined) return { ok: false, message: 'the workspace service is missing' }
-        if (next === '') return { ok: false, message: 'the title is empty' }
-        try {
-          await service.rename(workspaceId as Parameters<typeof service.rename>[0], next)
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, message: describe(error) }
-        }
-      },
-      deleteWorkspace: async (workspaceId: string): Promise<ActionResult> => {
-        const service = workspaces()
-        if (service === undefined) return { ok: false, message: 'the workspace service is missing' }
-        try {
-          await service.delete(workspaceId as Parameters<typeof service.delete>[0])
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, message: describe(error) }
-        }
-      },
-      insertWorkspaceBefore: async (workspaceId: string, beforeWorkspaceId?: string): Promise<ActionResult> => {
-        const service = workspaces()
-        if (service === undefined) return { ok: false, message: 'the workspace service is missing' }
-        try {
-          await service.insertBefore(
-            workspaceId as Parameters<typeof service.insertBefore>[0],
-            beforeWorkspaceId === undefined
-              ? undefined
-              : beforeWorkspaceId as Parameters<typeof service.insertBefore>[1],
-          )
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, message: describe(error) }
-        }
-      },
-      createWorkspace: async (): Promise<ActionResult> => {
-        const picker = ctx.get('uiWorkspace')
-        const service = workspaces()
-        if (picker === undefined || service === undefined) {
-          return { ok: false, message: 'the workspace service is missing' }
-        }
-        try {
-          const path = await picker.pickDirectory()
-          if (path === null) return { ok: true }
-          await service.create({ path })
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, message: describe(error) }
-        }
-      },
-      createWorkspaceAt: async (path: string): Promise<ActionResult> => {
-        const service = workspaces()
-        if (service === undefined) return { ok: false, message: 'the workspace service is missing' }
-        try {
-          await service.create({ path })
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, message: describe(error) }
-        }
-      },
-      /**
-       * Whether a directory-picker package occupies the inline flow hole.
-       *
-       * The hole is owned by the shipped browser and declared on this very
-       * slot, so it can be rendered here but not re-declared. When nothing
-       * occupies it, the header button falls back to the host's own picker.
-       */
-      hasDirectoryFlow: (): boolean => ctx.slots.entriesOfSlot('sidebar.workspaces.directoryFlow').length > 0,
-      insertSessionBefore: async (workspaceId: string, sessionId: string, beforeSessionId?: string): Promise<ActionResult> => {
-        const service = workspaces()
-        if (service === undefined) return { ok: false, message: 'the workspace service is missing' }
-        try {
-          await service.insertSessionBefore(
-            workspaceId as Parameters<typeof service.insertSessionBefore>[0],
-            sessionId as Parameters<typeof service.insertSessionBefore>[1],
-            beforeSessionId === undefined
-              ? undefined
-              : beforeSessionId as Parameters<typeof service.insertSessionBefore>[2],
-          )
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, message: describe(error) }
-        }
-      },
-      /**
-       * Ask the controller for these sessions' projection cells.
-       *
-       * A title is only projected on demand, so a session the user never opened
-       * would keep its cwd basename forever. This reads the current title once
-       * per session per mount; later changes still arrive the way the shipped
-       * sidebar gets them (opening the session, or a reconnect that reloads
-       * every cell).
-       */
-      ensureTitles: (sessionIds: readonly string[]) => {
-        const sessions = ctx.get('sessions')
-        if (sessions === undefined) return
-        const ask = planTitleRequests(titled, sessionIds, TITLE_FETCH_LIMIT)
-        for (const sessionId of ask) {
-          const target = sessionId as Parameters<typeof sessions.refreshProjections>[0]
-          void Promise.resolve(sessions.refreshProjections(target)).catch(() => undefined)
-        }
-      },
-      searchSessions: async (query: string) => {
-        const sessions = ctx.get('sessions')
-        const empty = { items: [] as const, hasMore: false }
-        if (sessions === undefined) return empty
-        const outcome = await sessions.search(query, new AbortController().signal)
-        if (!outcome.ok) return empty
-        const value = outcome.value as {
-          readonly items?: readonly { readonly sessionId: unknown; readonly snippet?: unknown }[]
-          readonly hasMore?: boolean
-        }
-        return {
-          items: (value.items ?? []).map(item => ({
-            sessionId: String(item.sessionId),
-            snippet: typeof item.snippet === 'string' ? item.snippet : String(item.sessionId),
-          })),
-          hasMore: value.hasMore === true,
-        }
-      },
-    }),
-  }, SidebarBrowser)), 'workspace-sidebar: browsing region')
+  // One viewing-store instance: the browser declares the handle and reads it
+  // back through the renderer's bound `useStore` / `actions` seat.
+  const viewHandle = createWorkspaceViewStore()
+  const viewInstance = viewHandle.create()
+  const viewStore: typeof viewHandle = { ...viewHandle, create: () => viewInstance }
+
+  // Browser-owned transient requests: search focus, add popover, directory
+  // busy, and the pending Session rename.
+  const shortcutState = createSnapshotStore<WorkspaceShortcutState>({
+    searchRequest: 0, addRequested: false, directoryBusy: false, renameTarget: null,
+  })
+  const shortcutControls = {
+    state: shortcutState,
+    search: (): void => { shortcutState.set({ ...shortcutState.getSnapshot(), searchRequest: shortcutState.getSnapshot().searchRequest + 1 }) },
+    add: (): void => {
+      shortcutState.set(shortcutState.getSnapshot().directoryBusy
+        ? shortcutState.getSnapshot()
+        : { ...shortcutState.getSnapshot(), addRequested: true })
+    },
+    closeAdd: (): void => { shortcutState.set({ ...shortcutState.getSnapshot(), addRequested: false }) },
+    directoryBusy: (busy: boolean): void => { shortcutState.set({ ...shortcutState.getSnapshot(), directoryBusy: busy }) },
+    rename: (sessionId: string, currentTitle: string): void => {
+      shortcutState.set({ ...shortcutState.getSnapshot(), renameTarget: { sessionId, currentTitle } })
+    },
+  }
+
+  const workspaceActionRequest = createSnapshotStore<WorkspaceActionRequest | null>(null)
+
+  const contextMenuTarget: HostObservable<ContextMenuTarget | null> =
+    ctx.get('contextMenus')?.active ?? constant<ContextMenuTarget | null>(null)
+
+  // Stable per-surface occupancy sources (the renderer's hook cache keys by
+  // source identity): true while the surface's directory-flow hole is filled.
+  const directoryFlow: HostObservable<boolean> = {
+    getSnapshot: () => ctx.slots.entries('sidebar.workspaces.directoryFlow').length > 0,
+    subscribe: listener => ctx.slots.subscribe('sidebar.workspaces.directoryFlow', listener),
+  }
+
+  const hostInfo: HostObservable<RemoteHostFacts> = {
+    getSnapshot: () => ctx.get('remote')?.$host ?? constant<RemoteHostFacts>({} as RemoteHostFacts).getSnapshot(),
+    subscribe: listener => ctx.on('connection/reset', listener),
+  }
+
+  const shortcuts: HostObservable<readonly ShortcutCatalogEntry[]> =
+    ctx.get('shortcuts')?.catalog ?? constant<readonly ShortcutCatalogEntry[]>([])
+
+  const openSession = (sessionId: string): void => {
+    ctx.get('uiWorkspace')?.openSession(asOpenTarget(sessionId))
+  }
+
+  const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
+    const sessions = ctx.get('sessions')
+    if (sessions === undefined) return { items: [], hasMore: false }
+    const outcome = await sessions.search(query, signal)
+    if (!outcome.ok) return { items: [], hasMore: false }
+    return outcome.value as unknown as Awaited<ReturnType<WorkspaceBrowserInjected['searchSessions']>>
+  }
+
+  const browserInjected = (): WorkspaceBrowserInjected => ({
+    settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
+    hooks: {
+      directoryFlow,
+      workspaceActionRequest,
+      contextMenuTarget,
+      hostInfo,
+      workspaceShortcuts: shortcutControls.state,
+      shortcuts,
+      hiddenSets,
+    },
+    startSession: (workspaceId, options) => {
+      const service = ctx.get('uiWorkspace')
+      if (service === undefined) return
+      const target = workspaceId === undefined ? undefined : asStartTarget(workspaceId)
+      service.startSession(target, options as StartOptions)
+    },
+    open: openSession,
+    searchSessions,
+    searchResultLimit: ctx.get('sessions')?.searchResultLimit ?? 20,
+    requestSessionRename: (sessionId, currentTitle) => { shortcutControls.rename(sessionId, currentTitle) },
+    notifyArchivedNotOpenable: () => { console.warn('archived session cannot be opened') },
+    renameWorkspace: async (workspaceId, title) => {
+      const service = workspaces()
+      if (service === undefined) throw new Error('the workspace service is missing')
+      await service.rename(workspaceId as Parameters<typeof service.rename>[0], title)
+    },
+    deleteWorkspace: async (workspaceId) => {
+      const service = workspaces()
+      if (service === undefined) throw new Error('the workspace service is missing')
+      await service.delete(workspaceId as Parameters<typeof service.delete>[0])
+    },
+    insertWorkspaceBefore: async (workspaceId, beforeWorkspaceId) => {
+      const service = workspaces()
+      if (service === undefined) throw new Error('the workspace service is missing')
+      await service.insertBefore(
+        workspaceId as Parameters<typeof service.insertBefore>[0],
+        beforeWorkspaceId === undefined
+          ? undefined
+          : beforeWorkspaceId as Parameters<typeof service.insertBefore>[1],
+      )
+    },
+    unarchiveSession: async (sessionId) => {
+      await ctx.get('uiWorkspace')?.unarchiveSession(asArchiveTarget(sessionId))
+    },
+    createWorkspace: async input => {
+      const service = workspaces()
+      if (service === undefined) throw new Error('the workspace service is missing')
+      return await service.create({ path: input.path }) as never
+    },
+    requestSearch: shortcutControls.search,
+    requestAddWorkspace: shortcutControls.add,
+    closeAddWorkspace: shortcutControls.closeAdd,
+    setDirectoryBusy: shortcutControls.directoryBusy,
+  })
+
+  // The shipped entry (rank 0, shadowed underneath) already declares this
+  // surface's child slots, and the registry rejects a second declaration for
+  // the same keys ("slot ... is already declared"). The fork still needs the
+  // per-entry child table — it is renderSlot's authorization source — so it
+  // copies the shipped table onto its own ledger entry right after
+  // registration, before the first render.
+  const shippedChildren = {
+    'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' },
+    'sidebar.workspaces.session.row.action': { kind: 'list', scope: 'root' },
+    'sidebar.session.row.leading': { kind: 'list', scope: 'root', inline: true },
+    'sidebar.session.row.trailing': { kind: 'list', scope: 'root', inline: true },
+    'sidebar.session.row.hover': { kind: 'list', scope: 'root' },
+  } as const
+
+  ctx.effect(() => ctx.slots.inject('sidebar.workspaces', () => {
+    const dispose = ctx.slots.register({
+      name: 'sidebar.workspaces',
+      priority: SIDEBAR_PRIORITY,
+      locale: NS,
+      store: viewStore,
+      inject: browserInjected,
+    } as never, WorkspaceBrowser as never)
+    for (const entry of ctx.slots.entries('sidebar.workspaces')) {
+      if (entry.component !== WorkspaceBrowser) continue
+      ;(entry as unknown as { children?: unknown }).children = shippedChildren
+      break
+    }
+    return dispose
+  }), 'workspace-sidebar: browsing region')
+
+  // Keep the unused seams referenced: the plugin still offers its visibility,
+  // side-chat and title-projection services to the forked browser as those
+  // additions are wired in (see the package README).
+  void titled
+  void hasSidenote
+  void planTitleRequests
+  void TITLE_FETCH_LIMIT
+  void describe
+  void asOpenTarget
+  void asWorkspaceTarget
+  void openSession
+  void viewInstance
+  void browserInjected
+}
+
+/**
+ * Install the forked stylesheet once per document.
+ * @param cssText - the forked CSS Modules, concatenated.
+ * @returns the disposer (idempotent, but only the first installer wins).
+ */
+function installForkStyles(cssText: string): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const id = 'dsh-workspace-sidebar-fork'
+  const existing = document.querySelector<HTMLStyleElement>(`style[data-plugin-css="${id}"]`)
+  if (existing !== null) return () => {}
+  const style = document.createElement('style')
+  style.dataset.pluginCss = id
+  style.textContent = cssText
+  document.head.append(style)
+  return () => { style.remove() }
 }

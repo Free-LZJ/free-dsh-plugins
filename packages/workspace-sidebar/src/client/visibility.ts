@@ -11,6 +11,7 @@
  */
 
 import { WORKBENCH_EVENTS_PATH, WORKBENCH_STATE_PATH } from '../protocol.ts'
+import type { SideChatSource } from './side-chat.ts'
 
 /** Immutable view of what the sidebar must keep out of its list. */
 export interface HiddenSnapshot {
@@ -158,6 +159,68 @@ function same(left: HiddenSnapshot, right: HiddenSnapshot): boolean {
   return true
 }
 
+/**
+ * The observable shape a hook seat needs; structural so this module stays
+ * independent of the slots package.
+ */
+export interface HiddenSetsSource {
+  getSnapshot(): HiddenSnapshot
+  subscribe(listener: () => void): () => void
+}
+
+/**
+ * Merge the workbench set with the side-chat set into one observable.
+ *
+ * The browser filters one set, so the two sources are folded here: the
+ * workbench contributes both Sessions and Workspaces, dsh-sidenote only
+ * Sessions. The snapshot reference stays stable while neither source changed,
+ * which is what the selector hook needs to avoid a render per poll.
+ * @param workbench - the workbench state feed.
+ * @param sideChats - the dsh-sidenote record.
+ * @returns one observable over both unions.
+ */
+export function combineHiddenSets(
+  workbench: Pick<WorkbenchHiddenSource, 'getSnapshot' | 'subscribe'>,
+  sideChats: Pick<SideChatSource, 'getSnapshot' | 'subscribe'>,
+): HiddenSetsSource {
+  let current: HiddenSnapshot = EMPTY
+  let workbenchSessions: ReadonlySet<string> = EMPTY.sessions
+  let workbenchWorkspaces: ReadonlySet<string> = EMPTY.workspaces
+  let sideChatIds: ReadonlySet<string> = EMPTY.sessions
+  const listeners = new Set<() => void>()
+  const recompute = (): void => {
+    const nextWorkbench = workbench.getSnapshot()
+    const nextSideChats = sideChats.getSnapshot()
+    if (
+      nextWorkbench.sessions === workbenchSessions
+      && nextWorkbench.workspaces === workbenchWorkspaces
+      && nextSideChats === sideChatIds
+    ) return
+    workbenchSessions = nextWorkbench.sessions
+    workbenchWorkspaces = nextWorkbench.workspaces
+    sideChatIds = nextSideChats
+    const sessions = new Set<string>(nextWorkbench.sessions)
+    for (const id of nextSideChats) sessions.add(id)
+    current = { sessions, workspaces: nextWorkbench.workspaces }
+    for (const listener of [...listeners]) listener()
+  }
+  const detach: Array<() => void> = []
+  return {
+    getSnapshot: () => current,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      if (listeners.size === 1) {
+        detach.push(workbench.subscribe(recompute), sideChats.subscribe(recompute))
+        recompute()
+      }
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size > 0) return
+        while (detach.length > 0) (detach.pop() as () => void)()
+      }
+    },
+  }
+}
 /**
  * The page's event stream, adapted to the seam.
  * @returns a factory, or undefined where `EventSource` is unavailable.
