@@ -387,12 +387,13 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
   }, [baseGroups, view.groupBy])
 
   // In tree mode children nest under their owner; in plain workspace mode the
-  // same children are pulled up to sit right after their owner instead of
-  // drifting to wherever their own activity puts them — a worktree belongs
-  // beside the repository it came from, not somewhere down the list.
+  // recent-activity order is derived, so a worktree is pulled up beside the
+  // repository it came from. Manual order is the host's own list — the one a
+  // drop writes — and is shown exactly as stored, or the next render would
+  // silently undo the drop.
   const groups = useMemo(
-    () => (view.groupBy === 'workspace' ? followParents(baseGroups, parents) : baseGroups),
-    [baseGroups, parents, view.groupBy],
+    () => arrangeGroups(baseGroups, parents, view),
+    [baseGroups, parents, view],
   )
 
   // Roots plus a parent→children index, so the tree can fold whole subtrees.
@@ -466,7 +467,18 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
         setDrag(undefined)
         setDropKey(undefined)
         if (current === undefined || current.id === id) return
-        if (workspaceKey === '') return
+        const blocked = reorderBlocked(view)
+        if (blocked !== undefined) {
+          setNotice(copy(blocked))
+          return
+        }
+        // A session belongs to the workspace its directory names, so the host
+        // refuses to move it anywhere else; say why instead of letting the row
+        // bounce back as a generic failure.
+        if (workspaceKey === '' || workspaceKey !== current.workspaceKey) {
+          setNotice(copy('moveAcrossWorkspace'))
+          return
+        }
         run(props.insertSessionBefore(workspaceKey, current.id, id))
       },
       onEnd: () => {
@@ -697,10 +709,14 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
       : group.key === FLAT_KEY
         ? copy('groupByFlat')
         : group.title
-    const children = tree.children.get(group.key) ?? []
+    const children = nestedChildren(view.groupBy, group.key, tree.children)
     // A hit must never stay folded away, so a query lifts the watermark.
     const mark = query.trim() === '' ? watermarks[group.key] ?? WATERMARK_BASE : group.rows.length
     const slice = watermarkRows(group.rows, mark)
+    // A folded group still says what is inside it: a live pulse when something
+    // runs, the unread dot when the only news is a finished turn.
+    const runningInside = group.rows.some((row) => !row.archived && (states.get(String(row.session.id)) ?? 'idle') === 'running')
+    const unreadInside = !runningInside && group.rows.some((row) => !row.archived && states.get(String(row.session.id)) === 'unread')
     return (
       <section className={CLS.group} key={group.key} aria-label={label} data-depth={depth}>
         <div
@@ -729,6 +745,11 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
             setDropKey(undefined)
             if (current === undefined || current.kind !== 'workspace') return
             if (current.workspaceKey === group.key) return
+            const blocked = reorderBlocked(view)
+            if (blocked !== undefined) {
+              setNotice(copy(blocked))
+              return
+            }
             run(props.insertWorkspaceBefore(current.id, group.workspaceId))
           }}
           onDragEnd={() => {
@@ -1543,6 +1564,67 @@ export function followParents(
   // Defensive: a parent cycle would leave groups unvisited.
   for (const group of groups) visit(group)
   return ordered
+}
+
+/**
+ * Arrange groups for the plain workspace list.
+ *
+ * Manual order is the host's committed `workspaceIds` order — the very list a
+ * drop rewrites — so it is displayed as-is; pulling a worktree back up to its
+ * repository would silently undo that drop. Recent-activity order is derived
+ * from the sessions instead, keeps nothing the user placed, so there the
+ * worktree keeps sitting beside the repository it was cut from.
+ *
+ * @param groups - groups in host order.
+ * @param parents - group key → parent group key.
+ * @param view - the active grouping and ordering.
+ * @returns the groups in display order.
+ */
+export function arrangeGroups(
+  groups: readonly Group[],
+  parents: ReadonlyMap<string, string | undefined>,
+  view: { readonly groupBy: GroupBy; readonly orderBy: OrderBy },
+): readonly Group[] {
+  if (view.groupBy !== 'workspace') return groups
+  return view.orderBy === 'updated' ? followParents(groups, parents) : groups
+}
+
+/**
+ * Children to nest under one group.
+ *
+ * Only the tree nests: the plain workspace list already carries every child at
+ * top level (see {@link arrangeGroups}), so nesting there would render the same
+ * workspace twice — once in place, once indented inside its owner.
+ *
+ * @param groupBy - the active grouping.
+ * @param key - the group's key.
+ * @param children - the tree's parent→children index.
+ * @returns the children to render inside the group.
+ */
+export function nestedChildren(
+  groupBy: GroupBy,
+  key: string,
+  children: ReadonlyMap<string, readonly Group[]>,
+): readonly Group[] {
+  return groupBy === 'workspace-tree' ? children.get(key) ?? [] : []
+}
+
+/**
+ * Why a drop cannot reorder the list right now, or undefined when it can.
+ *
+ * The message is a locale key so the row can say what to switch to; a drop that
+ * would be re-sorted away again is worse than no drop at all.
+ *
+ * @param view - the active grouping and ordering.
+ * @returns the locale key explaining the block, or undefined when drops work.
+ */
+export function reorderBlocked(
+  view: { readonly groupBy: GroupBy; readonly orderBy: OrderBy },
+): SidebarKey | undefined {
+  if (view.groupBy === 'flat') return 'orderFixedFlat'
+  if (view.groupBy === 'workspace-tree') return 'orderFixedTree'
+  if (view.orderBy !== 'manual') return 'orderNeedsManual'
+  return undefined
 }
 
 /**
