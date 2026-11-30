@@ -7,12 +7,14 @@
  *    不能被 followParents 拽回仓库上方（否则拖了等于没拖）。
  * 2. 「最近更新」是派生顺序，没有用户放置可丢，此时仍可把工作树排在仓库旁边。
  * 3. 平铺列表里每个子工作区只能出现一次：`groups` 已经含子组，再嵌套渲染就是两遍。
+ * 4. 工作区树里落点必须同级：树把工作树嵌在仓库里面，跨父的 drop 只能冒泡；
+ *    跨过「文件夹 / 普通工作区」分界时吸附到分界，否则下次渲染就被重排回去。
  *
  * @module @free-dsh-plugins/workspace-sidebar/tests/manual-order.client
  */
 
 import { describe, expect, it } from 'vitest'
-import { arrangeGroups, nestedChildren, reorderBlocked } from '../src/client/browser.tsx'
+import { arrangeGroups, groupTree, nestedChildren, reorderBlocked, workspaceDrop } from '../src/client/browser.tsx'
 
 /** 被测函数的组形态，直接从 arrangeGroups 取，免得依赖未导出的内部类型。 */
 type Group = Parameters<typeof arrangeGroups>[0][number]
@@ -96,9 +98,75 @@ describe('拖拽前的拦截', () => {
 
   it('会被重排盖回去的视图给出说明，而不是静默接受再弹回', () => {
     expect(reorderBlocked({ groupBy: 'workspace', orderBy: 'updated' })).toBe('orderNeedsManual')
-    expect(reorderBlocked({ groupBy: 'workspace-tree', orderBy: 'manual' })).toBe('orderFixedTree')
-    expect(reorderBlocked({ groupBy: 'workspace-tree', orderBy: 'updated' })).toBe('orderFixedTree')
+    expect(reorderBlocked({ groupBy: 'workspace-tree', orderBy: 'updated' })).toBe('orderNeedsManual')
     expect(reorderBlocked({ groupBy: 'flat', orderBy: 'manual' })).toBe('orderFixedFlat')
     expect(reorderBlocked({ groupBy: 'flat', orderBy: 'updated' })).toBe('orderFixedFlat')
+  })
+
+  it('工作区树在手动排序下可以拖', () => {
+    expect(reorderBlocked({ groupBy: 'workspace-tree', orderBy: 'manual' })).toBeUndefined()
+  })
+})
+
+describe('工作区树里的落点', () => {
+  /** 两个仓库各带一个工作树，另有两个独立工作区：树里是「文件夹段 + 普通段」两部分。 */
+  const foldedParents = new Map<string, string | undefined>([
+    ['wt-a', 'repo-a'],
+    ['wt-b', 'repo-b'],
+    ['repo-a', undefined],
+    ['repo-b', undefined],
+    ['solo', undefined],
+    ['solo2', undefined],
+  ])
+  const folded = groupTree(
+    [
+      groupOf('repo-a', 'D:/a'),
+      groupOf('wt-a', 'D:/a/.agents/worktrees/EXEPD-1'),
+      groupOf('repo-b', 'D:/b'),
+      groupOf('wt-b', 'D:/b/.agents/worktrees/EXEPD-2'),
+      groupOf('solo', 'D:/solo'),
+      groupOf('solo2', 'D:/solo2'),
+    ],
+    foldedParents,
+  )
+  // 根层是 [repo-a, repo-b, solo, solo2]：两个仓库各有子工作区，算文件夹。
+
+  it('同级按上下半区落点，末尾追加带 undefined 锚点', () => {
+    expect(workspaceDrop(folded, foldedParents, 'solo2', 'solo', 'before')).toEqual({
+      slot: { key: 'solo', half: 'before' },
+      anchor: 'solo',
+    })
+    // solo 拖到末项 solo2 下方：没有更后一项，交给宿主追加。
+    expect(workspaceDrop(folded, foldedParents, 'solo', 'solo2', 'after')).toEqual({
+      slot: { key: 'solo2', half: 'after' },
+      anchor: undefined,
+    })
+  })
+
+  it('跨父的工作区拒收，让事件冒泡到真正持有拖动项的祖先', () => {
+    expect(workspaceDrop(folded, foldedParents, 'solo', 'wt-a', 'before')).toBeUndefined()
+    expect(workspaceDrop(folded, foldedParents, 'wt-a', 'wt-b', 'after')).toBeUndefined()
+  })
+
+  it('普通工作区拖到文件夹行上，吸附到普通段首位', () => {
+    // solo2 落到文件夹段之后：接缝是普通段首个工作区 solo。
+    expect(workspaceDrop(folded, foldedParents, 'solo2', 'repo-a', 'before')).toEqual({
+      slot: { key: 'solo', half: 'before' },
+      anchor: 'solo',
+    })
+  })
+
+  it('文件夹拖到普通行上，吸附到文件夹段末尾', () => {
+    // repo-a 落到普通段之前：文件夹段最后一位是 repo-b。
+    expect(workspaceDrop(folded, foldedParents, 'repo-a', 'solo2', 'before')).toEqual({
+      slot: { key: 'solo', half: 'before' },
+      anchor: 'solo',
+    })
+  })
+
+  it('已经在分界上的拖动不再写宿主顺序', () => {
+    // repo-b 紧贴普通段首位 solo；solo 已经是普通段首位。
+    expect(workspaceDrop(folded, foldedParents, 'repo-b', 'solo2', 'before')).toBeUndefined()
+    expect(workspaceDrop(folded, foldedParents, 'solo', 'repo-a', 'before')).toBeUndefined()
   })
 })
