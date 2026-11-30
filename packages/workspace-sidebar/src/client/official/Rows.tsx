@@ -17,10 +17,9 @@ import {
   HoverCard, IconArchiveOutlineRegular,
   IconFolderCloseRegular, IconFolderOpenRegular,
   IconNewChatOutlineRegular, IconPinFillRegular,
-  IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, relativeTime, StateDot, Tooltip, useRowDragPreview,
+  IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, relativeTime, Tooltip, useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
-import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { abbreviateHomePath } from './util.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceBrowserProps } from './contract.ts'
@@ -292,6 +291,10 @@ function ProjectRow({
   const active = containsCurrentDescendant || (group.expanded && group.containsCurrent)
   const menuOpen = useContextMenuTarget(target => target?.kind === 'workspace' && target.value.workspaceId === row.workspaceId)
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
+  // 组头的状态点：有成员在跑就呼吸，否则有未读就一个绿点；两者都没有就不占位。
+  const attention: 'running' | 'unread' | undefined = row.runningInside
+    ? 'running'
+    : row.unreadInside ? 'unread' : undefined
   const workspaceMenuTarget = row.workspaceId !== undefined && row.cwd !== undefined
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
   const ownRow = (
@@ -319,6 +322,14 @@ function ProjectRow({
       <span className={clsx(css.slot, css.chevron)}>
         <IconTriangleRightFillRegular className={clsx(css.arrow, row.expanded && css.arrowOpen)} />
       </span>
+      {attention !== undefined && (
+        <span
+          className={css.groupDot}
+          data-kind={attention}
+          role="img"
+          aria-label={attention === 'running' ? t('status.running') : t('unread')}
+        />
+      )}
       <span className={css.projectText}>
         <span className={css.title}>{label}</span>
       </span>
@@ -372,12 +383,26 @@ function assertNever(value: never): never {
   throw new Error(`unknown pending interaction: ${String(value)}`)
 }
 
+/**
+ * 状态点的视觉基调。自绘而非官方 `StateDot`：官方的运行中是灰色旋转弧，
+ * 未读没有外观；这里四态各自一个颜色，运行中用呼吸动画。
+ */
+type StatusTone = 'running' | 'pending' | 'unread' | 'completed' | 'idle'
+
 interface SessionStatus {
-  /** `unread` 是官方三态之外的自绘第四态：StateDot 没有对应外观。 */
-  state: StateDotState | 'unread'
+  tone: StatusTone
   label: string
   /** Compact text that replaces the Session row's update time. */
   trailingLabel?: string
+}
+
+/**
+ * 自绘状态点：一个 10px 圆点，颜色与动效全部由 `data-tone` 在样式表里决定
+ * （颜色走主题语义 token，深浅两套主题都成立）。
+ * @param props.tone - 状态基调。
+ */
+function StatusDot({ tone }: { tone: StatusTone }) {
+  return <span className={css.statusDot} data-tone={tone} aria-hidden="true" />
 }
 
 /**
@@ -400,7 +425,7 @@ function sessionStatuses(
   const subagents: SessionStatus | undefined = node.runningSubagentCount === 0
     ? undefined
     : {
-      state: 'ongoing',
+      tone: 'running',
       label: t(
         node.runningSubagentCount === 1
           ? 'status.subagentsRunning.one'
@@ -412,21 +437,21 @@ function sessionStatuses(
   switch (node.pendingInteraction) {
     case 'approval':
       pending = {
-        state: 'warning',
+        tone: 'pending',
         label: t('status.waitingApproval'),
         trailingLabel: t('status.compact.approval'),
       }
       break
     case 'plan-review':
       pending = {
-        state: 'warning',
+        tone: 'pending',
         label: t('status.planReview'),
         trailingLabel: t('status.compact.planReview'),
       }
       break
     case 'question':
       pending = {
-        state: 'warning',
+        tone: 'pending',
         label: t('status.waitingAnswer'),
         trailingLabel: t('status.compact.answer'),
       }
@@ -437,13 +462,13 @@ function sessionStatuses(
   }
   if (pending !== undefined) return subagents === undefined ? [pending] : [pending, subagents]
   if (node.running) {
-    const primary: SessionStatus = { state: 'ongoing', label: t('status.running') }
+    const primary: SessionStatus = { tone: 'running', label: t('status.running') }
     return subagents === undefined ? [primary] : [primary, subagents]
   }
   if (subagents !== undefined) return [subagents]
-  if (kind === 'unread') return [{ state: 'unread', label: t('unread') }]
-  if (kind === 'completed' || node.completed) return [{ state: 'done', label: t('status.completed') }]
-  return [{ state: 'idle', label: t('status.idle') }]
+  if (kind === 'unread') return [{ tone: 'unread', label: t('unread') }]
+  if (kind === 'completed' || node.completed) return [{ tone: 'completed', label: t('status.completed') }]
+  return [{ tone: 'idle', label: t('status.idle') }]
 }
 
 /** Primary status dot plus every status's screen-reader label, shared by the search and session rows. */
@@ -451,9 +476,7 @@ function SessionStatusDots({ statuses }: { statuses: readonly [SessionStatus, ..
   const primary = statuses[0]
   return (
     <>
-      {primary.state === 'unread'
-        ? <span className={css.unreadDot} role="img" aria-label={primary.label} />
-        : <StateDot state={primary.state} />}
+      <StatusDot tone={primary.tone} />
       {statuses.map(status => (
         <span className={css.visuallyHidden} key={status.label}>{status.label}</span>
       ))}
@@ -489,7 +512,7 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t, read }: {
   // On archived rows the archived line already says the session is inactive,
   // so resting statuses (idle/completed/unread) drop; live activity still shows.
   const statuses = sessionStatuses(node, t, read)
-    .filter(status => !(node.archived && (status.state === 'done' || status.state === 'idle' || status.state === 'unread')))
+    .filter(status => !(node.archived && (status.tone === 'completed' || status.tone === 'idle' || status.tone === 'unread')))
   return (
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{displayTitle(node, t)}</div>
@@ -500,9 +523,7 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t, read }: {
       {renderSlot('sidebar.session.row.hover', { sessionId: node.id })}
       {statuses.map(status => (
         <div className={css.hoverStatus} key={status.label}>
-          {status.state === 'unread'
-            ? <span className={css.unreadDot} role="img" aria-label={status.label} />
-            : <StateDot state={status.state} />}
+          <StatusDot tone={status.tone} />
           <span>{status.label}</span>
         </div>
       ))}
@@ -558,7 +579,7 @@ export function SearchResultItem({
             archived rows it stays blank — the grayed row carries the
             archived look. */}
         <span className={css.slot}>
-          {!result.archived && primaryStatus.state !== 'idle' && (
+          {!result.archived && primaryStatus.tone !== 'idle' && (
             <SessionStatusDots statuses={statuses} />
           )}
         </span>
@@ -649,7 +670,7 @@ export function SessionNodeItem({
   const selected = node.id === currentId
   const statuses = sessionStatuses(node, t, read)
   const primaryStatus = statuses[0]
-  const showStatus = primaryStatus.state !== 'idle'
+  const showStatus = primaryStatus.tone !== 'idle'
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.

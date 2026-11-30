@@ -9,9 +9,12 @@ import { createWorkspaceViewStore } from '../src/client/official/stores.ts'
  * cannot silently restore the overwrite.
  */
 let serial = 0
+/** Backing map of the localStorage stub; scoped store keys land here too. */
+let storage: Map<string, string>
 
 beforeEach(() => {
   const map = new Map<string, string>()
+  storage = map
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: {
@@ -59,5 +62,20 @@ describe('视图排序账本', () => {
     expect(state.orderBy).toBe('manual')
     expect(state.sessionOrderByAccount['ws-a']).toEqual(['s3', 's2', 's1'])
     expect(state.sessionOrderByAccount['ws-b']).toEqual(['x', 'y'])
+  })
+})
+
+describe('侧边对话开关账本', () => {
+  it('默认不显示侧边对话，切换后写进持久化快照', () => {
+    const store = open()
+    expect(store.getSnapshot().sideChat).toBe('hide')
+    store.actions.setSideChat('only')
+    expect(store.getSnapshot().sideChat).toBe('only')
+    // The spec-scoped store keeps its own key ('<persist>.<scope>'), so find it
+    // rather than assuming the bare key.
+    const key = [...storage.keys()].find(name => name.startsWith('dsh.workspace-sidebar.view.v2'))
+    expect(key).toBeDefined()
+    const stored = JSON.parse(storage.get(key as string) ?? '{}')
+    expect(stored.sideChat).toBe('only')
   })
 })

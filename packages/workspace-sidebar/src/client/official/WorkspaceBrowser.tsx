@@ -32,7 +32,11 @@ import { workspaceDisplayTitle } from './util.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBrowserProps } from './contract.ts'
-import { visibleSessionList, visibleWorkspaces } from './visibility.ts'
+import {
+  filterSideChatList, filterSideChatWorkspaces, sideChatView,
+  visibleSessionList, visibleWorkspaces,
+} from './visibility.ts'
+import type { SideChatFilter } from './visibility.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from './tree.ts'
 import {
   deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningGroupKey, owningParentFolder,
@@ -177,13 +181,20 @@ function useNativeDragAcceptance(active: boolean): void {
 }
 
 /** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
-function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }: {
+function ViewOptionsMenu({
+  groupBy, orderBy, archivedFilter, sideChat, hasSideChats,
+  onGroupPick, onOrderPick, onArchivedFilterPick, onSideChatPick, t,
+}: {
   groupBy: SessionGroupBy
   orderBy: SessionOrderBy
   archivedFilter: ArchivedFilter
+  sideChat: SideChatFilter
+  /** dsh-sidenote 不在时没有可切换的对象，整组隐藏。 */
+  hasSideChats: boolean
   onGroupPick: (mode: SessionGroupBy) => void
   onOrderPick: (mode: SessionOrderBy) => void
   onArchivedFilterPick: (filter: ArchivedFilter) => void
+  onSideChatPick: (filter: SideChatFilter) => void
   t: WorkspaceBrowserProps['t']
 }) {
   const [open, setOpen] = useState(false)
@@ -205,11 +216,21 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
         { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
         { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
+        ...(hasSideChats
+          ? [
+            { type: 'separator' as const, id: 'side-chat-separator' },
+            { type: 'label' as const, id: 'side-chat', text: t('sideChatLabel') },
+            { id: 'hide-side', label: t('sideChatHide') },
+            { id: 'show-side', label: t('sideChatShow') },
+            { id: 'only-side', label: t('sideChatOnly') },
+          ]
+          : []),
       ]}
       selectedIds={[
         groupBy,
         orderBy,
         { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
+        { hide: 'hide-side', show: 'show-side', only: 'only-side' }[sideChat],
       ]}
       onSelect={(id) => {
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
@@ -217,6 +238,9 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
         else if (id === 'only-archived') onArchivedFilterPick('only')
+        else if (id === 'hide-side') onSideChatPick('hide')
+        else if (id === 'show-side') onSideChatPick('show')
+        else if (id === 'only-side') onSideChatPick('only')
         setOpen(false)
       }}
       align="end"
@@ -318,6 +342,8 @@ type SessionTreeProps = Pick<
   nestWorkspaces: boolean
   /** Explicit persisted group expansion, including descendants in tree mode. */
   groupExpansion: Readonly<Record<string, boolean>>
+  /** 'Only side chats' already narrows the list, so every remaining group opens to show its rows. */
+  revealAllGroups?: boolean | undefined
   /** Persist one Workspace group's expansion. */
   setGroupExpanded: (key: string, expanded: boolean) => void
   /** Save a drag order and select Manual. */
@@ -358,7 +384,7 @@ function SessionTree({
   onSessionRenameRequest,
   renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,
   insertWorkspaceBefore,
-  nestWorkspaces, groupExpansion, setGroupExpanded,
+  nestWorkspaces, groupExpansion, revealAllGroups, setGroupExpanded,
   setSessionOrder, home, read, t,
   revealSessionId, onSessionRevealed, shortcuts,
 }: SessionTreeProps) {
@@ -407,14 +433,14 @@ function SessionTree({
   const expandedGroups = useMemo(() => {
     const ancestorKeys = new Set<string | undefined>(parents.values())
     return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
-      .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
-  }, [groupExpansion, parents, workspaces])
+      .filter(key => revealAllGroups === true || (groupExpansion[key] ?? ancestorKeys.has(key)))
+  }, [groupExpansion, parents, revealAllGroups, workspaces])
   const groups = useMemo(
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
-    }),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
+    }, read),
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, read],
   )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
@@ -794,6 +820,7 @@ function FlatList({
           label={t('statusFilter')}
           options={STATUS_TABS.map(tab => ({ value: tab, label: t(TAB_LABEL[tab]) }))}
           onChange={onStatusTab}
+          className={css.statusSegments}
         />
       </div>
       <AnimatedRows
@@ -998,6 +1025,8 @@ export function WorkspaceBrowser({
   searchResultLimit,
   useDirectoryFlow,
   useHiddenSets,
+  useSideChats,
+  useHasSideChats,
   useHostInfo,
   useShortcuts,
   useWorkspaceShortcuts,
@@ -1015,18 +1044,31 @@ export function WorkspaceBrowser({
   const shortcutState = useWorkspaceShortcuts(state => state)
   // Ordering remains live while the rail or search replaces the list body.
   const hiddenSets = useHiddenSets(hidden => hidden)
+  // Side chats are a separate, user-owned switch: the workbench's exclusions are
+  // unconditional, these are 'hide' (shipped behaviour) | 'show' | 'only'.
+  const sideChatIds = useSideChats(ids => ids)
+  const sideChatsAvailable = useHasSideChats(present => present)
+  // 侧边对话三档；早于开关写下的快照没有这个字段，读作「不显示」（官方默认）。
+  const sideChat = useStore(s => s.sideChat ?? 'hide')
+  const sideView = useMemo(
+    () => sideChatView(sideChat, sideChatsAvailable, sideChatIds),
+    [sideChat, sideChatsAvailable, sideChatIds],
+  )
   const rawList = useSessions(state => state)
   const rawWorkspaces = useWorkspaces(state => state.items)
-  // The workbench hides dispatched Sessions and their Workspaces; dsh-sidenote
-  // hides its side chats. The shipped component was rewritten to apply both,
-  // and this fork builds the list itself, so it applies them here instead.
+  // The workbench hides dispatched Sessions and their Workspaces. The shipped
+  // component was rewritten to apply that, and this fork builds the list
+  // itself, so it applies it here instead.
+  // The Session list arrives after the first paint and the Host grows it in
+  // place, so the memo also watches the length: a filter evaluated against the
+  // empty first list must run again once the Sessions are there.
   const list = useMemo(
-    () => visibleSessionList(rawList, rawWorkspaces, hiddenSets),
-    [hiddenSets, rawList, rawWorkspaces],
+    () => filterSideChatList(visibleSessionList(rawList, rawWorkspaces, hiddenSets), sideView),
+    [hiddenSets, rawList, rawList.ids.length, rawWorkspaces, sideView],
   )
   const storedWorkspaces = useMemo(
-    () => visibleWorkspaces(rawWorkspaces, hiddenSets),
-    [hiddenSets, rawWorkspaces],
+    () => filterSideChatWorkspaces(visibleWorkspaces(rawWorkspaces, hiddenSets), sideView),
+    [hiddenSets, rawWorkspaces, rawWorkspaces.length, sideView],
   )
   // The resolved name, not `t`, is the memo dependency: the bound seat keeps
   // its identity across a language switch.
@@ -1438,9 +1480,12 @@ export function WorkspaceBrowser({
               groupBy={groupBy}
               orderBy={orderBy}
               archivedFilter={archivedFilter}
+              sideChat={sideChat}
+              hasSideChats={sideChatsAvailable}
               onGroupPick={actions.setGroupBy}
               onOrderPick={(mode) => { actions.setOrderBy(mode, activeSessionOrders) }}
               onArchivedFilterPick={actions.setArchivedFilter}
+              onSideChatPick={actions.setSideChat}
               t={t}
             />
           )}
@@ -1568,6 +1613,7 @@ export function WorkspaceBrowser({
                 nestWorkspaces={groupBy === 'workspace-tree'}
                 animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
                 groupExpansion={groupExpansion}
+                revealAllGroups={sideView?.mode === 'only'}
                 setGroupExpanded={actions.setGroupExpanded}
                 setSessionOrder={saveSessionOrder}
                 rowState={rowState}

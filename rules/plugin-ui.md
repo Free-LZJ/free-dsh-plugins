@@ -22,6 +22,10 @@
 - 只用 `--dsw-alias-*` 语义 token：`--dsw-alias-label-primary|secondary|tertiary`、`--dsw-alias-border-l1..l4`、`--dsw-alias-bg-layer-1..3`、`--dsw-alias-bg-overlay`、`--dsw-alias-interactive-bg-hover|active`。
 - 不得出现颜色字面量（`#fff`、`rgba(...)`）。
 - 不得复制静态色板值：`--dsw-static-*` 只允许在主题包；唯一例外是 DSH 文档里写明的那几处。
+- 状态色一律用 `--dsw-alias-state-*`，不得给状态另造固定色：进行中 `--dsw-alias-state-business-primary`、待确认 `--dsw-alias-state-warn-primary`、未读 `--dsw-alias-state-success-primary`、完成或惰性 `--dsw-alias-label-tertiary`、空闲 `--dsw-alias-state-idle-primary`。
+- 半透明一律写 `color-mix(in srgb, currentColor N%, transparent)`（或对某个 token 做 mix），**不写 `rgba(...)`**；发光、呼吸、悬浮底色都走这种方式，才能跟着主题走。
+- 任何配色都要假设「主题随时会被换成另一套浅色或深色」：不得把某一主题的背景当常量，也不得靠接近纯白／纯黑的字面量凑对比度；状态点、图标这类图形元素对比度不低于 3:1，正文不低于 4.5:1。
+- 状态不能只靠颜色区分（色盲与灰度主题）：颜色之外必须有形状、文字或位置差异（例如点的大小、伴随文案、行内标签）。
 
 ## 圆角：只用 token，按用途选档
 
@@ -51,6 +55,7 @@
 - 字号必须与行高成对出现（例如 14/22、13/20、12/18），不得只写 `font-size`。
 - 可交互元素保留 `--dsw-focus-ring-width` 的键盘焦点环（`outline-offset` 按组件选 2px 或 -2px）。
 - 仅悬停可见的控件必须在键盘聚焦时同样可见；保留 `prefers-reduced-motion` 行为。
+- 自己新增的动效（呼吸、脉冲、位移动画）必须在同一文件里给出 `@media (prefers-reduced-motion: reduce)` 降级（一般 `animation: none`），并且动效只用来表达「正在发生」，不得成为唯一的状态编码。
 
 ## 图标与作用域
 
@@ -59,7 +64,7 @@
 
 ## 验收
 
-改完界面要在**浅色与深色两种主题**下看实际渲染，至少覆盖默认、hover、键盘焦点三种状态。
+改完界面要在**浅色与深色两种主题**下看实际渲染，至少覆盖默认、hover、键盘焦点三种状态；带状态点或动效的界面再加看一次系统「减少动态效果」下的渲染。
 
 ## 检查
 
@@ -79,6 +84,8 @@ $src | Select-String -Pattern '--dsw-static-'
 $src | Select-String -Pattern 'border[a-z-]*:[^;]*1px'
 # 圆角写了局部数值 —— 应无输出
 $src | Select-String -Pattern 'border-radius:[^;]*[0-9]+px'
+# 动效自身有 `@keyframes`（人工复核：每个都要有 prefers-reduced-motion 降级）
+$src | Select-String -Pattern '@keyframes'
 # 手写控件：这些 role 由 ui-primitives 拥有 —— 应无输出
 $src | Select-String -Pattern 'role="(tablist|switch|checkbox|menuitem|menu)"'
 # 面板外壳拿视口高度当槽位高度（会被标题栏裁掉）—— 应无输出

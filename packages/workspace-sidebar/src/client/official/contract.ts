@@ -116,10 +116,14 @@ export type WorkspaceBrowserInjected = {
     workspaceShortcuts: HostObservable<WorkspaceShortcutState>
     shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
     /**
-     * Sessions and Workspaces the workbench and dsh-sidenote asked the sidebar
-     * to keep out of the list (one union: this fork renders the list itself).
+     * Sessions and Workspaces the workbench asked the sidebar to keep out of
+     * the list.
      */
     hiddenSets: HostObservable<HiddenSnapshot>
+    /** Session ids dsh-sidenote recorded as side chats; the browser owns the switch. */
+    sideChats: HostObservable<ReadonlySet<string>>
+    /** Whether dsh-sidenote's client half is loaded (it publishes no service to ask). */
+    hasSideChats: HostObservable<boolean>
   }
   /** Request the browser search and focus its input. */
   requestSearch: () => void
