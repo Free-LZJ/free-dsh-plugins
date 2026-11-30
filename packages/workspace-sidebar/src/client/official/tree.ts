@@ -106,6 +106,8 @@ export interface SearchResultNode {
   completed: boolean
   /** In the registry-global archive set: shown grayed and not openable. */
   archived: boolean
+  /** Last update, in ms; the local read watermark compares against it. */
+  updatedAt: number
   snippet?: string
 }
 
@@ -613,6 +615,7 @@ export function deriveSearchResults(
           : { pendingInteraction }),
         completed: status?.completionUnread === true,
         archived: archived.has(summary.id),
+        updatedAt: summary.updatedAt,
         ...match === undefined ? {} : { snippet: match.snippet },
       }
     }),

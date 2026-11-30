@@ -9,6 +9,7 @@ import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-sto
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from './tree.ts'
 import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from './tree.ts'
+import type { StatusTab } from '../row-status.ts'
 
 /** Browser-local order account for the hierarchy-free flat Session list. */
 export const FLAT_SESSION_ORDER_KEY = '__flat_session_order__'
@@ -28,6 +29,8 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>
   /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */
   archivedFilter?: ArchivedFilter
+  /** Flat-list status filter; omitted in snapshots written before the fourth state and read as 'all'. */
+  statusTab?: StatusTab
 }
 
 type SessionOrderSource = {
@@ -66,6 +69,7 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
+  setStatusTab: (draft: WorkspaceViewState, tab: StatusTab) => void
 }
 
 /** Copy read-only projections into the persisted mutable store representation. */
@@ -89,6 +93,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       groupExpansion: {},
       sessionOrderByAccount: {},
       archivedFilter: 'default',
+      statusTab: 'all',
     }),
     // Private key: the official plugin still runs (its entry stays registered at
     // priority 0 and only the component is shadowed), so sharing
@@ -143,6 +148,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         }))
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
+      setStatusTab: (d, tab: StatusTab) => { d.statusTab = tab },
     },
   })
 }
