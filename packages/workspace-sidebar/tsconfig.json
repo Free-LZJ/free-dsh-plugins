@@ -14,14 +14,61 @@
     // `LocaleNamespaceMap` keys) merges only into the identical physical module,
     // and without these mappings the declarations land on the other copy — the
     // symptom is "Property 'locale' does not exist on type 'Context'".
+    // One physical copy per package, including the branded ids and the
+    // declaration-entry subpaths.
+    //
+    // A wildcard cannot do this job. `@deepseek-ai/*` maps a bare specifier to
+    // the package directory, but a subpath specifier such as
+    // `@deepseek-ai/dsh-workspace/types` becomes "<pkg>/types", which is not a
+    // real directory; TypeScript then falls back to a node_modules walk and
+    // picks up whatever the pnpm store hoisted, which is a different peer
+    // variant with its own `[BRAND]` symbol — a branded id no rc.5 prop
+    // accepts. Listing every entry explicitly keeps the whole declaration
+    // graph on this package's copies even after pnpm reshuffles the store.
     "paths": {
-      // One physical copy per package, including the branded ids.
-      //
-      // Without this, `SessionId` from `dsh-session` and `WorkspaceId` from
-      // `dsh-workspace` resolve to different peer-variant directories in the
-      // pnpm store, and TypeScript treats two same-named branded strings as
-      // unrelated types: "Property '[BRAND]' is missing".
-      "@deepseek-ai/*": ["./node_modules/@deepseek-ai/*"]
+      // Workspace libraries resolve to their sources, as in tsconfig.base.
+      "@free-lzj/dsh-decision": ["../../packages/decision/src/index.ts"],
+      "@free-lzj/dsh-workbench/contract": ["../../packages/workbench/src/client/contract-entry.ts"],
+      "@deepseek-ai/cordis": ["./node_modules/@deepseek-ai/cordis/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-api-remote-access": ["./node_modules/@deepseek-ai/dsh-api-remote-access/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-api-remote-access/types": ["./node_modules/@deepseek-ai/dsh-api-remote-access/lib/types/types.d.ts"],
+      "@deepseek-ai/dsh-api-remote-access/client": ["./node_modules/@deepseek-ai/dsh-api-remote-access/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-api-remotes": ["./node_modules/@deepseek-ai/dsh-api-remotes/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-api-remotes/types": ["./node_modules/@deepseek-ai/dsh-api-remotes/lib/types/types.d.ts"],
+      "@deepseek-ai/dsh-api-remotes/client": ["./node_modules/@deepseek-ai/dsh-api-remotes/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-api-session-controller": ["./node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-api-session-controller/types": ["./node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/types.d.ts"],
+      "@deepseek-ai/dsh-api-session-controller/client": ["./node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-api-workspace-controller": ["./node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-api-workspace-controller/types": ["./node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/types/types.d.ts"],
+      "@deepseek-ai/dsh-api-workspace-controller/client": ["./node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-locale": ["./node_modules/@deepseek-ai/dsh-client-locale/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-locale/client": ["./node_modules/@deepseek-ai/dsh-client-locale/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-shortcuts": ["./node_modules/@deepseek-ai/dsh-client-shortcuts/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-shortcuts/client": ["./node_modules/@deepseek-ai/dsh-client-shortcuts/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-store": ["./node_modules/@deepseek-ai/dsh-client-store/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-context-menu": ["./node_modules/@deepseek-ai/dsh-client-ui-context-menu/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-context-menu/client": ["./node_modules/@deepseek-ai/dsh-client-ui-context-menu/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-layout": ["./node_modules/@deepseek-ai/dsh-client-ui-layout/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-layout/client": ["./node_modules/@deepseek-ai/dsh-client-ui-layout/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-primitives": ["./node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-renderer": ["./node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-renderer/client": ["./node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-session": ["./node_modules/@deepseek-ai/dsh-client-ui-session/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-session/client": ["./node_modules/@deepseek-ai/dsh-client-ui-session/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-sidebar": ["./node_modules/@deepseek-ai/dsh-client-ui-sidebar/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-sidebar/client": ["./node_modules/@deepseek-ai/dsh-client-ui-sidebar/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-slots": ["./node_modules/@deepseek-ai/dsh-client-ui-slots/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-workspace": ["./node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-workspace/client": ["./node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-host-webserver": ["./node_modules/@deepseek-ai/dsh-host-webserver/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-session": ["./node_modules/@deepseek-ai/dsh-session/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-typert-protocol": ["./node_modules/@deepseek-ai/dsh-typert-protocol/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-session/types": ["./node_modules/@deepseek-ai/dsh-session/lib/types/types.d.ts"],
+      "@deepseek-ai/dsh-util-values": ["./node_modules/@deepseek-ai/dsh-util-values/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-util-workspace-path": ["./node_modules/@deepseek-ai/dsh-util-workspace-path/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-workspace": ["./node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts"],
+      "@deepseek-ai/dsh-workspace/types": ["./node_modules/@deepseek-ai/dsh-workspace/lib/types/types.d.ts"]
     }
   },
   "include": ["src", "tests"]
