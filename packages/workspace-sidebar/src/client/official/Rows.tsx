@@ -25,6 +25,8 @@ import { abbreviateHomePath } from './util.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceBrowserProps } from './contract.ts'
 import type { GroupNode, SearchResultNode, SessionNode } from './tree.ts'
+import type { ReadState } from '../read-state.ts'
+import { rowStateOf } from '../row-status.ts'
 import css from './Rows.module.css.ts'
 
 /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
@@ -371,7 +373,8 @@ function assertNever(value: never): never {
 }
 
 interface SessionStatus {
-  state: StateDotState
+  /** `unread` 是官方三态之外的自绘第四态：StateDot 没有对应外观。 */
+  state: StateDotState | 'unread'
   label: string
   /** Compact text that replaces the Session row's update time. */
   trailingLabel?: string
@@ -382,9 +385,18 @@ interface SessionStatus {
  * outranks completion reminders.
  */
 function sessionStatuses(
-  node: Pick<SessionNode, 'pendingInteraction' | 'running' | 'runningSubagentCount' | 'completed'>,
+  node: Pick<SessionNode, 'id' | 'pendingInteraction' | 'running' | 'runningSubagentCount' | 'completed' | 'updatedAt'> & {
+    /** 空白行（还没有第一条消息）不参与已读判定；搜索行不带这个字段。 */
+    blank?: boolean
+  },
   t: RowTranslate,
+  read?: ReadState,
 ): readonly [SessionStatus, ...SessionStatus[]] {
+  // 有本地水位时，「已完成」被拆成 unread / completed 两态；没有水位
+  // （例如搜索行还没接上水位）时保持官方三态。
+  const kind = read === undefined
+    ? undefined
+    : rowStateOf({ ...node, blank: node.blank === true }, read)
   const subagents: SessionStatus | undefined = node.runningSubagentCount === 0
     ? undefined
     : {
@@ -429,15 +441,19 @@ function sessionStatuses(
     return subagents === undefined ? [primary] : [primary, subagents]
   }
   if (subagents !== undefined) return [subagents]
-  if (node.completed) return [{ state: 'done', label: t('status.completed') }]
+  if (kind === 'unread') return [{ state: 'unread', label: t('unread') }]
+  if (kind === 'completed' || node.completed) return [{ state: 'done', label: t('status.completed') }]
   return [{ state: 'idle', label: t('status.idle') }]
 }
 
 /** Primary status dot plus every status's screen-reader label, shared by the search and session rows. */
 function SessionStatusDots({ statuses }: { statuses: readonly [SessionStatus, ...SessionStatus[]] }) {
+  const primary = statuses[0]
   return (
     <>
-      <StateDot state={statuses[0].state} />
+      {primary.state === 'unread'
+        ? <span className={css.unreadDot} role="img" aria-label={primary.label} />
+        : <StateDot state={primary.state} />}
       {statuses.map(status => (
         <span className={css.visuallyHidden} key={status.label}>{status.label}</span>
       ))}
@@ -460,18 +476,20 @@ function PinnedIndicator({ t }: { t: RowTranslate }) {
  * section, and every relevant live status. The task section sits above the
  * status lines so they stay the card's trailing status line.
  */
-function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
+function SessionHoverContent({ node, cwd, now, renderSlot, t, read }: {
   node: SessionNode
   /** Display working directory; absent omits the line. */
   cwd: string | undefined
   now: number
   renderSlot: RowRenderSlots
   t: RowTranslate
+  /** 本地已读水位；缺席时退回官方三态。 */
+  read?: ReadState | undefined
 }) {
   // On archived rows the archived line already says the session is inactive,
-  // so resting statuses (idle/completed) drop; live activity still shows.
-  const statuses = sessionStatuses(node, t)
-    .filter(status => !(node.archived && (status.state === 'done' || status.state === 'idle')))
+  // so resting statuses (idle/completed/unread) drop; live activity still shows.
+  const statuses = sessionStatuses(node, t, read)
+    .filter(status => !(node.archived && (status.state === 'done' || status.state === 'idle' || status.state === 'unread')))
   return (
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{displayTitle(node, t)}</div>
@@ -482,7 +500,9 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
       {renderSlot('sidebar.session.row.hover', { sessionId: node.id })}
       {statuses.map(status => (
         <div className={css.hoverStatus} key={status.label}>
-          <StateDot state={status.state} />
+          {status.state === 'unread'
+            ? <span className={css.unreadDot} role="img" aria-label={status.label} />
+            : <StateDot state={status.state} />}
           <span>{status.label}</span>
         </div>
       ))}
@@ -511,17 +531,19 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
  * @returns the result row.
  */
 export function SearchResultItem({
-  result, currentId, onOpen, onUnarchive, useSessionAccess, t,
+  result, currentId, onOpen, onUnarchive, useSessionAccess, t, read,
 }: {
   result: SearchResultNode
   currentId: string | undefined
   onOpen: (id: SearchResultNode['id']) => void
   onUnarchive: (id: SearchResultNode['id']) => void
   t: RowTranslate
+  /** 本地已读水位；缺席时退回官方三态。 */
+  read?: ReadState | undefined
 } & Pick<WorkspaceBrowserProps, 'useSessionAccess'>) {
   const selected = result.id === currentId
   const canUnarchive = useSessionAccess(result.id, 'workspace/unarchiveSession')
-  const statuses = sessionStatuses(result, t)
+  const statuses = sessionStatuses(result, t, read)
   const primaryStatus = statuses[0]
   return (
     <div
@@ -595,7 +617,7 @@ export function SearchResultItem({
  */
 export function SessionNodeItem({
   node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuTarget,
-  useContextMenu, onReveal, drag, home, useSessionAccess, t,
+  useContextMenu, onReveal, drag, home, useSessionAccess, read, t,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
@@ -612,6 +634,8 @@ export function SessionNodeItem({
   drag?: RowDragProps | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
+  /** 本地已读水位；缺席时退回官方三态。 */
+  read?: ReadState | undefined
   t: RowTranslate
 } & Pick<WorkspaceBrowserProps, 'useSessionAccess'> & PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
@@ -623,7 +647,7 @@ export function SessionNodeItem({
   const row = node
   const title = displayTitle(node, t)
   const selected = node.id === currentId
-  const statuses = sessionStatuses(node, t)
+  const statuses = sessionStatuses(node, t, read)
   const primaryStatus = statuses[0]
   const showStatus = primaryStatus.state !== 'idle'
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
@@ -769,6 +793,7 @@ export function SessionNodeItem({
         cwd={row.cwd === undefined ? undefined : abbreviateHomePath(row.cwd, home)}
         now={now}
         renderSlot={renderSlot}
+        read={read}
         t={t}
       />}
       openDelayMs={800}

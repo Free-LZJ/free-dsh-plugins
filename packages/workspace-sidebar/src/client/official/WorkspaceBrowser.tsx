@@ -22,7 +22,7 @@ import {
   IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
-  IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
+  IconWorkspaceTreeOutlineRegular, Menu, SegmentedControl, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   SessionListState, SessionSearchResultItem,
@@ -40,6 +40,12 @@ import {
 } from './tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from './stores.ts'
+import {
+  EMPTY_READ, markSeen, observeRead, parseRead, pruneRead, READ_KEY, serializeRead,
+  type ReadSnapshot, type ReadState,
+} from '../read-state.ts'
+import { filterByStatus, STATUS_TABS, type StatusTab } from '../row-status.ts'
+import type { SidebarKey } from '../locales.ts'
 import { WorkspacePickFlow } from './WorkspacePickFlow.tsx'
 import css from './WorkspaceBrowser.module.css.ts'
 
@@ -56,6 +62,37 @@ const SEARCH_QUERY_MAX_CODE_UNITS = 500
 const SESSION_WATERMARK_BASE = 5
 /** Highest watermark that attention-bearing Sessions raise automatically; Show more and search reveals may exceed it. */
 const SESSION_WATERMARK_AUTO_MAX = 50
+
+/** 单列四档状态标签的文案 key。 */
+const TAB_LABEL: Record<StatusTab, SidebarKey> = {
+  all: 'tabAll',
+  running: 'tabRunning',
+  unread: 'tabUnread',
+  completed: 'tabCompleted',
+}
+
+/**
+ * 读取本插件的已读水位。
+ * @returns 解析后的记录，以及本构建是否允许写回。
+ */
+function readStoredRead(): ReadSnapshot {
+  try {
+    return parseRead(window.localStorage.getItem(READ_KEY))
+  } catch {
+    return { state: EMPTY_READ, writable: false }
+  }
+}
+
+/**
+ * 写回已读水位；存储不可用（隐私模式 / 配额满）时静默丢弃，本次会话内的
+ * 未读仍然生效，只是不跨刷新保留。
+ * @param state - 要写入的记录。
+ */
+function writeStoredRead(state: ReadState): void {
+  try {
+    window.localStorage.setItem(READ_KEY, serializeRead(state))
+  } catch { /* 见 JSDoc。 */ }
+}
 
 /** Show the blank row plus the first `watermark` non-blank rows, in list order. */
 function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
@@ -267,6 +304,8 @@ type SessionTreeProps = Pick<
   list: SessionListState
   /** Host account home for POSIX hover-path abbreviation. */
   home?: string | undefined
+  /** 本地已读水位；缺席时行状态退回官方三态。 */
+  read?: ReadState | undefined
   /** Workspaces in Host group order with browser-projected Session order. */
   workspaces: readonly WorkspaceView[]
   /** Browser-projected order for Sessions outside every Workspace. */
@@ -320,7 +359,7 @@ function SessionTree({
   renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
-  setSessionOrder, home, t,
+  setSessionOrder, home, read, t,
   revealSessionId, onSessionRevealed, shortcuts,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
@@ -633,6 +672,7 @@ function SessionTree({
                 : undefined}
               drag={dragProps}
               home={home}
+              read={read}
               useSessionAccess={useSessionAccess}
               t={t}
             />
@@ -690,7 +730,8 @@ function SessionTree({
 function FlatList({
   list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
-  revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, home, t,
+  revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, home, read, t,
+  statusTab, onStatusTab,
 }: Pick<
   SessionTreeProps,
   | 'useSessionStatus'
@@ -708,16 +749,26 @@ function FlatList({
   | 'rowState'
   | 'onLeaveArchivedOnly'
   | 'home'
+  | 'read'
   | 't'
 > & {
   list: SessionListState
   sessionIds: readonly SessionId[]
+  /** 单列顶部的状态筛选标签。 */
+  statusTab: StatusTab
+  /** 切换状态筛选。 */
+  onStatusTab: (tab: StatusTab) => void
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
-  const rows = useMemo(
+  const allRows = useMemo(
     () => deriveFlat(list, sessionIds, rowState, statuses),
     [list, sessionIds, rowState, statuses],
+  )
+  // 筛选只影响呈现：拖动仍然按完整行集计算落点。
+  const rows = useMemo(
+    () => filterByStatus(allRows, read ?? EMPTY_READ, statusTab),
+    [allRows, read, statusTab],
   )
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
@@ -735,6 +786,16 @@ function FlatList({
   const now = Date.now()
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
+      {/* 单列才有状态标签：分组视图里每行已经按工作区分段，再筛会让分组失去意义。 */}
+      <div className={css.statusTabs}>
+        <SegmentedControl
+          id="dshws-status"
+          value={statusTab}
+          label={t('statusFilter')}
+          options={STATUS_TABS.map(tab => ({ value: tab, label: t(TAB_LABEL[tab]) }))}
+          onChange={onStatusTab}
+        />
+      </div>
       <AnimatedRows
         className={clsx(css.list, css.flatList)}
         role="tree"
@@ -743,9 +804,14 @@ function FlatList({
         ready={list.phase === 'ready' && workspaceReady && drag === null}
         resetKey={animationResetKey}
       >
-        {rows.length === 0 && (
-          <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
-        )}
+        {rows.length === 0 && (statusTab !== 'all' && allRows.length > 0
+          ? (
+            <div className={css.emptyState} data-row-key="empty">
+              <div>{t('tabEmpty')}</div>
+              <div>{t('tabEmptyHint')}</div>
+            </div>
+          )
+          : <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />)}
         {rows.map((node) => {
           const active = drag !== null && drag.pinned === node.pinned
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
@@ -787,6 +853,7 @@ function FlatList({
                 },
               }}
               home={home}
+              read={read}
               t={t}
             />
           )
@@ -817,8 +884,11 @@ function SearchResults({
   resultLimit,
   usePanelInfo,
   useSessionAccess,
+  read,
   t,
 }: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'> & {
+  /** 本地已读水位；缺席时行状态退回官方三态。 */
+  read?: ReadState | undefined
   workspaces: readonly WorkspaceView[]
   archivedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
@@ -865,6 +935,7 @@ function SearchResults({
               onOpen={open}
               onUnarchive={onUnarchive}
               useSessionAccess={useSessionAccess}
+              read={read}
               t={t}
             />
           ))}
@@ -981,6 +1052,15 @@ export function WorkspaceBrowser({
   const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
   const groupExpansion = useStore(s => s.groupExpansion)
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
+  // 单列状态筛选；早于第四态写下的快照没有这个字段，读作「全部」。
+  const statusTab = useStore(s => s.statusTab ?? 'all')
+  const statuses = useSessionStatus(state => state)
+  // 已读水位：本地记录是「读没读过」的唯一权威，宿主的 completionUnread
+  // 只是它的一个输入（见 read-state.ts）。
+  const readSnapshot = useRef<ReadSnapshot | undefined>(undefined)
+  readSnapshot.current ??= readStoredRead()
+  const [read, setRead] = useState<ReadState>(readSnapshot.current.state)
+  const readWritable = readSnapshot.current.writable
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
   const guardedOpen = (sessionId: SessionId): void => {
@@ -988,6 +1068,9 @@ export function WorkspaceBrowser({
       notifyArchivedNotOpenable()
       return
     }
+    // 打开即已读：水位立刻推进，和宿主清除自己的 completionUnread 是同一刻。
+    const session = list.byId[sessionId]
+    if (session !== undefined) setRead(current => markSeen(current, String(sessionId), session.updatedAt ?? 0))
     open(sessionId)
   }
   const leaveArchivedOnly = (): void => { actions.setArchivedFilter('default') }
@@ -1010,6 +1093,50 @@ export function WorkspaceBrowser({
     [orderState, archivedFilter],
   )
   const flatMemberIds = useMemo(() => sessionMemberIds(list), [list])
+  // 首次见到的会话记一个水位：宿主已经报未读的记 0（保持未读），其余记
+  // 当前 updatedAt（新会话不算未读）。顺手清掉已经不存在的会话。
+  useEffect(() => {
+    if (list.phase !== 'ready') return
+    const live = new Set(list.ids.map(id => String(id)))
+    setRead((current) => {
+      const entries = list.ids.flatMap((id) => {
+        const session = list.byId[id]
+        if (session === undefined) return []
+        return [{
+          sessionId: String(id),
+          updatedAt: session.updatedAt ?? 0,
+          unread: statuses.get(id)?.completionUnread === true,
+        }]
+      })
+      return pruneRead(observeRead(current, entries), live)
+    })
+  }, [list, statuses])
+  // 写回：只有本构建认识这份记录时才落盘，降级版本不覆盖新格式。
+  useEffect(() => {
+    if (readWritable) writeStoredRead(read)
+  }, [read, readWritable])
+  // 正在看的会话每秒续一次水位；页面不可见或没焦点时不写，避免后台标签
+  // 把「用户不在看」的时间也记成已读。
+  useEffect(() => {
+    if (mainSessionId === undefined) return
+    const session = list.byId[mainSessionId]
+    if (session === undefined) return
+    const sessionId = String(mainSessionId)
+    const updatedAt = session.updatedAt ?? 0
+    const commit = (): void => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return
+      setRead(current => markSeen(current, sessionId, updatedAt))
+    }
+    commit()
+    const timer = window.setInterval(commit, 1_000)
+    document.addEventListener('visibilitychange', commit)
+    window.addEventListener('focus', commit)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', commit)
+      window.removeEventListener('focus', commit)
+    }
+  }, [list.byId, mainSessionId])
   const orderedWorkspaces = useMemo(() => workspaces.map((workspace) => {
     const memberIds = workspace.sessionIds
     const baseOrder = orderBy === 'updated'
@@ -1392,6 +1519,7 @@ export function WorkspaceBrowser({
               query={normalizedQuery}
               remote={remoteSearch}
               resultLimit={searchResultLimit}
+              read={read}
               t={t}
             />
           )
@@ -1416,6 +1544,9 @@ export function WorkspaceBrowser({
                 revealSessionId={revealSessionId}
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
+                read={read}
+                statusTab={statusTab}
+                onStatusTab={actions.setStatusTab}
                 t={t}
               />
             )
@@ -1447,6 +1578,7 @@ export function WorkspaceBrowser({
                 revealSessionId={revealSessionId}
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
+                read={read}
                 t={t}
               />
             ))}
