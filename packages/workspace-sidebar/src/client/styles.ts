@@ -23,6 +23,8 @@ export const CLS = {
   groupChevron: 'dshws-groupChevron',
   groupTitle: 'dshws-groupTitle',
   groupDot: 'dshws-groupDot',
+  tabs: 'dshws-tabs',
+  tabsControl: 'dshws-tabsControl',
   groupCount: 'dshws-groupCount',
   groupAdd: 'dshws-groupAdd',
   groupActions: 'dshws-groupActions',
@@ -70,6 +72,11 @@ const CSS = `
   min-width: 0;
   gap: 2px;
   padding: 2px 0 8px;
+  /* The shell keeps the slot mounted while the panel is collapsed into its
+     rail, squeezing us to ~35px; without this the rows wrap into vertical
+     glyphs. Query our own width and paint nothing below the rail width, so the
+     collapsed sidebar stays clean (the expand affordance is the shell's own). */
+  container-type: inline-size;
 }
 .${CLS.head} {
   display: flex;
@@ -89,6 +96,17 @@ const CSS = `
   display: flex;
   align-items: center;
   gap: 2px;
+}
+.${CLS.tabs} {
+  padding: 2px 8px 4px;
+}
+.${CLS.tabsControl} {
+  width: 100%;
+}
+/* The primitive sizes a segment for a wide toolbar; the sidebar is narrow, so
+   the four status tabs tighten their inline padding instead of overflowing. */
+.${CLS.tabsControl} > button {
+  padding: 0 6px;
 }
 .${CLS.iconButton} {
   width: 22px;
@@ -188,6 +206,11 @@ const CSS = `
   border-radius: 50%;
   background: var(--dsw-alias-state-business-primary);
   animation: dshws-pulse 1.6s ease-in-out infinite;
+}
+/* An unread mark is steady news, not work in progress: no pulse. */
+.${CLS.groupDot}[data-kind='unread'] {
+  background: var(--dsw-alias-state-success-primary);
+  animation: none;
 }
 .${CLS.groupCount} {
   flex: 0 0 auto;
@@ -299,23 +322,36 @@ const CSS = `
   flex: 0 0 auto;
   align-items: center;
 }
+/* The idle seat stays empty: a session this build has no news about must not
+   read as "done" just because it is old. */
 .${CLS.rowDot} {
   flex: 0 0 auto;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--dsw-alias-label-tertiary);
-  opacity: 0.5;
+  background: transparent;
 }
 .${CLS.rowDot}[data-state='running'] {
   background: var(--dsw-alias-state-business-primary);
-  opacity: 1;
   animation: dshws-pulse 1.6s ease-in-out infinite;
+}
+/* A turn blocked on the operator (approval or question). Amber, not the pulse:
+   the session is not working, it is waiting. */
+.${CLS.rowDot}[data-state='pending'] {
+  background: var(--dsw-alias-state-warn-primary);
+}
+/* A finished turn the operator has not opened yet. */
+.${CLS.rowDot}[data-state='unread'] {
+  background: var(--dsw-alias-state-success-primary);
+}
+/* A finished turn the operator has read. */
+.${CLS.rowDot}[data-state='completed'] {
+  background: var(--dsw-alias-label-tertiary);
+  opacity: 0.5;
 }
 .${CLS.rowDot}[data-state='blank'] {
   background: transparent;
   border: 0.5px solid var(--dsw-alias-label-tertiary);
-  opacity: 1;
 }
 .${CLS.rowTitle} {
   flex: 1 1 auto;
@@ -552,6 +588,13 @@ const CSS = `
 @media (prefers-reduced-motion: reduce) {
   .${CLS.rowDot}[data-state='running'] { animation: none; }
   .${CLS.groupDot} { animation: none; }
+}
+/* Last in the sheet on purpose: the container query must win over the display
+   rules above, which have the same specificity. */
+@container (max-width: 120px) {
+  .${CLS.root} > * {
+    display: none;
+  }
 }
 `
 

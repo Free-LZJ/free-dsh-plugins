@@ -11,7 +11,8 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { buildFlat, buildGroups, followParents, groupTree, owningParentFolder, viewMenu, watermarkRows } from '../src/client/browser.tsx'
+import { buildFlat, buildGroups, filterByStatus, followParents, groupTree, migrateView, owningParentFolder, rowStates, viewMenu, watermarkRows } from '../src/client/browser.tsx'
+import type { ReadState } from '../src/client/read-state.ts'
 import type { HiddenSnapshot } from '../src/client/visibility.ts'
 
 /** 两个快照的形参类型，直接从被测函数取，免得依赖某一份契约副本。 */
@@ -27,6 +28,8 @@ interface RowSpec {
   readonly origin?: 'subagent'
   readonly archived?: boolean
   readonly blank?: boolean
+  /** Live running flag on the summary itself. */
+  readonly running?: boolean
   /** `retainedBy.mainView` count: non-zero means the main view sits on this row. */
   readonly mainView?: number
 }
@@ -45,7 +48,7 @@ function sessionsOf(rows: readonly RowSpec[]): Sessions {
       title: row.title,
       cwd: row.cwd,
       origin: row.origin,
-      running: false,
+      running: row.running ?? false,
       blank: row.blank ?? false,
       retainedBy: { mainView: row.mainView ?? 0 },
       updatedAt: row.updatedAt ?? 0,
@@ -473,3 +476,135 @@ describe('展示方式菜单', () => {
     expect(ids).toEqual(expect.arrayContaining(['workspace', 'order-manual', 'only-archived']))
   })
 })
+describe('行状态四态', () => {
+  const sessions = sessionsOf([
+    { id: 's-running', updatedAt: 40, running: true },
+    { id: 's-pending', updatedAt: 45 },
+    { id: 's-pending-running', updatedAt: 46, running: true },
+    { id: 's-pending-host-unread', updatedAt: 47 },
+    { id: 's-host-unread', updatedAt: 35 },
+    { id: 's-unread', updatedAt: 30 },
+    { id: 's-done', updatedAt: 20 },
+    { id: 's-idle', updatedAt: 10 },
+    { id: 's-draft', updatedAt: 15, blank: true },
+  ])
+  const statuses = new Map([
+    ['s-running', { running: true, completionUnread: false }],
+    ['s-pending', { running: false, pendingInteraction: true }],
+    ['s-pending-running', { running: true, pendingInteraction: true }],
+    ['s-pending-host-unread', { running: false, pendingInteraction: true, completionUnread: true }],
+    ['s-host-unread', { running: false, completionUnread: true }],
+    ['s-unread', { running: false, completionUnread: false }],
+    ['s-done', { running: false, completionUnread: false }],
+  ]) as unknown as Parameters<typeof rowStates>[1]
+  const read: ReadState = { version: 1, seenAt: { 's-unread': 25, 's-done': 20 } }
+
+  it('进行中压过一切：跑着的会话哪怕水印没到也是 running', () => {
+    const states = rowStates(sessions, statuses, { version: 1, seenAt: {} })
+    expect(states.get('s-running')).toBe('running')
+  })
+
+  it('宿主报告等待确认的会话是 pending', () => {
+    const states = rowStates(sessions, statuses, { version: 1, seenAt: {} })
+    expect(states.get('s-pending')).toBe('pending')
+  })
+
+  it('pending 压过未读，但压不过进行中', () => {
+    const states = rowStates(sessions, statuses, { version: 1, seenAt: {} })
+    expect(states.get('s-pending-host-unread')).toBe('pending')
+    expect(states.get('s-pending-running')).toBe('running')
+  })
+
+  it('宿主报告未读的会话是 unread', () => {
+    const states = rowStates(sessions, statuses, read)
+    expect(states.get('s-host-unread')).toBe('unread')
+  })
+
+  it('水印落后于更新时间就是 unread', () => {
+    const states = rowStates(sessions, statuses, read)
+    expect(states.get('s-unread')).toBe('unread')
+  })
+
+  it('水印追上更新时间就是 completed', () => {
+    const states = rowStates(sessions, statuses, read)
+    expect(states.get('s-done')).toBe('completed')
+  })
+
+  it('既没水印也没状态的会话是 idle，草稿是 blank', () => {
+    const states = rowStates(sessions, statuses, read)
+    expect(states.get('s-idle')).toBe('idle')
+    expect(states.get('s-draft')).toBe('blank')
+  })
+
+  it('归档行在行渲染时被压成 idle：归档不报未读', () => {
+    const states = rowStates(sessions, statuses, read)
+    // SessionRow 用 row.archived 覆盖状态，这里钉的是被覆盖前的原始判定。
+    expect(states.get('s-unread')).toBe('unread')
+  })
+})
+
+describe('状态标签过滤', () => {
+  const sessions = sessionsOf([
+    { id: 's-unread', updatedAt: 30 },
+    { id: 's-done', updatedAt: 20 },
+    { id: 's-fresh', updatedAt: 10, blank: true, mainView: 1 },
+  ])
+  const workspaces = workspacesOf([{ id: 'w-all', members: ['s-unread', 's-done', 's-fresh'] }])
+  const read: ReadState = { version: 1, seenAt: { 's-unread': 25, 's-done': 20 } }
+  const states = rowStates(sessions, statusesOf(), read)
+  const rows = must(buildFlat(sessions, workspaces, hiding(), '', 'default', undefined)[0]).rows
+
+  it('全部：一行不少，且原样返回', () => {
+    expect(filterByStatus(rows, states, 'all')).toBe(rows)
+  })
+
+  it('未读：只剩跑完没点开的那条', () => {
+    expect(filterByStatus(rows, states, 'unread').map((row) => String(row.session.id))).toEqual(['s-unread'])
+  })
+
+  it('已完成：只剩看过的会话', () => {
+    expect(filterByStatus(rows, states, 'completed').map((row) => String(row.session.id))).toEqual(['s-done'])
+  })
+
+  it('进行中：没有在跑的会话时为空', () => {
+    expect(filterByStatus(rows, states, 'running')).toEqual([])
+  })
+
+  it('归档行永不进状态标签', () => {
+    const archived = buildFlat(sessions, workspacesOf([{ id: 'w-all', members: ['s-unread'] }], ['s-unread']), hiding(), '', 'show', undefined)
+    const archivedRows = must(archived[0]).rows
+    expect(archivedRows[0]!.archived).toBe(true)
+    expect(filterByStatus(archivedRows, states, 'unread')).toEqual([])
+  })
+})
+
+describe('展示方式的持久化迁移', () => {
+  it('旧文档没有 statusTab 时读作全部', () => {
+    expect(migrateView({ groupBy: 'flat', orderBy: 'updated' }).statusTab).toBe('all')
+  })
+
+  it('当前文档原样读回', () => {
+    const view = migrateView({ groupBy: 'flat', orderBy: 'manual', archivedFilter: 'show', sideChat: 'only', statusTab: 'unread' })
+    expect(view).toEqual({ groupBy: 'flat', orderBy: 'manual', archivedFilter: 'show', sideChat: 'only', statusTab: 'unread' })
+  })
+
+  it('非法 statusTab 回退全部，其它字段照旧', () => {
+    expect(migrateView({ statusTab: 'bogus', groupBy: 'workspace-tree' })).toEqual({
+      groupBy: 'workspace-tree',
+      orderBy: 'manual',
+      archivedFilter: 'default',
+      sideChat: 'hide',
+      statusTab: 'all',
+    })
+  })
+
+  it('幂等：迁移结果再迁移不变', () => {
+    const once = migrateView({ groupBy: 'flat', statusTab: 'completed' })
+    expect(migrateView(once)).toEqual(once)
+  })
+})
+
+/** 没有宿主状态时用空快照。 */
+function statusesOf(): Parameters<typeof rowStates>[1] {
+  return new Map() as unknown as Parameters<typeof rowStates>[1]
+}

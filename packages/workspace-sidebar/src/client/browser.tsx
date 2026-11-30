@@ -20,10 +20,12 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { DragEvent, ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { Button, HoverCard, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseOutlineRegular, IconEllipsisOutlineRegular, IconFlatListOutlineRegular, IconFolderCloseRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconPlusOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular, IconWorkspaceTreeOutlineRegular, Input, Menu, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, HoverCard, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseOutlineRegular, IconEllipsisOutlineRegular, IconFlatListOutlineRegular, IconFolderCloseRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconPlusOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular, IconWorkspaceTreeOutlineRegular, Input, Menu, Modal, SegmentedControl, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { CLS } from './styles.ts'
 import type { SidebarKey } from './locales.ts'
+import { isUnread, markSeen, observeRead, parseRead, pruneRead, READ_KEY, serializeRead } from './read-state.ts'
+import type { ReadSnapshot, ReadState } from './read-state.ts'
 import type { WorkbenchHiddenSource, HiddenSnapshot } from './visibility.ts'
 import type { SideChatSource } from './side-chat.ts'
 
@@ -49,6 +51,48 @@ type SessionSummary = SessionListState['byId'][keyof SessionListState['byId']]
 
 /** The sidebar's view of the workspace list, as the shell publishes it. */
 type WorkspaceSnapshot = HookState<SidebarBrowserProps['useWorkspaces']>
+
+/**
+ * One session's UI status, as the shell publishes it.
+ *
+ * Typed structurally on purpose: the map's keys are the shell's branded
+ * SessionIds and its values belong to whichever contracts copy the shell
+ * linked, so this component reads only the two fields it needs and crosses the
+ * brand once, in {@link statusOf}.
+ */
+interface HostSessionStatus {
+  /** Latest known running state; absent until a baseline establishes it. */
+  readonly running?: boolean | undefined
+  /** Whether a completion happened outside the main view and is still unseen. */
+  readonly completionUnread?: boolean | undefined
+  /** Whether the running turn stopped to wait for the operator (approval, question). */
+  readonly pendingInteraction?: boolean | undefined
+}
+
+/** Session id → UI status, as the shell's `useSessionStatus` publishes it. */
+type SessionStatusMap = HookState<SidebarBrowserProps['useSessionStatus']>
+
+/** What a shell without the status hook reports: nothing, so rows fall back. */
+const EMPTY_STATUS: SessionStatusMap = new Map()
+
+/**
+ * Read one session's status out of the shell map.
+ * @param statuses - the shell's status snapshot.
+ * @param sessionId - plain session id.
+ * @returns the status, or undefined when the shell has no record for the row.
+ */
+function statusOf(statuses: SessionStatusMap, sessionId: string): HostSessionStatus | undefined {
+  return (statuses as unknown as ReadonlyMap<string, HostSessionStatus>).get(sessionId)
+}
+
+/**
+ * Select the status snapshot out of its store.
+ * @param state - the client status snapshot.
+ * @returns the same snapshot.
+ */
+function selectStatuses(state: SessionStatusMap): SessionStatusMap {
+  return state
+}
 
 /**
  * Identities cross this boundary as plain strings.
@@ -249,12 +293,41 @@ export interface SideChatView {
 /** How rows inside a group are ordered. Mirrors the shipped browser's two modes. */
 export type OrderBy = 'manual' | 'updated'
 
+/**
+ * What one row's status dot says.
+ *
+ * `pending` is a live host signal rather than a reading state: the session's
+ * turn is blocked on the operator (an approval or a question), so it outranks
+ * the unread/completed pair but not `running`.
+ *
+ * `idle` is the row with nothing to report — a session this build has never
+ * seen finish, or an archived one; it keeps the dot's 6px seat empty so titles
+ * stay aligned.
+ */
+export type RowState = 'running' | 'pending' | 'unread' | 'completed' | 'blank' | 'idle'
+
+/** The single-list status tabs; `all` is the unfiltered list. */
+export type StatusTab = 'all' | 'running' | 'unread' | 'completed'
+
+/** Display order of the status tabs. */
+const STATUS_TABS: readonly StatusTab[] = ['all', 'running', 'unread', 'completed']
+
+/** Locale key of each status tab's label. */
+const TAB_LABEL: Record<StatusTab, SidebarKey> = {
+  all: 'tabAll',
+  running: 'tabRunning',
+  unread: 'tabUnread',
+  completed: 'tabCompleted',
+}
+
 /** The persisted presentation choices. */
 interface ViewState {
   readonly groupBy: GroupBy
   readonly orderBy: OrderBy
   readonly archivedFilter: ArchivedFilter
   readonly sideChat: SideChatFilter
+  /** Which status tab the single-list mode filters by. */
+  readonly statusTab: StatusTab
 }
 
 /** localStorage key of the collapsed-group set. */
@@ -269,7 +342,7 @@ const VIEW_KEY = 'dsh.workspace-sidebar.view.v1'
  * Manual is the default because dropping a row is only visible in that mode —
  * `updated` re-sorts by recency and would silently undo the drop.
  */
-const DEFAULT_VIEW: ViewState = { groupBy: 'workspace', orderBy: 'manual', archivedFilter: 'default', sideChat: 'hide' }
+const DEFAULT_VIEW: ViewState = { groupBy: 'workspace', orderBy: 'manual', archivedFilter: 'default', sideChat: 'hide', statusTab: 'all' }
 
 /** Key of the synthetic single-list group (never a workspace id, which are uuids). */
 const FLAT_KEY = 'flat'
@@ -294,6 +367,14 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
   const copy = props.t as unknown as Copy
   const sessions = props.useSessions(selectSessions)
   const snapshot = props.useWorkspaces(selectWorkspaces)
+  // A shell built before the status hook existed reports none; the rows then
+  // fall back to the summary's own running flag and the durable watermarks.
+  const useStatuses = props.useSessionStatus as typeof props.useSessionStatus | undefined
+  const statuses = useStatuses === undefined ? EMPTY_STATUS : useStatuses(selectStatuses)
+  const [storedRead] = useState(readReadState)
+  const [read, setRead] = useState<ReadState>(storedRead.state)
+  const readWritable = storedRead.writable
+  const states = useMemo(() => rowStates(sessions, statuses, read), [sessions, statuses, read])
   const hidden = useSyncExternalStore(props.hidden.subscribe, props.hidden.getSnapshot)
   const sideChats = useSyncExternalStore(props.sideChats.subscribe, props.sideChats.getSnapshot)
   const [query, setQuery] = useState('')
@@ -313,9 +394,91 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
   const [flowBusy, setFlowBusy] = useState(false)
   const now = useMinute()
 
+  // Record every session this build sees for the first time, then keep the
+  // record bounded. A session that appears after the page loaded must not read
+  // as unread just because it is new, and a completion that landed while the
+  // operator was elsewhere must keep its unread mark across a Host restart.
+  useEffect(() => {
+    const live = new Set(sessions.ids.map((id) => String(id)))
+    setRead((current) => {
+      const entries = sessions.ids.flatMap((id) => {
+        const session = sessions.byId[id]
+        if (session === undefined) return []
+        const sessionId = String(session.id)
+        return [{
+          sessionId,
+          updatedAt: session.updatedAt ?? 0,
+          unread: statusOf(statuses, sessionId)?.completionUnread === true,
+        }]
+      })
+      return pruneRead(observeRead(current, entries), live)
+    })
+  }, [sessions, statuses])
+
+  // Persist every advance; a document written by a newer build stays untouched.
+  useEffect(() => {
+    if (readWritable) writeReadState(read)
+  }, [read, readWritable])
+
+  // The row the main view sits on is the one being read. Its watermark only
+  // advances while the page is genuinely in front: a background tab must not
+  // mark conversations read on the operator's behalf.
+  const viewing = useMemo(() => {
+    for (const id of sessions.ids) {
+      const session = sessions.byId[id]
+      if (session !== undefined && (session.retainedBy.mainView ?? 0) > 0) return session
+    }
+    return undefined
+  }, [sessions])
+
+  useEffect(() => {
+    if (viewing === undefined) return
+    const sessionId = String(viewing.id)
+    const updatedAt = viewing.updatedAt ?? 0
+    const commit = (): void => {
+      if (typeof document === 'undefined') return
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return
+      setRead((current) => markSeen(current, sessionId, updatedAt))
+    }
+    commit()
+    const timer = setInterval(commit, 1_000)
+    document.addEventListener('visibilitychange', commit)
+    window.addEventListener('focus', commit)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', commit)
+      window.removeEventListener('focus', commit)
+    }
+  }, [viewing])
+
   /** Surface one failure in the footer strip. */
   function showNotice(message: string | undefined): void {
     setNotice(message ?? copy('actionFailed'))
+  }
+
+  /**
+   * Apply one presentation choice and persist it.
+   * @param patch - the choices that changed.
+   */
+  function updateView(patch: Partial<ViewState>): void {
+    setView((current) => {
+      const next = { ...current, ...patch }
+      writeView(next)
+      return next
+    })
+  }
+
+  /**
+   * Open one session, recording it as read first.
+   *
+   * The write is immediate: the row must flip to completed on the same click
+   * that opens it, not on the next tick of the watermark poll.
+   * @param sessionId - the session to open.
+   */
+  function openSession(sessionId: string): void {
+    const session = Object.values(sessions.byId).find((row) => String(row.id) === sessionId)
+    if (session !== undefined) setRead((current) => markSeen(current, sessionId, session.updatedAt ?? 0))
+    props.openSession(sessionId)
   }
 
   /** Render one optional host slot; a missing or throwing seat is just empty. */
@@ -363,11 +526,19 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
       const side = view.sideChat === 'show' || !sideChatsOn
         ? undefined
         : { mode: view.sideChat, ids: sideChats } satisfies SideChatView
-      return view.groupBy === 'flat'
-        ? buildFlat(sessions, snapshot, hidden, query, view.archivedFilter, side)
-        : buildGroups(sessions, snapshot, hidden, query, view.archivedFilter, side, view.orderBy)
+      if (view.groupBy === 'flat') {
+        const flat = buildFlat(sessions, snapshot, hidden, query, view.archivedFilter, side)
+        // A search is an explicit "find this session" intent: it ignores the
+        // status tab, so a hit can never hide behind the current filter.
+        if (view.statusTab === 'all' || query.trim() !== '') return flat
+        return flat.map((group) => ({
+          ...group,
+          rows: filterByStatus(group.rows, states, view.statusTab),
+        }))
+      }
+      return buildGroups(sessions, snapshot, hidden, query, view.archivedFilter, side, view.orderBy)
     },
-    [sessions, snapshot, hidden, sideChats, sideChatsOn, query, view.groupBy, view.orderBy, view.archivedFilter, view.sideChat],
+    [sessions, snapshot, hidden, sideChats, sideChatsOn, query, view.groupBy, view.orderBy, view.archivedFilter, view.sideChat, view.statusTab, states],
   )
 
   // A workspace whose directory sits inside another listed workspace becomes
@@ -570,6 +741,22 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
         </div>
       ) : null}
 
+      {/* The single list is the only mode with enough entries for a status
+          filter to pay for its row; the workspace views keep their groups.
+          A search owns the list while it is open, so the tabs step aside. */}
+      {view.groupBy === 'flat' && !searching ? (
+        <div className={CLS.tabs}>
+          <SegmentedControl
+            id="dshws-status"
+            value={view.statusTab}
+            label={copy('statusFilter')}
+            className={CLS.tabsControl}
+            options={STATUS_TABS.map((tab) => ({ value: tab, label: copy(TAB_LABEL[tab]) }))}
+            onChange={(next) => updateView({ statusTab: next })}
+          />
+        </div>
+      ) : null}
+
       {flow ? seat('sidebar.workspaces.directoryFlow', {
         open: true,
         busy: flowBusy,
@@ -611,7 +798,7 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
                 type="button"
                 role="listitem"
                 className={CLS.remoteRow}
-                onClick={() => props.openSession(hit.sessionId)}
+                onClick={() => openSession(hit.sessionId)}
               >
                 <span className={CLS.remoteSnippet}>{hit.snippet}</span>
               </button>
@@ -626,10 +813,19 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
           </div>
         ) : null}
         {empty && query === '' ? (
-          <>
-            <div className={CLS.empty}>{copy('empty')}</div>
-            <div className={CLS.emptyHint}>{copy('emptyHint')}</div>
-          </>
+          view.groupBy === 'flat' && view.statusTab !== 'all'
+            ? (
+              <>
+                <div className={CLS.empty}>{copy('tabEmpty')}</div>
+                <div className={CLS.emptyHint}>{copy('tabEmptyHint')}</div>
+              </>
+            )
+            : (
+              <>
+                <div className={CLS.empty}>{copy('empty')}</div>
+                <div className={CLS.emptyHint}>{copy('emptyHint')}</div>
+              </>
+            )
         ) : null}
         {/* Two shapes over the same rows: the tree nests descendants inside
             their owner, the flat list keeps `followParents`' order, where a
@@ -680,7 +876,7 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
                 onClick={() => {
                   setAllOpen(false)
                   if (group.workspaceId === undefined) {
-                    if (group.rows[0] !== undefined) props.openSession(String(group.rows[0].session.id))
+                    if (group.rows[0] !== undefined) openSession(String(group.rows[0].session.id))
                   } else {
                     props.openWorkspace(group.workspaceId)
                   }
@@ -771,9 +967,11 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
             >
               <IconChevronDownOutlineRegular size={12} />
             </span>
-            {group.rows.some((row) => row.session.running)
-              ? <span className={CLS.groupDot} role="img" aria-label={copy('running')} />
-              : null}
+            {runningInside
+              ? <span className={CLS.groupDot} data-kind="running" role="img" aria-label={copy('running')} />
+              : unreadInside
+                ? <span className={CLS.groupDot} data-kind="unread" role="img" aria-label={copy('unread')} />
+                : null}
             <span className={CLS.groupTitle}>{label}</span>
             <span className={CLS.groupCount}>{group.rows.length}</span>
           </button>
@@ -817,6 +1015,8 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
                   now={now}
                   actions={props}
                   shell={props as unknown as ShellFace}
+                  state={states.get(String(row.session.id)) ?? 'idle'}
+                  onOpen={openSession}
                   drag={dragOf(row, group.workspaceId ?? '')}
                 />
               ))}
@@ -1104,6 +1304,10 @@ interface SessionRowProps {
   readonly actions: BrowserInjected
   /** The shell's seat renderer and right-click binding. */
   readonly shell: ShellFace
+  /** The status dot this row reads (already resolved for archived rows). */
+  readonly state: RowState
+  /** Open this session, recording it as read. */
+  onOpen(sessionId: string): void
   /** Drag wiring, when the row can be reordered. */
   readonly drag?: RowDrag
 }
@@ -1153,7 +1357,7 @@ const SEARCH_DEBOUNCE_MS = 250
  * @param props - the row, copy, the current clock, the injected actions and the shell face.
  * @returns the row.
  */
-function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
+function SessionRow({ row, copy, now, actions, shell, state, onOpen, drag }: SessionRowProps) {
   const [open, setOpen] = useState(false)
   const session = row.session
   const title = row.archived
@@ -1163,7 +1367,9 @@ function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
       : session.displayTitle !== ''
         ? session.displayTitle
         : copy('unnamed')
-  const state = session.running ? 'running' : session.blank ? 'blank' : 'idle'
+  // Archived rows never report a status: the shipped browser keeps them out of
+  // unread reporting, and the dot only marks the seat so titles stay aligned.
+  const dot: RowState = row.archived ? 'idle' : state
 
   const seat = (name: string, props: Record<string, unknown>): ReactNode => {
     try {
@@ -1199,7 +1405,7 @@ function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
 
   const onSelect = (id: string) => {
     setOpen(false)
-    if (id === 'open') actions.openSession(String(session.id))
+    if (id === 'open') onOpen(String(session.id))
     else if (id === 'copy') void copyText(String(session.id))
     else if (id === 'pin') actions.pinSession(String(session.id))
     else if (id === 'unpin') actions.unpinSession(String(session.id))
@@ -1215,7 +1421,10 @@ function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
       <div className={CLS.hoverSection}>
         {seat('sidebar.session.row.hover', { sessionId: String(session.id) })}
       </div>
-      {session.running ? <div className={CLS.hoverMeta}>{copy('running')}</div> : null}
+      {dot === 'running' ? <div className={CLS.hoverMeta}>{copy('running')}</div> : null}
+      {dot === 'pending' ? <div className={CLS.hoverMeta}>{copy('pending')}</div> : null}
+      {dot === 'unread' ? <div className={CLS.hoverMeta}>{copy('unread')}</div> : null}
+      {dot === 'completed' ? <div className={CLS.hoverMeta}>{copy('completed')}</div> : null}
     </div>
   )
 
@@ -1243,7 +1452,7 @@ function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
             type="button"
             className={CLS.rowOpen}
             title={title}
-            onClick={() => actions.openSession(String(session.id))}
+            onClick={() => onOpen(String(session.id))}
           >
             {/* The leading seat renders in every state, running and blank
                 included: the occupant owns what it shows, and leaving the seat
@@ -1251,7 +1460,9 @@ function SessionRow({ row, copy, now, actions, shell, drag }: SessionRowProps) {
             {!row.archived
               ? <span className={CLS.rowSlot}>{seat('sidebar.session.row.leading', { sessionId: String(session.id) })}</span>
               : null}
-            <span className={CLS.rowDot} data-state={state} aria-hidden="true" />
+            {dot === 'running' || dot === 'pending' || dot === 'unread' || dot === 'completed'
+              ? <span className={CLS.rowDot} data-state={dot} role="img" aria-label={copy(dot)} />
+              : <span className={CLS.rowDot} data-state={dot} aria-hidden="true" />}
             <span className={CLS.rowTitle}>{title}</span>
           </button>
         )}
@@ -1442,6 +1653,85 @@ export function buildFlat(
   const rows = [...visibleRows(sessions, workspaces, hidden, query, archivedFilter, side).values()]
   const sorted = [...rows].sort(byAccountOrder)
   return sorted.length === 0 ? [] : [{ key: FLAT_KEY, title: '', rows: sorted }]
+}
+
+/**
+ * Derive every visible row's status dot.
+ *
+ * Precedence is the shipped browser's, with the durable watermark inserted
+ * where the host's in-memory flag sits: running beats everything, a turn
+ * blocked on the operator is pending, a draft is a draft, a turn that finished
+ * after the last watermark is unread, and anything this build has watched and
+ * marked is completed. A row with neither a watermark nor a live status is
+ * `idle` — the sidebar has nothing to report.
+ *
+ * Pending is a live host signal with no durable counterpart: it needs no
+ * storage, and a shell that does not publish it simply never shows that dot.
+ *
+ * @param sessions - the client session list.
+ * @param statuses - the shell's live UI status (empty on a shell without it).
+ * @param read - the durable reading watermarks.
+ * @returns row state keyed by plain session id.
+ */
+export function rowStates(
+  sessions: SessionListState,
+  statuses: SessionStatusMap,
+  read: ReadState,
+): ReadonlyMap<string, RowState> {
+  const states = new Map<string, RowState>()
+  for (const id of sessions.ids) {
+    const session = sessions.byId[id]
+    if (session === undefined) continue
+    const key = String(session.id)
+    const status = statusOf(statuses, key)
+    // A live running flag always wins: a session that is working is working,
+    // whether or not its previous turn was read.
+    if (status?.running ?? session.running) {
+      states.set(key, 'running')
+      continue
+    }
+    // A turn waiting for the operator keeps that precedence even though it is
+    // not running: that is the one state the operator has to act on.
+    if (status?.pendingInteraction === true) {
+      states.set(key, 'pending')
+      continue
+    }
+    if (session.blank) {
+      states.set(key, 'blank')
+      continue
+    }
+    // The host flags a completion it saw land outside the main view; the
+    // watermark answers the same question once the host has forgotten it.
+    if (status?.completionUnread === true || isUnread(read, key, session.updatedAt ?? 0)) {
+      states.set(key, 'unread')
+      continue
+    }
+    // A session this build has never recorded is new, not read and not unread:
+    // the observation pass below records it on the next snapshot.
+    states.set(key, read.seenAt[key] === undefined ? 'idle' : 'completed')
+  }
+  return states
+}
+
+/**
+ * Keep only the rows one status tab shows.
+ *
+ * Archived rows never join a status tab: the shipped browser keeps them out of
+ * its unread reporting, and a filter that suddenly listed them would be the one
+ * place archived work came back. `all` keeps everything.
+ *
+ * @param rows - the already ordered rows.
+ * @param states - their status dots.
+ * @param tab - the selected tab.
+ * @returns the rows to list.
+ */
+export function filterByStatus(
+  rows: readonly Row[],
+  states: ReadonlyMap<string, RowState>,
+  tab: StatusTab,
+): readonly Row[] {
+  if (tab === 'all') return rows
+  return rows.filter((row) => !row.archived && states.get(String(row.session.id)) === tab)
 }
 
 /**
@@ -1762,30 +2052,48 @@ function useMinute(): number {
 }
 
 /**
+ * Interpret a persisted presentation document.
+ *
+ * The v1 document gained `statusTab` after the first release. A document from
+ * that release simply lacks the field and reads as `all` — exactly what it
+ * showed — and an unknown value falls back the same way, so a hand-edited or
+ * downgraded document cannot blank the list. Idempotent: a current document
+ * maps to itself, which is what lets the write-back stay plain.
+ *
+ * @param raw - the parsed JSON value.
+ * @returns the complete choices.
+ */
+export function migrateView(raw: unknown): ViewState {
+  if (typeof raw !== 'object' || raw === null) return DEFAULT_VIEW
+  const record = raw as Record<string, unknown>
+  const groupBy = record.groupBy
+  const orderBy = record.orderBy
+  const archivedFilter = record.archivedFilter
+  const sideChat = record.sideChat
+  const statusTab = record.statusTab
+  return {
+    groupBy: groupBy === 'workspace' || groupBy === 'workspace-tree' || groupBy === 'flat'
+      ? groupBy
+      : DEFAULT_VIEW.groupBy,
+    orderBy: orderBy === 'manual' || orderBy === 'updated' ? orderBy : DEFAULT_VIEW.orderBy,
+    archivedFilter: archivedFilter === 'default' || archivedFilter === 'show' || archivedFilter === 'only'
+      ? archivedFilter
+      : DEFAULT_VIEW.archivedFilter,
+    sideChat: sideChat === 'hide' || sideChat === 'show' || sideChat === 'only' ? sideChat : DEFAULT_VIEW.sideChat,
+    statusTab: statusTab === 'running' || statusTab === 'unread' || statusTab === 'completed' || statusTab === 'all'
+      ? statusTab
+      : DEFAULT_VIEW.statusTab,
+  }
+}
+
+/**
  * Read the persisted presentation choices.
  * @returns the saved choices, or the shipped defaults.
  */
 function readView(): ViewState {
   try {
     const raw = localStorage.getItem(VIEW_KEY)
-    if (raw === null) return DEFAULT_VIEW
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null) return DEFAULT_VIEW
-    const record = parsed as Record<string, unknown>
-    const groupBy = record.groupBy
-    const orderBy = record.orderBy
-    const archivedFilter = record.archivedFilter
-    const sideChat = record.sideChat
-    return {
-      groupBy: groupBy === 'workspace' || groupBy === 'workspace-tree' || groupBy === 'flat'
-        ? groupBy
-        : DEFAULT_VIEW.groupBy,
-      orderBy: orderBy === 'manual' || orderBy === 'updated' ? orderBy : DEFAULT_VIEW.orderBy,
-      archivedFilter: archivedFilter === 'default' || archivedFilter === 'show' || archivedFilter === 'only'
-        ? archivedFilter
-        : DEFAULT_VIEW.archivedFilter,
-      sideChat: sideChat === 'hide' || sideChat === 'show' || sideChat === 'only' ? sideChat : DEFAULT_VIEW.sideChat,
-    }
+    return raw === null ? DEFAULT_VIEW : migrateView(JSON.parse(raw) as unknown)
   } catch {
     return DEFAULT_VIEW
   }
@@ -1800,6 +2108,31 @@ function writeView(view: ViewState): void {
     localStorage.setItem(VIEW_KEY, JSON.stringify(view))
   } catch {
     // Storage may be full or denied; the choice still applies for this page.
+  }
+}
+
+/**
+ * Read the durable reading watermarks.
+ * @returns the parsed document and whether this build may overwrite it.
+ */
+function readReadState(): ReadSnapshot {
+  try {
+    return parseRead(localStorage.getItem(READ_KEY))
+  } catch {
+    // A denied storage is not an error: the page just works without watermarks.
+    return { state: { version: 1, seenAt: {} }, writable: false }
+  }
+}
+
+/**
+ * Persist the reading watermarks.
+ * @param state - the record to keep.
+ */
+function writeReadState(state: ReadState): void {
+  try {
+    localStorage.setItem(READ_KEY, serializeRead(state))
+  } catch {
+    // Storage may be full or denied; the state still applies for this page.
   }
 }
 
