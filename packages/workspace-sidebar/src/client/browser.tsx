@@ -389,6 +389,9 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
   const [notice, setNotice] = useState<string | null>(null)
   const [drag, setDrag] = useState<DragState | undefined>(undefined)
   const [dropKey, setDropKey] = useState<string | undefined>(undefined)
+  // The tree drop line belongs to a row, not to the row under the pointer:
+  // an entry dropped across the folder/leaf boundary snaps to that boundary.
+  const [groupDrop, setGroupDrop] = useState<DropSlot | undefined>(undefined)
   const [remote, setRemote] = useState<RemoteSearch | undefined>(undefined)
   const [flow, setFlow] = useState(false)
   const [flowBusy, setFlowBusy] = useState(false)
@@ -628,16 +631,18 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
         setDrag({ kind: 'session', id, workspaceKey })
       },
       onOver: (event) => {
-        if (drag === undefined || drag.id === id) return
+        if (drag === undefined || drag.kind !== 'session' || drag.id === id) return
         event.preventDefault()
         if (dropKey !== id) setDropKey(id)
       },
       onDrop: (event) => {
-        event.preventDefault()
         const current = drag
+        if (current === undefined || current.kind !== 'session') return
+        event.preventDefault()
+        event.stopPropagation()
         setDrag(undefined)
         setDropKey(undefined)
-        if (current === undefined || current.id === id) return
+        if (current.id === id) return
         const blocked = reorderBlocked(view)
         if (blocked !== undefined) {
           setNotice(copy(blocked))
@@ -914,11 +919,50 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
     const runningInside = group.rows.some((row) => !row.archived && (states.get(String(row.session.id)) ?? 'idle') === 'running')
     const unreadInside = !runningInside && group.rows.some((row) => !row.archived && states.get(String(row.session.id)) === 'unread')
     return (
-      <section className={CLS.group} key={group.key} aria-label={label} data-depth={depth}>
+      <section
+        className={CLS.group}
+        key={group.key}
+        aria-label={label}
+        data-depth={depth}
+        data-drop={groupDrop?.key === group.key ? groupDrop.half : undefined}
+        onDragOver={group.workspaceId === undefined ? undefined : (event) => {
+          if (drag === undefined || drag.kind !== 'workspace') return
+          const rect = event.currentTarget.getBoundingClientRect()
+          const half = event.clientY < rect.top + rect.height / 2 ? 'before' as const : 'after' as const
+          const next = workspaceDrop(tree, parents, drag.workspaceKey, group.key, half)
+          // A row that declines lets the event bubble to the ancestor that owns
+          // the dragged row; only the row about to take the drop keeps it.
+          if (next === undefined) return
+          event.preventDefault()
+          event.stopPropagation()
+          setGroupDrop(current => (
+            current !== undefined && current.key === next.slot.key && current.half === next.slot.half
+              ? current
+              : next.slot
+          ))
+        }}
+        onDrop={group.workspaceId === undefined ? undefined : (event) => {
+          if (drag === undefined || drag.kind !== 'workspace') return
+          const rect = event.currentTarget.getBoundingClientRect()
+          const half = event.clientY < rect.top + rect.height / 2 ? 'before' as const : 'after' as const
+          const next = workspaceDrop(tree, parents, drag.workspaceKey, group.key, half)
+          if (next === undefined) return
+          event.preventDefault()
+          event.stopPropagation()
+          const current = drag
+          setDrag(undefined)
+          setGroupDrop(undefined)
+          const blocked = reorderBlocked(view)
+          if (blocked !== undefined) {
+            setNotice(copy(blocked))
+            return
+          }
+          run(props.insertWorkspaceBefore(current.id, next.anchor))
+        }}
+      >
         <div
           className={CLS.groupHead}
           data-dragging={drag?.kind === 'workspace' && drag.id === group.workspaceId ? 'true' : undefined}
-          data-drop={drag?.kind === 'workspace' && dropKey === group.key ? 'true' : undefined}
           draggable={group.workspaceId !== undefined}
           onDragStart={group.workspaceId === undefined ? undefined : (event) => {
             const transfer = event.dataTransfer
@@ -928,29 +972,9 @@ export function SidebarBrowser(props: SidebarBrowserProps) {
             }
             setDrag({ kind: 'workspace', id: group.workspaceId ?? '', workspaceKey: group.key })
           }}
-          onDragOver={group.workspaceId === undefined ? undefined : (event) => {
-            if (drag === undefined || drag.kind !== 'workspace') return
-            if (drag.workspaceKey === group.key) return
-            event.preventDefault()
-            if (dropKey !== group.key) setDropKey(group.key)
-          }}
-          onDrop={group.workspaceId === undefined ? undefined : (event) => {
-            event.preventDefault()
-            const current = drag
-            setDrag(undefined)
-            setDropKey(undefined)
-            if (current === undefined || current.kind !== 'workspace') return
-            if (current.workspaceKey === group.key) return
-            const blocked = reorderBlocked(view)
-            if (blocked !== undefined) {
-              setNotice(copy(blocked))
-              return
-            }
-            run(props.insertWorkspaceBefore(current.id, group.workspaceId))
-          }}
           onDragEnd={() => {
             setDrag(undefined)
-            setDropKey(undefined)
+            setGroupDrop(undefined)
           }}
         >
           <button
@@ -1912,9 +1936,95 @@ export function reorderBlocked(
   view: { readonly groupBy: GroupBy; readonly orderBy: OrderBy },
 ): SidebarKey | undefined {
   if (view.groupBy === 'flat') return 'orderFixedFlat'
-  if (view.groupBy === 'workspace-tree') return 'orderFixedTree'
   if (view.orderBy !== 'manual') return 'orderNeedsManual'
   return undefined
+}
+
+/**
+ * The row the workspace drop line is drawn on.
+ *
+ * The tree nests a worktree inside its owner, so the row under the pointer and
+ * the place the entry lands are not always the same: a drop across the
+ * folder/leaf boundary snaps to that boundary, and the line follows the row it
+ * would land on so it never promises the wrong spot.
+ */
+export interface DropSlot {
+  /** Key of the group whose row carries the line. */
+  key: string
+  /** Which side of that row. */
+  half: 'before' | 'after'
+}
+
+/** Where one workspace drop lands: the row showing the line and the host anchor. */
+export interface WorkspaceDrop {
+  /** The row that draws the line. */
+  slot: DropSlot
+  /** Workspace to insert before, `undefined` to append at the end. */
+  anchor: string | undefined
+}
+
+/**
+ * Whether a group owns nested children at this level.
+ * @param tree - the nested group tree.
+ * @param group - the group to ask about.
+ * @returns true when the group is a folder in the tree.
+ */
+function ownsChildren(tree: GroupTree, group: Group): boolean {
+  return (tree.children.get(group.key)?.length ?? 0) > 0
+}
+
+/**
+ * Resolve where a dragged workspace row lands in the tree.
+ *
+ * Two rules, both from the tree nesting worktrees under their owner: a drop
+ * only reorders among siblings (a parentless repository never lands inside
+ * another repository), and a row that crosses the folder/leaf boundary snaps
+ * to it — folders hold the top segment, so the boundary is the only spot that
+ * survives the next render.
+ *
+ * `undefined` means this row cannot take the drop: the event bubbles on to the
+ * nearest ancestor that owns the dragged row, which is how the official tree
+ * behaves too.
+ *
+ * @param tree - the nested group tree in display order.
+ * @param parents - group key → parent key.
+ * @param draggingKey - the dragged group's key.
+ * @param targetKey - the hovered group's key.
+ * @param half - which side of the hovered row the pointer is on.
+ * @returns the landing slot and host anchor, or undefined when this row declines.
+ */
+export function workspaceDrop(
+  tree: GroupTree,
+  parents: ReadonlyMap<string, string | undefined>,
+  draggingKey: string,
+  targetKey: string,
+  half: 'before' | 'after',
+): WorkspaceDrop | undefined {
+  if (draggingKey === targetKey) return undefined
+  const owner = parents.get(draggingKey)
+  if (parents.get(targetKey) !== owner) return undefined
+  const level = owner === undefined ? tree.roots : tree.children.get(owner) ?? []
+  const target = level.find((group) => group.key === targetKey)
+  const dragging = level.find((group) => group.key === draggingKey)
+  if (target === undefined || dragging === undefined) return undefined
+  const draggingIsFolder = ownsChildren(tree, dragging)
+  if (ownsChildren(tree, target) === draggingIsFolder) {
+    // Same segment: keep the exact before/after placement.
+    if (target.workspaceId === undefined) return undefined
+    const slot: DropSlot = { key: target.key, half }
+    if (half === 'before') return { slot, anchor: target.workspaceId }
+    const next = level[level.indexOf(target) + 1]
+    return { slot, anchor: next?.workspaceId }
+  }
+  // Across the boundary: the first leaf row is where the two segments meet.
+  const headLeaf = level.find((group) => !ownsChildren(tree, group) && group.workspaceId !== undefined)
+  if (headLeaf === undefined) return undefined
+  if (draggingIsFolder) {
+    if (level[level.indexOf(dragging) + 1]?.key === headLeaf.key) return undefined
+  } else if (headLeaf.key === draggingKey) {
+    return undefined
+  }
+  return { slot: { key: headLeaf.key, half: 'before' }, anchor: headLeaf.workspaceId }
 }
 
 /**

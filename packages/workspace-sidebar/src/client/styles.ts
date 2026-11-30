@@ -501,9 +501,14 @@ const CSS = `
 .${CLS.groupHead}[data-dragging='true'] {
   opacity: 0.45;
 }
-.${CLS.row}[data-drop='true'],
-.${CLS.groupHead}[data-drop='true'] {
+.${CLS.row}[data-drop='true'] {
   box-shadow: inset 0 2px 0 0 var(--dsw-alias-state-business-primary);
+}
+.${CLS.group}[data-drop='before'] {
+  box-shadow: inset 0 2px 0 0 var(--dsw-alias-state-business-primary);
+}
+.${CLS.group}[data-drop='after'] {
+  box-shadow: inset 0 -2px 0 0 var(--dsw-alias-state-business-primary);
 }
 .${CLS.skeleton} {
   display: flex;
