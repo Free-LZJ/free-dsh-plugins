@@ -18,6 +18,9 @@ export const STATE_PATH = `${ROUTE_PREFIX}/state`
 /** The one write entrance: add, close, reopen, or edit one item. */
 export const ITEM_PATH = `${ROUTE_PREFIX}/item`
 
+/** Hand one item to the session that recorded it. */
+export const DISPATCH_PATH = `${ROUTE_PREFIX}/dispatch`
+
 /** Header a mutating request must carry, together with a JSON content type. */
 export const MUTATION_HEADER = 'x-dsh-backlog'
 
@@ -59,6 +62,9 @@ export const PANEL_ORDER = 25
 
 /** How often an open page re-reads the document while nothing else happens. */
 export const POLL_MS = 15_000
+
+/** Longest message one dispatch may carry to a session, in characters. */
+export const MAX_DISPATCH_LENGTH = 4000
 
 /** What kind of leftover this is; a label for the reader, not a workflow. */
 export const BACKLOG_KINDS = ['cleanup', 'verify', 'fix', 'followup', 'decision'] as const
@@ -120,6 +126,24 @@ export interface BacklogDocument {
   readonly version: number
   /** Every item this build renders. */
   readonly items: readonly BacklogItem[]
+}
+
+/** What a source session looks like to the panel: read live, never stored. */
+export interface BacklogSessionInfo {
+  /** The session's id. */
+  readonly sessionId: string
+  /** The title the GUI shows for it, when one could be read. */
+  readonly title?: string
+  /** Whether an agent is driving a turn right now (a delivery would queue behind it). */
+  readonly running: boolean
+}
+
+/** What dispatching one item needs: which item, and what to say. */
+export interface BacklogDispatchInput {
+  /** The item's id (full or unique prefix). */
+  readonly id: string
+  /** The message to deliver. */
+  readonly message: string
 }
 
 /** What adding one item needs. */

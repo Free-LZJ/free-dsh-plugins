@@ -31,7 +31,9 @@ export { registerRoutes, isSameOrigin, isMutationRequest, respond, readJsonBody 
 export {
   BACKLOG_KINDS,
   BACKLOG_STATUSES,
+  DISPATCH_PATH,
   ITEM_PATH,
+  MAX_DISPATCH_LENGTH,
   NS,
   PANEL_ID,
   ROUTE_PREFIX,
@@ -44,13 +46,16 @@ export {
 export type {
   BacklogAddInput,
   BacklogCloseInput,
+  BacklogDispatchInput,
   BacklogDocument,
   BacklogEditInput,
   BacklogItem,
   BacklogKind,
   BacklogOrigin,
+  BacklogSessionInfo,
   BacklogStatus,
 } from './protocol.ts'
+export { dispatchToSession, sessionInfos } from './sessions.ts'
 
 /**
  * Mount the Host half.

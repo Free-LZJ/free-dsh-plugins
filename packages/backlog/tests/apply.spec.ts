@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { apply } from '../src/index.ts'
-import { ITEM_PATH, STATE_PATH } from '../src/protocol.ts'
+import { DISPATCH_PATH, ITEM_PATH, STATE_PATH } from '../src/protocol.ts'
 import { POLICY_SECTION } from '../src/policy.ts'
 
 /** One `systemPrompt.section` call. */
@@ -131,7 +131,7 @@ describe('apply', () => {
       systemPrompt: { section: () => () => undefined, getSectionOrder: () => undefined },
     })
     expect(mounted.tools).toEqual(['backlog_add', 'backlog_list', 'backlog_close'])
-    expect(mounted.routes).toEqual([STATE_PATH, ITEM_PATH])
+    expect(mounted.routes).toEqual([STATE_PATH, ITEM_PATH, DISPATCH_PATH])
     expect(mounted.sections.map((section) => section.name)).toEqual([POLICY_SECTION])
     expect(mounted.info.join('\n')).toContain(join(home, 'dsh-backlog', 'backlog.json'))
   })
@@ -139,7 +139,7 @@ describe('apply', () => {
   it('mounts what it can when the harness has no tools registry', () => {
     const mounted = mount({ webServer: { register: () => () => undefined } })
     expect(mounted.tools).toEqual([])
-    expect(mounted.routes).toEqual([STATE_PATH, ITEM_PATH])
+    expect(mounted.routes).toEqual([STATE_PATH, ITEM_PATH, DISPATCH_PATH])
     expect(mounted.sections).toEqual([])
   })
 

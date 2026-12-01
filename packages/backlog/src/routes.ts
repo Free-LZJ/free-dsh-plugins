@@ -16,8 +16,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
   BACKLOG_KINDS,
+  DISPATCH_PATH,
   ITEM_PATH,
   MAX_BODY_BYTES,
+  MAX_DISPATCH_LENGTH,
   MUTATION_HEADER,
   STATE_PATH,
   BacklogInputError,
@@ -28,6 +30,8 @@ import {
   type BacklogKind,
 } from './protocol.ts'
 import type { BacklogHost } from './host.ts'
+import { findItem } from './store.ts'
+import { dispatchToSession, sessionInfos } from './sessions.ts'
 
 export { MUTATION_HEADER, MAX_BODY_BYTES }
 
@@ -222,7 +226,22 @@ function readItemCommand(value: unknown): ItemCommand {
 }
 
 /**
- * Mount the two routes the panel needs.
+ * The session ids the open items came from, without repeats.
+ * @param document - the sorted backlog.
+ * @returns the ids the panel needs described.
+ */
+function openSessionIds(document: BacklogDocument): readonly string[] {
+  const ids: string[] = []
+  for (const item of document.items) {
+    if (item.status !== 'open') continue
+    const sessionId = item.origin?.sessionId
+    if (typeof sessionId === 'string' && sessionId !== '' && !ids.includes(sessionId)) ids.push(sessionId)
+  }
+  return ids
+}
+
+/**
+ * Mount the routes the panel needs.
  * @param ctx - the Host plugin context.
  * @param host - the live backlog.
  */
@@ -268,7 +287,11 @@ export function registerRoutes(ctx: Context, host: BacklogHost): void {
           }
           // Sorted: the panel renders what the Host decided the order is, so a
           // refresh and a live SSE-free poll never disagree.
-          respond(res, 200, await host.sorted())
+          const document = await host.sorted()
+          // Source sessions are read live and only for open items: a closed item
+          // no longer needs to be handed back to the session that raised it, and
+          // finished sessions are usually gone from memory by then.
+          respond(res, 200, { ...document, sessions: await sessionInfos(ctx, openSessionIds(document)) })
         }, 'reading the backlog'),
       }),
       'backlog: state route',
@@ -312,6 +335,67 @@ export function registerRoutes(ctx: Context, host: BacklogHost): void {
         }, 'changing the backlog'),
       }),
       'backlog: item route',
+    )
+
+    inner.effect(
+      () => inner.webServer.register({
+        kind: 'exact',
+        path: DISPATCH_PATH,
+        handler: guard(async (req, res) => {
+          if (req.method !== 'POST') {
+            res.setHeader('allow', 'POST')
+            respond(res, 405, { error: 'method not allowed' })
+            return
+          }
+          if (!isMutationRequest(req)) {
+            respond(res, 403, { error: `a mutating request needs ${MUTATION_HEADER}: 1 and a JSON content type` })
+            return
+          }
+          const body = await readJsonBody(req)
+          if (!body.ok) {
+            respond(res, body.status, { error: body.error })
+            return
+          }
+          const payload = (body.value ?? {}) as Record<string, unknown>
+          const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+          const message = typeof payload.message === 'string' ? payload.message.trim() : ''
+          if (id === '') {
+            respond(res, 400, { error: 'dispatch needs an id' })
+            return
+          }
+          if (message === '') {
+            respond(res, 400, { error: 'dispatch needs a non-empty message' })
+            return
+          }
+          if (message.length > MAX_DISPATCH_LENGTH) {
+            respond(res, 400, { error: `dispatch message is longer than ${MAX_DISPATCH_LENGTH} characters` })
+            return
+          }
+          const item = findItem(await host.sorted(), id)
+          if (item === undefined) {
+            respond(res, 404, { error: `找不到 #${id}` })
+            return
+          }
+          const sessionId = item.origin?.sessionId
+          if (sessionId === undefined || sessionId === '') {
+            respond(res, 409, { error: '这条没有来源会话，无法投递' })
+            return
+          }
+          try {
+            await dispatchToSession(ctx, sessionId, message)
+          } catch (error: unknown) {
+            // Every refusal here is about the session, not about this server:
+            // it is a readable 502 rather than the guard's generic 500.
+            if (error instanceof BacklogInputError) {
+              respond(res, 502, { error: error.message })
+              return
+            }
+            throw error
+          }
+          respond(res, 200, { ok: true, sessionId })
+        }, 'dispatching a backlog item'),
+      }),
+      'backlog: dispatch route',
     )
   })
 }

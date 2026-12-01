@@ -15,12 +15,14 @@
  */
 
 import {
+  DISPATCH_PATH,
   ITEM_PATH,
   MUTATION_HEADER,
   POLL_MS,
   SCHEMA_VERSION,
   STATE_PATH,
   type BacklogDocument,
+  type BacklogSessionInfo,
 } from '../protocol.ts'
 
 /** What the panel renders. */
@@ -29,6 +31,8 @@ export interface BacklogState {
   readonly status: 'loading' | 'ready' | 'error'
   /** The newest document the Host sent; empty until then. */
   readonly document: BacklogDocument
+  /** Titles and running state of the sessions the open items came from. */
+  readonly sessions: ReadonlyMap<string, BacklogSessionInfo>
   /** The last failure, in the user's language when it came from the Host. */
   readonly error?: string
 }
@@ -42,6 +46,9 @@ export type BacklogCommand =
 /** The document before anything has been read. */
 const EMPTY: BacklogDocument = { version: SCHEMA_VERSION, items: [] }
 
+/** No session described yet. */
+const NO_SESSIONS: ReadonlyMap<string, BacklogSessionInfo> = new Map()
+
 /** Injected dependencies, so the class is testable without a browser. */
 export interface BacklogSourceOptions {
   /** Fetch to use; defaults to the global one. */
@@ -52,7 +59,7 @@ export interface BacklogSourceOptions {
 
 /** Read the Host's backlog and write to it. */
 export class BacklogSource {
-  private snapshot: BacklogState = { status: 'loading', document: EMPTY }
+  private snapshot: BacklogState = { status: 'loading', document: EMPTY, sessions: NO_SESSIONS }
   private readonly listeners = new Set<() => void>()
   private timer: ReturnType<typeof setInterval> | undefined
   private inflight: AbortController | undefined
@@ -97,18 +104,29 @@ export class BacklogSource {
     try {
       const response = await fetchImpl(STATE_PATH, { signal: controller.signal, headers: { accept: 'application/json' } })
       if (!response.ok) {
-        this.publish({ status: 'error', document: this.snapshot.document, error: `HTTP ${response.status}` })
+        this.publish({
+          status: 'error',
+          document: this.snapshot.document,
+          sessions: this.snapshot.sessions,
+          error: `HTTP ${response.status}`,
+        })
         return
       }
-      const document = parseDocument(await response.json())
+      const body = (await response.json()) as unknown
+      const document = parseDocument(body)
       if (document === undefined) {
-        this.publish({ status: 'error', document: this.snapshot.document, error: 'unexpected document' })
+        this.publish({
+          status: 'error',
+          document: this.snapshot.document,
+          sessions: this.snapshot.sessions,
+          error: 'unexpected document',
+        })
         return
       }
-      this.publish({ status: 'ready', document })
+      this.publish({ status: 'ready', document, sessions: parseSessions(body) })
     } catch (error: unknown) {
       if (isAbort(error)) return
-      this.publish({ status: 'error', document: this.snapshot.document, error: messageOf(error) })
+      this.publish({ status: 'error', document: this.snapshot.document, sessions: this.snapshot.sessions, error: messageOf(error) })
     } finally {
       if (this.inflight === controller) this.inflight = undefined
     }
@@ -133,7 +151,34 @@ export class BacklogSource {
         return typeof answer?.error === 'string' ? answer.error : `HTTP ${response.status}`
       }
       const document = parseDocument(answer?.document)
-      if (document !== undefined) this.publish({ status: 'ready', document })
+      if (document !== undefined) this.publish({ status: 'ready', document, sessions: this.snapshot.sessions })
+      return undefined
+    } catch (error: unknown) {
+      return messageOf(error)
+    }
+  }
+
+  /**
+   * Deliver one item to the session that recorded it.
+   * @param id - the item to hand back.
+   * @param message - what to say to that session.
+   * @returns undefined on success, or the sentence to show the user.
+   */
+  async dispatch(id: string, message: string): Promise<string | undefined> {
+    const fetchImpl = this.options.fetchImpl ?? globalThis.fetch
+    if (typeof fetchImpl !== 'function') return 'no fetch'
+    try {
+      const response = await fetchImpl(DISPATCH_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [MUTATION_HEADER]: '1' },
+        body: JSON.stringify({ id, message }),
+      })
+      const answer = (await response.json().catch(() => undefined)) as { error?: unknown } | undefined
+      if (!response.ok) {
+        return typeof answer?.error === 'string' ? answer.error : `HTTP ${response.status}`
+      }
+      // The delivery does not change the document: the session answers when it
+      // gets to it, and the next poll is what shows an item being closed.
       return undefined
     } catch (error: unknown) {
       return messageOf(error)
@@ -172,6 +217,31 @@ function parseDocument(value: unknown): BacklogDocument | undefined {
   if (record === undefined || typeof record !== 'object') return undefined
   if (!Array.isArray(record.items)) return undefined
   return { version: typeof record.version === 'number' ? record.version : SCHEMA_VERSION, items: record.items as BacklogDocument['items'] }
+}
+
+/**
+ * Accept only the session descriptions this panel can render.
+ * @param body - the parsed state answer.
+ * @returns the map by session id; empty when the Host sent none.
+ */
+function parseSessions(body: unknown): ReadonlyMap<string, BacklogSessionInfo> {
+  const sessions = new Map<string, BacklogSessionInfo>()
+  const list = (body as { readonly sessions?: unknown } | undefined)?.sessions
+  if (!Array.isArray(list)) return sessions
+  for (const entry of list) {
+    const record = entry as
+      | { readonly sessionId?: unknown; readonly title?: unknown; readonly running?: unknown }
+      | undefined
+    if (record === undefined || typeof record !== 'object') continue
+    const sessionId = typeof record.sessionId === 'string' ? record.sessionId : ''
+    if (sessionId === '') continue
+    sessions.set(sessionId, {
+      sessionId,
+      ...(typeof record.title === 'string' && record.title !== '' ? { title: record.title } : {}),
+      running: record.running === true,
+    })
+  }
+  return sessions
 }
 
 /**

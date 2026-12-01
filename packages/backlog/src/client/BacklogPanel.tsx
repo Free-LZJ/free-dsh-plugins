@@ -1,12 +1,14 @@
 /**
- * The panel seat: the backlog as a list you can actually work through.
+ * The panel seat: the backlog as a grid of cards you can actually work through.
  *
- * Three things share the surface: the open list (the thing you came for), a
- * one-line add form, and the closed items behind a tab (so "did I finish that?"
- * is answerable without a second page). Nothing here runs a command or deletes a
- * file — the panel copies paths and commands, and the person executes them. That
- * restraint is the point: a leftover item is often the one thing that must NOT
- * be touched automatically.
+ * A leftover is a small object: a title, a kind, who left it, and how long it has
+ * been waiting. That is exactly one card, so the list reads as a wall of titles
+ * you can scan — never a run-on paragraph. Everything else (detail, acceptance,
+ * paths, commands, the closing note) lives one click away in a dialog, and the
+ * two things a reader actually does about a leftover sit on the card itself:
+ * open the session that recorded it, or hand it back to that session as a
+ * message. Nothing here runs a command or deletes a file: the panel copies paths
+ * and commands, and the person executes them.
  *
  * @module @free-lzj/dsh-backlog/client/BacklogPanel
  */
@@ -14,8 +16,12 @@
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import { BACKLOG_KINDS, type BacklogItem, type BacklogKind } from '../protocol.ts'
+import {
+  Button, CommandText, DisclosureRow, IconChevronDownOutlineRegular, Modal, PathLabel, Tag, writeClipboard, type TagTone,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import { BACKLOG_KINDS, type BacklogItem, type BacklogKind, type BacklogSessionInfo, type BacklogStatus } from '../protocol.ts'
 import { BacklogSource, type BacklogCommand } from './source.ts'
+import { canOpenSession, openSession } from './navigation.ts'
 import { CLS } from './styles.ts'
 import type { BacklogLocaleKey } from './locales.ts'
 
@@ -30,6 +36,18 @@ const KIND_LABEL: Record<BacklogKind, BacklogLocaleKey> = {
   followup: 'kindFollowup',
   decision: 'kindDecision',
 }
+
+/** What each kind reads as on a tag: a classification, not a health state. */
+const KIND_TONE: Record<BacklogKind, TagTone> = {
+  cleanup: 'neutral',
+  verify: 'info',
+  fix: 'danger',
+  followup: 'outline',
+  decision: 'warning',
+}
+
+/** Which slice of the document the grid shows. */
+type Filter = 'open' | 'closed' | 'all'
 
 /** One shared source: a view switch should not refetch what was just read. */
 let shared: BacklogSource | undefined
@@ -51,13 +69,19 @@ function sourceOf(): BacklogSource {
 export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
   const source = sourceOf()
   const state = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
-  const [filter, setFilter] = useState<'open' | 'closed' | 'all'>('open')
+  const [filter, setFilter] = useState<Filter>('open')
   const [title, setTitle] = useState('')
   const [kind, setKind] = useState<BacklogKind>('cleanup')
   const [acceptance, setAcceptance] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [copied, setCopied] = useState<string | undefined>(undefined)
+  const [detailId, setDetailId] = useState<string | undefined>(undefined)
+  const [dispatchId, setDispatchId] = useState<string | undefined>(undefined)
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [dispatchError, setDispatchError] = useState<string | undefined>(undefined)
+  const [notice, setNotice] = useState<string | undefined>(undefined)
 
   const run = useCallback(async (command: BacklogCommand): Promise<void> => {
     setBusy(true)
@@ -92,18 +116,52 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
 
   const copy = useCallback((text: string): void => {
     void (async () => {
-      try {
-        await navigator.clipboard.writeText(text)
-        setCopied(text)
-      } catch {
-        setError(t('copyFailed'))
-      }
+      const ok = await writeClipboard(text)
+      if (ok) setCopied(text)
+      else setError(t('copyFailed'))
     })()
   }, [t])
 
+  const openSessionOf = useCallback((sessionId: string): void => {
+    const answer = openSession(sessionId)
+    if (!answer.ok) setError(answer.message ?? t('openSessionFailed'))
+  }, [t])
+
+  const startDispatch = useCallback((item: BacklogItem): void => {
+    setDetailId(undefined)
+    setDispatchId(item.id)
+    setDispatchError(undefined)
+    setDispatchError(undefined)
+    setNotice(undefined)
+    setDraft(defaultDispatchMessage(item))
+  }, [])
+
+  const sendDispatch = useCallback((): void => {
+    if (sending) return
+    const item = itemsRef.current.find((entry) => entry.id === dispatchId)
+    if (item === undefined) return
+    const message = draft.trim()
+    if (message === '') return
+    void (async () => {
+      setSending(true)
+      setDispatchError(undefined)
+      const failure = await source.dispatch(item.id, message)
+      setSending(false)
+      if (failure !== undefined) {
+        setDispatchError(failure)
+        return
+      }
+      setDispatchId(undefined)
+      setNotice(t('dispatchSent'))
+    })()
+  }, [dispatchId, draft, sending, source, t])
+
   const items = state.document.items
+  itemsRef.current = items
   const openCount = items.filter((item) => item.status === 'open').length
   const rows = items.filter((item) => filter === 'all' || (filter === 'open' ? item.status === 'open' : item.status !== 'open'))
+  const detail = detailId === undefined ? undefined : items.find((item) => item.id === detailId)
+  const dispatchItem = dispatchId === undefined ? undefined : items.find((item) => item.id === dispatchId)
 
   return (
     <div className={CLS.root}>
@@ -116,6 +174,7 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
               key={entry}
               type="button"
               className={filter === entry ? `${CLS.tab} ${CLS.tabActive}` : CLS.tab}
+              aria-pressed={filter === entry}
               onClick={() => { setFilter(entry) }}
             >
               {t(entry === 'open' ? 'filterOpen' : entry === 'closed' ? 'filterClosed' : 'filterAll')}
@@ -132,6 +191,7 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
             value={title}
             placeholder={t('addPlaceholder')}
             title={t('addHint')}
+            aria-label={t('addPlaceholder')}
             onChange={(event) => { setTitle(event.target.value) }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
@@ -143,16 +203,16 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
           <select
             className={CLS.kind}
             value={kind}
-            aria-label={t('detail')}
+            aria-label={t('kind')}
             onChange={(event) => { setKind(event.target.value as BacklogKind) }}
           >
             {BACKLOG_KINDS.map((entry) => (
               <option key={entry} value={entry}>{t(KIND_LABEL[entry])}</option>
             ))}
           </select>
-          <button type="button" className={CLS.addButton} disabled={busy || title.trim() === ''} onClick={submit}>
+          <Button size="sm" variant="primary" disabled={busy || title.trim() === ''} onClick={submit}>
             {t('add')}
-          </button>
+          </Button>
         </div>
         <div className={CLS.addRow}>
           <textarea
@@ -160,132 +220,393 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
             rows={1}
             value={acceptance}
             placeholder={t('acceptance')}
+            aria-label={t('acceptance')}
             onChange={(event) => { setAcceptance(event.target.value) }}
           />
         </div>
       </div>
 
-      {error === undefined ? null : <div className={CLS.error}>{error}</div>}
+      {error === undefined ? null : <div className={CLS.error} role="alert">{error}</div>}
+      {notice === undefined ? null : <div className={CLS.hint} role="status">{notice}</div>}
       {state.status === 'loading' ? <div className={CLS.empty}>{t('loading')}</div> : null}
       {state.status === 'error' && error === undefined ? (
         <div className={CLS.empty}>
           {t('loadFailed')}
           {' · '}
-          <button type="button" className={CLS.action} onClick={() => { void source.refresh() }}>{t('retry')}</button>
+          <Button size="sm" variant="ghost" onClick={() => { void source.refresh() }}>{t('retry')}</Button>
         </div>
       ) : null}
 
       {state.status !== 'loading' && rows.length === 0 ? (
-        <div className={CLS.empty}>{filter === 'closed' ? t('emptyClosed') : t('empty')}</div>
+        <div className={CLS.empty}>
+          {filter === 'closed' ? t('emptyClosed') : filter === 'all' ? t('emptyAll') : t('empty')}
+        </div>
       ) : null}
 
-      <ul className={CLS.list}>
+      <ul className={CLS.grid}>
         {rows.map((item) => (
-          <ItemRow
+          <ItemCard
             key={item.id}
             item={item}
             t={t}
+            session={sessionOf(item, state.sessions)}
             busy={busy}
-            copied={copied}
-            onCopy={copy}
+            onOpenDetail={() => { setDetailId(item.id) }}
             onRun={run}
+            onOpenSession={openSessionOf}
+            onDispatch={startDispatch}
           />
         ))}
       </ul>
+
+      {detail === undefined ? null : (
+        <DetailDialog
+          key={detail.id}
+          item={detail}
+          t={t}
+          session={sessionOf(detail, state.sessions)}
+          copied={copied}
+          onCopy={copy}
+          onClose={() => { setDetailId(undefined) }}
+          onOpenSession={openSessionOf}
+          onDispatch={startDispatch}
+        />
+      )}
+
+      {dispatchItem === undefined ? null : (
+        <Modal
+          open
+          onClose={() => { if (!sending) setDispatchId(undefined) }}
+          title={t('dispatchTitle')}
+          closeLabel={t('dispatchCancel')}
+          footer={(
+            <>
+              <Button variant="outline" disabled={sending} onClick={() => { setDispatchId(undefined) }}>
+                {t('dispatchCancel')}
+              </Button>
+              <Button variant="primary" disabled={sending || draft.trim() === ''} onClick={sendDispatch}>
+                {t('dispatchSend')}
+              </Button>
+            </>
+          )}
+        >
+          <div className={CLS.modalBody}>
+            <p className={CLS.hint}>{t('dispatchHint')}</p>
+            <p className={CLS.sourceNote}>{sourceText(dispatchItem, sessionOf(dispatchItem, state.sessions), t)}</p>
+            <textarea
+              className={CLS.dispatchInput}
+              rows={8}
+              value={draft}
+              aria-label={t('dispatchTitle')}
+              data-modal-autofocus
+              onChange={(event) => { setDraft(event.target.value) }}
+            />
+            {dispatchError === undefined ? null : <div className={CLS.error} role="alert">{dispatchError}</div>}
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }
 
-/** One row's props. */
-interface ItemRowProps {
+/** The latest rows, so a callback can name an item without re-creating itself per render. */
+const itemsRef: { current: readonly BacklogItem[] } = { current: [] }
+
+/** One card's props. */
+interface ItemCardProps {
   readonly item: BacklogItem
   readonly t: BacklogPanelProps['t']
+  readonly session: BacklogSessionInfo | undefined
   readonly busy: boolean
-  readonly copied: string | undefined
-  readonly onCopy: (text: string) => void
+  readonly onOpenDetail: () => void
   readonly onRun: (command: BacklogCommand) => Promise<void>
+  readonly onOpenSession: (sessionId: string) => void
+  readonly onDispatch: (item: BacklogItem) => void
 }
 
 /**
- * One leftover.
- * @param props - the item and the two things it can do.
- * @returns the row.
+ * One leftover, as a scannable card.
+ * @param props - the item and the actions it offers.
+ * @returns the card.
  */
-function ItemRow({ item, t, busy, copied, onCopy, onRun }: ItemRowProps): ReactNode {
+function ItemCard({ item, t, session, busy, onOpenDetail, onRun, onOpenSession, onDispatch }: ItemCardProps): ReactNode {
   const open = item.status === 'open'
+  const sessionId = item.origin?.sessionId
   return (
-    <li className={open ? CLS.item : `${CLS.item} ${CLS.itemDone}`}>
-      <input
-        type="checkbox"
-        className={CLS.check}
-        checked={!open}
-        disabled={busy}
-        aria-label={t('done')}
-        onChange={() => {
-          if (open) void onRun({ op: 'close', id: item.id, outcome: 'done' })
-          else void onRun({ op: 'reopen', id: item.id })
-        }}
-      />
-      <div className={CLS.body}>
-        <div className={CLS.titleRow}>
-          <span className={CLS.title}>{item.title}</span>
-          <span className={CLS.tag}>{t(KIND_LABEL[item.kind])}</span>
-          <span className={CLS.meta}>
-            {item.status === 'open'
-              ? item.createdAt.slice(5, 10)
+    <li className={open ? CLS.card : `${CLS.card} ${CLS.cardDone}`}>
+      <button type="button" className={CLS.cardMain} title={t('openDetail')} onClick={onOpenDetail}>
+        <span className={CLS.cardTitle}>{item.title}</span>
+        <span className={CLS.cardTags}>
+          <Tag tone={KIND_TONE[item.kind]}>{t(KIND_LABEL[item.kind])}</Tag>
+          <span className={CLS.waiting}>
+            {open
+              ? t('waitingDays', { days: waitingDays(item.createdAt) })
               : `${t('closedAtLabel')} ${(item.closedAt ?? item.updatedAt).slice(0, 10)}`}
-            {item.origin === undefined ? null : ` · ${t(item.origin.source === 'tool' ? 'fromTool' : item.origin.source === 'panel' ? 'fromPanel' : 'fromApi')}`}
           </span>
-        </div>
-        {item.detail === undefined ? null : <div className={CLS.detail}>{item.detail}</div>}
-        {item.acceptance === undefined ? null : (
-          <div className={CLS.field}>
-            <span className={CLS.fieldLabel}>{t('acceptance')}</span>
-            <span className={CLS.detail}>{item.acceptance}</span>
-          </div>
-        )}
-        {item.paths === undefined ? null : (
-          <div className={CLS.field}>
-            <span className={CLS.fieldLabel}>{t('paths')}</span>
-            <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-              {item.paths.map((path) => (
-                <button key={path} type="button" className={CLS.code} title={path} onClick={() => { onCopy(path) }}>
-                  {copied === path ? `${t('copied')} · ${path}` : path}
-                </button>
-              ))}
-            </span>
-          </div>
-        )}
-        {item.commands === undefined ? null : (
-          <div className={CLS.field}>
-            <span className={CLS.fieldLabel} title={t('commandsNote')}>{t('commands')}</span>
-            <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-              {item.commands.map((command) => (
-                <button key={command} type="button" className={CLS.code} title={command} onClick={() => { onCopy(command) }}>
-                  {copied === command ? `${t('copied')} · ${command}` : command}
-                </button>
-              ))}
-            </span>
-          </div>
-        )}
-        {item.note === undefined ? null : <div className={CLS.detail}>{item.note}</div>}
-      </div>
-      <div className={CLS.actions}>
+        </span>
+        <span className={CLS.sourceLine}>
+          <span className={CLS.sourceText}>{sourceText(item, session, t)}</span>
+          {session?.running === true ? <Tag tone="success">{t('sourceRunning')}</Tag> : null}
+        </span>
+      </button>
+      <div className={CLS.cardActions}>
         {open ? (
           <>
-            <button type="button" className={CLS.action} disabled={busy} onClick={() => { void onRun({ op: 'close', id: item.id, outcome: 'done' }) }}>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void onRun({ op: 'close', id: item.id, outcome: 'done' }) }}>
               {t('done')}
-            </button>
-            <button type="button" className={`${CLS.action} ${CLS.danger}`} disabled={busy} onClick={() => { void onRun({ op: 'close', id: item.id, outcome: 'dropped' }) }}>
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void onRun({ op: 'close', id: item.id, outcome: 'dropped' }) }}>
               {t('drop')}
-            </button>
+            </Button>
           </>
         ) : (
-          <button type="button" className={CLS.action} disabled={busy} onClick={() => { void onRun({ op: 'reopen', id: item.id }) }}>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void onRun({ op: 'reopen', id: item.id }) }}>
             {t('reopen')}
-          </button>
+          </Button>
         )}
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!canOpenSession() || sessionId === undefined}
+          title={sessionId === undefined ? t('sourceUnknown') : undefined}
+          onClick={() => { if (sessionId !== undefined) onOpenSession(sessionId) }}
+        >
+          {t('openSession')}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={sessionId === undefined}
+          title={sessionId === undefined ? t('sourceUnknown') : undefined}
+          onClick={() => { onDispatch(item) }}
+        >
+          {t('dispatch')}
+        </Button>
       </div>
     </li>
   )
+}
+
+/** One dialog's props. */
+interface DetailDialogProps {
+  readonly item: BacklogItem
+  readonly t: BacklogPanelProps['t']
+  readonly session: BacklogSessionInfo | undefined
+  readonly copied: string | undefined
+  readonly onCopy: (text: string) => void
+  readonly onClose: () => void
+  readonly onOpenSession: (sessionId: string) => void
+  readonly onDispatch: (item: BacklogItem) => void
+}
+
+/**
+ * Everything recorded about one leftover, in a dialog.
+ * @param props - the item and what the dialog can do with it.
+ * @returns the dialog.
+ */
+function DetailDialog({ item, t, session, copied, onCopy, onClose, onOpenSession, onDispatch }: DetailDialogProps): ReactNode {
+  const sessionId = item.origin?.sessionId
+  const origin = item.origin === undefined
+    ? undefined
+    : t(item.origin.source === 'tool' ? 'fromTool' : item.origin.source === 'panel' ? 'fromPanel' : 'fromApi')
+  // Commands fold on their own: one short command is worth showing, a wall of
+  // them is the thing that made the old dialog unreadable.
+  const commands = item.commands ?? []
+  const commandChars = commands.reduce((sum, command) => sum + command.length, 0)
+  const [commandsOpen, setCommandsOpen] = useState(() => commands.length > 0 && commands.length <= 2 && commandChars <= 160)
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={item.title}
+      closeLabel={t('close')}
+      className={CLS.detailModal}
+      contentClassName={CLS.detailContent}
+      footer={(
+        <>
+          <Button variant="outline" onClick={onClose}>{t('close')}</Button>
+          <Button variant="primary" disabled={sessionId === undefined} onClick={() => { onDispatch(item) }}>
+            {t('dispatch')}
+          </Button>
+        </>
+      )}
+    >
+      <div className={CLS.modalBody}>
+        <div className={CLS.chips}>
+          <Tag tone={KIND_TONE[item.kind]}>{t(KIND_LABEL[item.kind])}</Tag>
+          <Tag tone={statusTone(item.status)}>{statusLabel(item.status, t)}</Tag>
+          {origin === undefined ? null : <Tag tone="outline">{origin}</Tag>}
+          <span className={CLS.waiting}>
+            {item.status === 'open'
+              ? t('waitingDays', { days: waitingDays(item.createdAt) })
+              : `${t('closedAtLabel')} ${(item.closedAt ?? item.updatedAt).slice(0, 10)}`}
+          </span>
+        </div>
+
+        <section className={CLS.section}>
+          <h4 className={CLS.sectionLabel}>{t('detail')}</h4>
+          <p className={CLS.text}>{item.detail ?? t('noExtraDetail')}</p>
+        </section>
+
+        {item.acceptance === undefined ? null : (
+          <section className={CLS.section}>
+            <h4 className={CLS.sectionLabel}>{t('acceptance')}</h4>
+            <p className={CLS.text}>{item.acceptance}</p>
+          </section>
+        )}
+
+        {item.paths === undefined ? null : (
+          <section className={CLS.section}>
+            <h4 className={CLS.sectionLabel}>{t('paths')}</h4>
+            <ul className={CLS.pathList}>
+              {item.paths.map((path) => (
+                <li key={path}>
+                  <button type="button" className={CLS.pathRow} onClick={() => { onCopy(path) }}>
+                    <PathLabel path={path} />
+                    {copied === path ? <span className={CLS.pathCopied}>{t('copied')}</span> : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {commands.length === 0 ? null : (
+          <section className={CLS.section}>
+            <DisclosureRow
+              icon={<IconChevronDownOutlineRegular />}
+              title={`${t('commands')} · ${String(commands.length)}`}
+              open={commandsOpen}
+              expandable
+              expandOnRowClick
+              onToggle={() => { setCommandsOpen((value) => !value) }}
+            >
+              <ul className={CLS.commandList}>
+                {commands.map((command) => (
+                  <li key={command} className={CLS.commandRow}>
+                    <CommandText text={command} label={t('commands')} className={CLS.commandText} />
+                    <Button size="sm" variant="ghost" onClick={() => { onCopy(command) }}>
+                      {copied === command ? t('copied') : t('copy')}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </DisclosureRow>
+            <p className={CLS.sourceNote}>{t('commandsNote')}</p>
+          </section>
+        )}
+
+        {item.note === undefined ? null : (
+          <section className={CLS.section}>
+            <h4 className={CLS.sectionLabel}>{t('closeReason')}</h4>
+            <p className={CLS.text}>{item.note}</p>
+          </section>
+        )}
+
+        <section className={CLS.section}>
+          <h4 className={CLS.sectionLabel}>{t('source')}</h4>
+          <p className={CLS.text}>{sessionId === undefined ? t('sourceUnknown') : sessionName(sessionId, session, t)}</p>
+          {sessionId === undefined ? null : <p className={CLS.sourceNote}>{sessionId}</p>}
+          {session?.running === true ? <p className={CLS.sourceNote}>{t('sourceRunning')}</p> : null}
+          <Button
+            size="sm"
+            variant="outline"
+            className={CLS.sectionAction}
+            disabled={!canOpenSession() || sessionId === undefined}
+            onClick={() => { if (sessionId !== undefined) onOpenSession(sessionId) }}
+          >
+            {t('openSession')}
+          </Button>
+        </section>
+      </div>
+    </Modal>
+  )
+}
+
+/**
+ * How many whole days an item has been waiting.
+ * @param createdAt - when it was recorded.
+ * @returns the day count, never negative.
+ */
+function waitingDays(createdAt: string): number {
+  const started = Date.parse(createdAt)
+  if (Number.isNaN(started)) return 0
+  return Math.max(0, Math.floor((Date.now() - started) / 86_400_000))
+}
+
+/**
+ * The session an item came from, when the Host described it.
+ * @param item - the item.
+ * @param sessions - the session map from the state answer.
+ * @returns its description, or undefined.
+ */
+function sessionOf(item: BacklogItem, sessions: ReadonlyMap<string, BacklogSessionInfo>): BacklogSessionInfo | undefined {
+  const sessionId = item.origin?.sessionId
+  return sessionId === undefined ? undefined : sessions.get(sessionId)
+}
+
+/**
+ * One line naming where an item came from.
+ * @param item - the item.
+ * @param session - its session description, when known.
+ * @param t - the panel's translator.
+ * @returns the sentence a card or dialog shows.
+ */
+function sourceText(item: BacklogItem, session: BacklogSessionInfo | undefined, t: BacklogPanelProps['t']): string {
+  const sessionId = item.origin?.sessionId
+  if (sessionId === undefined) return t('sourceUnknown')
+  return `${t('source')} · ${sessionName(sessionId, session, t)}`
+}
+
+/**
+ * The id of a session, short enough to sit on one line.
+ * @param sessionId - the session's id, which usually starts with `session-`.
+ * @returns its distinctive part, with an ellipsis when it is still long.
+ */
+function shortSessionId(sessionId: string): string {
+  const bare = sessionId.startsWith('session-') ? sessionId.slice('session-'.length) : sessionId
+  return bare.length > 8 ? `${bare.slice(0, 8)}…` : bare
+}
+
+/**
+ * What an item's session is called.
+ * @param sessionId - the session's id.
+ * @param session - its description, when the Host described it.
+ * @param t - the panel's translator.
+ * @returns its title, or a shortened id labelled as a session.
+ */
+function sessionName(sessionId: string, session: BacklogSessionInfo | undefined, t: BacklogPanelProps['t']): string {
+  return session?.title ?? `${t('sessionLabel')} ${shortSessionId(sessionId)}`
+}
+
+/**
+ * The word a status reads as.
+ * @param status - open, done, or dropped.
+ * @param t - the panel's translator.
+ * @returns the label.
+ */
+function statusLabel(status: BacklogStatus, t: BacklogPanelProps['t']): string {
+  return status === 'open' ? t('filterOpen') : status === 'done' ? t('done') : t('drop')
+}
+
+/**
+ * The palette a status reads as.
+ * @param status - open, done, or dropped.
+ * @returns the tag tone.
+ */
+function statusTone(status: BacklogStatus): TagTone {
+  return status === 'open' ? 'info' : status === 'done' ? 'success' : 'quiet'
+}
+
+/**
+ * The message the panel pre-fills when handing an item back.
+ * @param item - the item to hand back.
+ * @returns the default text, which the reader may edit before sending.
+ */
+function defaultDispatchMessage(item: BacklogItem): string {
+  return [
+    `处理遗留项 #${item.id.slice(0, 8)}：${item.title}`,
+    ...(item.acceptance === undefined || item.acceptance === '' ? [] : [`验收：${item.acceptance}`]),
+    '完成后用 backlog_close 关掉它。',
+  ].join('\n')
 }

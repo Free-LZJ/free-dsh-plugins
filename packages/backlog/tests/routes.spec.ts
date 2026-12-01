@@ -17,8 +17,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BacklogHost } from '../src/host.ts'
 import {
+  DISPATCH_PATH,
   ITEM_PATH,
   MAX_BODY_BYTES,
+  MAX_DISPATCH_LENGTH,
   MUTATION_HEADER,
   STATE_PATH,
   type BacklogDocument,
@@ -93,9 +95,10 @@ interface Bench {
 /**
  * Mount the routes on a stand-in context, keeping the handlers.
  * @param host - the backlog to serve, default a fresh one in the temp home.
+ * @param services - the host services the session adapters read; none by default.
  * @returns how to drive one request.
  */
-function bench(host = new BacklogHost(home)): Bench {
+function bench(host = new BacklogHost(home), services: ReadonlyMap<string, unknown> = new Map()): Bench {
   const routes = new Map<string, Handler>()
   const warnings: string[] = []
   const inner = {
@@ -109,6 +112,7 @@ function bench(host = new BacklogHost(home)): Bench {
   }
   const ctx = {
     inject: (_deps: readonly string[], body: (scope: typeof inner) => unknown) => body(inner),
+    get: (name: string) => services.get(name),
     logger: { warn: (message: string) => warnings.push(message), info: () => undefined },
   } as unknown as Context
   registerRoutes(ctx, host)
@@ -130,6 +134,16 @@ function bench(host = new BacklogHost(home)): Bench {
 function mutation(body: unknown, extra: Record<string, string> = {}): IncomingMessage {
   return request({
     url: ITEM_PATH,
+    method: 'POST',
+    headers: { [MUTATION_HEADER]: '1', 'content-type': 'application/json', ...extra },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+/** A dispatch the panel would send. */
+function dispatch(body: unknown, extra: Record<string, string> = {}): IncomingMessage {
+  return request({
+    url: DISPATCH_PATH,
     method: 'POST',
     headers: { [MUTATION_HEADER]: '1', 'content-type': 'application/json', ...extra },
     body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -297,5 +311,200 @@ describe('POST /dsh-backlog/item', () => {
     const res = await suite.call(ITEM_PATH, mutation({ op: 'add', title: 'x' }))
     expect(res.status).toBe(500)
     expect(suite.warnings.join('\n')).toContain('disk gone')
+  })
+})
+
+describe('sessions in the state answer', () => {
+  it('describes the running sessions the open items came from', async () => {
+    const agents = {
+      list: () => [{ id: 'sess-1', isActive: () => true, followup: () => undefined }],
+    }
+    const suite = bench(new BacklogHost(home), new Map([['agents', agents]]))
+    await suite.host.add({ title: '要人删的目录', origin: { source: 'tool', sessionId: 'sess-1' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect(res.status).toBe(200)
+    expect((res.json as { sessions: unknown }).sessions).toEqual([
+      { sessionId: 'sess-1', running: true },
+    ])
+  })
+
+  it('summarizes a session by its first human message', async () => {
+    const sessions = {
+      get: (id: string) => (id === 'sess-2'
+        ? {
+            snapshotEvents: () => [
+              {
+                type: 'user/message',
+                data: { source: { kind: 'user' }, content: [{ type: 'text', text: '  重做遗留项台账的样式  ' }] },
+              },
+            ],
+          }
+        : undefined),
+    }
+    const suite = bench(new BacklogHost(home), new Map([['sessions', sessions]]))
+    await suite.host.add({ title: '重做面板', origin: { source: 'tool', sessionId: 'sess-2' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect((res.json as { sessions: { title?: string }[] }).sessions[0]?.title).toBe('重做遗留项台账的样式')
+  })
+
+  it('reads the index when the store has not loaded the session', async () => {
+    const sessions = {
+      list: () => [{ id: 'session-sess-3', title: '  索引里的标题  ' }],
+    }
+    const suite = bench(new BacklogHost(home), new Map([['sessions', sessions]]))
+    await suite.host.add({ title: '索引标题', origin: { source: 'tool', sessionId: 'session-sess-3' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect((res.json as { sessions: { title?: string }[] }).sessions[0]?.title).toBe('索引里的标题')
+  })
+
+  it('accepts a store that answers with promises', async () => {
+    const sessions = { get: async () => ({ snapshotEvents: () => [] }) }
+    const suite = bench(new BacklogHost(home), new Map([['sessions', sessions]]))
+    await suite.host.add({ title: '异步存储', origin: { source: 'tool', sessionId: 'sess-4' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect((res.json as { sessions: unknown }).sessions).toEqual([{ sessionId: 'sess-4', running: false }])
+  })
+
+  it('reports a session the store has not loaded, without claiming a title', async () => {
+    // The store only knows what this process entered; an empty answer means
+    // "nothing to say here", not "the session is gone" — so the entry stands.
+    const sessions = { get: () => undefined, list: () => [] }
+    const suite = bench(new BacklogHost(home), new Map([['sessions', sessions]]))
+    await suite.host.add({ title: '没加载的会话', origin: { source: 'tool', sessionId: 'sess-cold' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect((res.json as { sessions: unknown }).sessions).toEqual([{ sessionId: 'sess-cold', running: false }])
+  })
+
+  it('describes nothing when no open item came from a session', async () => {
+    const suite = bench()
+    await suite.host.add({ title: '手动记的' })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect((res.json as { sessions: unknown }).sessions).toEqual([])
+  })
+})
+
+describe('POST /dsh-backlog/dispatch', () => {
+  /** A session service that records what was delivered to it. */
+  function delivering(delivered: unknown[]): Map<string, unknown> {
+    return new Map([['agents', {
+      list: () => [{ id: 'sess-1', isActive: () => false, followup: (message: unknown) => delivered.push(message) }],
+    }]])
+  }
+
+  it('delivers one message into the session that recorded the item', async () => {
+    const delivered: unknown[] = []
+    const suite = bench(new BacklogHost(home), delivering(delivered))
+    const { item } = await suite.host.add({ title: '删掉临时目录', origin: { source: 'tool', sessionId: 'sess-1' } })
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: item.id, message: '处理一下吧' }))
+    expect(res.status).toBe(200)
+    expect(res.json).toEqual({ ok: true, sessionId: 'sess-1' })
+    expect(delivered).toHaveLength(1)
+    const message = delivered[0] as {
+      id: string
+      role: string
+      content: { type: string; text: string }[]
+      source: { kind: string }
+    }
+    expect(message.role).toBe('user')
+    expect(message.id).toMatch(/\w/)
+    expect(message.content).toEqual([{ type: 'text', text: '处理一下吧' }])
+    expect(message.source.kind).toBe('plugin:dsh-backlog')
+  })
+
+  it('revives a cold session through the controller', async () => {
+    const delivered: unknown[] = []
+    const services = new Map<string, unknown>([['sessionController', {
+      resolveAgent: async (sessionId: string) => ({
+        agent: { id: sessionId, followup: (message: unknown) => delivered.push(message) },
+      }),
+    }]])
+    const suite = bench(new BacklogHost(home), services)
+    const { item } = await suite.host.add({ title: '冷会话里的', origin: { source: 'tool', sessionId: 'sess-cold' } })
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: item.id, message: '做吧' }))
+    expect(res.status).toBe(200)
+    expect(delivered).toHaveLength(1)
+  })
+
+  it('needs the mutation header', async () => {
+    const suite = bench()
+    const { item } = await suite.host.add({ title: 'x', origin: { source: 'tool', sessionId: 'sess-1' } })
+    const res = await suite.call(
+      DISPATCH_PATH,
+      request({ url: DISPATCH_PATH, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: item.id, message: 'y' }) }),
+    )
+    expect(res.status).toBe(403)
+  })
+
+  it('refuses another site', async () => {
+    const suite = bench()
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: 'x', message: 'y' }, { origin: 'https://evil.example' }))
+    expect(res.status).toBe(403)
+  })
+
+  it('answers 405 to a read', async () => {
+    const suite = bench()
+    const res = await suite.call(DISPATCH_PATH, request({ url: DISPATCH_PATH }))
+    expect(res.status).toBe(405)
+    expect(res.headers['allow']).toBe('POST')
+  })
+
+  it('refuses an empty id or message, and an over-long message', async () => {
+    const suite = bench()
+    expect((await suite.call(DISPATCH_PATH, dispatch({ id: ' ', message: 'y' }))).status).toBe(400)
+    expect((await suite.call(DISPATCH_PATH, dispatch({ id: 'x', message: '   ' }))).status).toBe(400)
+    const long = await suite.call(DISPATCH_PATH, dispatch({ id: 'x', message: 'x'.repeat(MAX_DISPATCH_LENGTH + 1) }))
+    expect(long.status).toBe(400)
+  })
+
+  it('answers 404 for an item that is not there', async () => {
+    const suite = bench()
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: 'missing', message: 'y' }))
+    expect(res.status).toBe(404)
+    expect(String((res.json as { error: string }).error)).toContain('找不到')
+  })
+
+  it('refuses an item recorded without a source session', async () => {
+    const suite = bench()
+    const { item } = await suite.host.add({ title: '手动记的', origin: { source: 'panel' } })
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: item.id, message: 'y' }))
+    expect(res.status).toBe(409)
+  })
+
+  it('answers 502 when this deployment has no session service', async () => {
+    const suite = bench()
+    const { item } = await suite.host.add({ title: 'x', origin: { source: 'tool', sessionId: 'sess-1' } })
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: item.id, message: 'y' }))
+    expect(res.status).toBe(502)
+    expect(String((res.json as { error: string }).error)).toContain('会话服务')
+  })
+
+  it('answers 502 when the session is gone', async () => {
+    const services = new Map<string, unknown>([['sessionController', {
+      resolveAgent: async () => ({ error: new Error('no such session') }),
+    }]])
+    const suite = bench(new BacklogHost(home), services)
+    const { item } = await suite.host.add({ title: 'x', origin: { source: 'tool', sessionId: 'sess-gone' } })
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: item.id, message: 'y' }))
+    expect(res.status).toBe(502)
+    expect(String((res.json as { error: string }).error)).toContain('投不进去')
+  })
+
+  it('translates a session another process holds, and names it without its prefix', async () => {
+    const services = new Map<string, unknown>([['sessionController', {
+      resolveAgent: async () => ({
+        error: new Error('session "session-56604715-ec16-4ed9-a16d-d6ddc52411c3" is already owned by an active write handle'),
+      }),
+    }]])
+    const suite = bench(new BacklogHost(home), services)
+    const { item } = await suite.host.add({
+      title: 'x',
+      origin: { source: 'tool', sessionId: 'session-56604715-ec16-4ed9-a16d-d6ddc52411c3' },
+    })
+    const res = await suite.call(DISPATCH_PATH, dispatch({ id: item.id, message: 'y' }))
+    expect(res.status).toBe(502)
+    const error = String((res.json as { error: string }).error)
+    expect(error).toContain('会话 56604715')
+    expect(error).toContain('另一个 DSH 进程')
+    expect(error).not.toContain('write handle')
   })
 })
