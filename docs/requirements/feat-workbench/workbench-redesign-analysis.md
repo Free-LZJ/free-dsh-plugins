@@ -1,5 +1,7 @@
 # 工作台改版：系统分析与方案（定稿 v3 · 2026-10-27）
 
+> **状态注记（2026-12-01）**：本文与同目录其它文件是 2026-10 的需求记录，保留原样不追改。其中「聚焦页 / `workbench-focus` 第二个 main 面板」一项已在后续版本里被删除，工作台现在只有 `main:workbench` 里的六个视图（见 [packages/workbench/README.md](../../../packages/workbench/README.md)）。
+
 状态：**分析定稿，13 项决策全部确认；P0 / P1b / P3 已实现并验证，P1a 完成 3/4，P2 受阻于宿主接口**。
 
 ### 实现状态（2026-10，`feature/workbench`）

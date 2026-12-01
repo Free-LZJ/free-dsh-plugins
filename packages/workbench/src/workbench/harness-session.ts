@@ -136,7 +136,7 @@ function summarize(text: string): string {
  * Which sessions are driving a turn right now.
  *
  * Read off the live agents rather than the persisted sessions: "running" means an
- * agent is active *now*, which is exactly what the focus page asks.
+ * agent is active *now*, which is exactly what the running list asks.
  * @param agents - the agents service, when composed.
  * @returns one entry per active agent.
  */

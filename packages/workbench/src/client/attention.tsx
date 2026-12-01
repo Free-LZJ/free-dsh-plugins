@@ -16,7 +16,7 @@ import { Button, DisclosureRow, IconChevronDownOutlineRegular, Tag } from '@deep
 import type { WorkbenchLogEntry, WorkbenchNoticeRecord, RunningSession } from '../protocol.ts'
 import type { Translate } from './locales.ts'
 import { sourceLabel } from './locales.ts'
-import { sessionLabel } from './focus.tsx'
+import { sessionLabel } from './session-label.ts'
 import { NoticeDetail, isUnread } from './notice-detail.tsx'
 import { CLS } from './styles.ts'
 

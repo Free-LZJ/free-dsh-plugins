@@ -155,19 +155,19 @@ export const WORKBENCH_LAYOUTS: readonly WorkbenchLayout[] = ['grid', 'list', 'c
 /**
  * One of the six views the workbench navigation switches between.
  *
- * Five are pages inside `main:workbench`; `focus` is its own main panel
- * ({@link WORKBENCH_FOCUS_PANEL_ID}), because in DSH's terms a page is one keyed
- * entry in the `main` slot — so reaching it is a `layout.selectPanel` call, not
- * a state flip.
+ * All six are pages inside `main:workbench`: picking one flips the stored view,
+ * it is not a `layout.selectPanel` call. (The workbench used to own a second main
+ * panel for a focus page; that panel is gone, see `store.ts` for what happens to
+ * a preference still naming it.)
  *
  * `notify` exists because a board that shows what happened and a queue that
  * shows what wants an answer are two different questions. They used to share
  * one page, so the queue crowded the board and the board buried the queue.
  */
-export type WorkbenchView = 'board' | 'notify' | 'runs' | 'rules' | 'focus' | 'connectors' | 'apps'
+export type WorkbenchView = 'board' | 'notify' | 'runs' | 'rules' | 'connectors' | 'apps'
 
 /** The six views, in navigation order. */
-export const WORKBENCH_VIEWS: readonly WorkbenchView[] = ['board', 'notify', 'runs', 'rules', 'focus', 'connectors', 'apps']
+export const WORKBENCH_VIEWS: readonly WorkbenchView[] = ['board', 'notify', 'runs', 'rules', 'connectors', 'apps']
 
 /**
  * One thing an automation did on its own.
@@ -271,15 +271,6 @@ export type RunKindView = 'session' | 'llm' | 'agent'
 export type RunStateView = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
 
 export const WORKBENCH_PANEL_ID = 'workbench'
-
-/**
- * Main-panel key of the focus page — the workbench's second page.
- *
- * A separate keyed entry rather than a state inside `workbench`, so switching to
- * it is a real page navigation (`ctx.layout.selectPanel`) and the two pages each
- * own their content, exactly as the design brief asked (decision Q1).
- */
-export const WORKBENCH_FOCUS_PANEL_ID = 'workbench-focus'
 
 /**
  * 任务与节点：工作台看板读的那份真相。
