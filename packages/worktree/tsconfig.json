@@ -18,7 +18,11 @@
     // version this package's peers actually run, makes the merges land.
     "paths": {
       "@deepseek-ai/cordis": ["./node_modules/@deepseek-ai/cordis"],
-      "@deepseek-ai/dsh-client-ui-slots": ["./node_modules/@deepseek-ai/dsh-client-ui-slots"]
+      "@deepseek-ai/dsh-client-ui-slots": ["./node_modules/@deepseek-ai/dsh-client-ui-slots"],
+      // Newer workspace packages pull a 0.2.2-rc.5 copy of the session contract
+      // into the pnpm hoist layer; this package speaks to the 0.2.1 line, so pin
+      // the branded SessionId to the copy it declares.
+      "@deepseek-ai/dsh-session": ["./node_modules/@deepseek-ai/dsh-session"]
     }
   },
   "include": ["src", "tests"]
