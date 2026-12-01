@@ -505,24 +505,16 @@ function SessionTree({
       if (siblings === undefined) buckets.set(parent, [group])
       else siblings.push(group)
     }
-    // Enhancement over the official tree: folder rows (Workspaces that own
-    // nested Workspaces) lead their level and plain rows follow; each segment
-    // keeps Host order, so a drag within a segment maps straight to the Host.
-    for (const [key, level] of buckets) {
-      const folders = new Set(level.filter(group => (buckets.get(group.key)?.length ?? 0) > 0))
-      buckets.set(key, [...level.filter(group => folders.has(group)), ...level.filter(group => !folders.has(group))])
-    }
     return buckets
   }, [groups, parents])
   const rootGroups = childrenByParent.get(undefined) ?? []
   const siblingIds = (owner: WorkspaceId | undefined): WorkspaceId[] =>
     (childrenByParent.get(owner) ?? []).flatMap(group => (group.workspaceId === undefined ? [] : [group.workspaceId]))
-  const isFolder = (id: WorkspaceId): boolean => (childrenByParent.get(id)?.length ?? 0) > 0
   const workspacePlanFor = (
     draggingId: WorkspaceId,
     targetId: WorkspaceId,
     half: 'before' | 'after',
-  ) => planWorkspaceDrop(siblingIds(parents.get(draggingId)), isFolder, draggingId, targetId, half)
+  ) => planWorkspaceDrop(siblingIds(parents.get(draggingId)), draggingId, targetId, half)
   const commitWorkspaceDrag = (
     activeDrag: WorkspaceDragState,
     over: NonNullable<WorkspaceDragState['over']>,

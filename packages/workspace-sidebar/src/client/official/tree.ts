@@ -718,14 +718,12 @@ export interface WorkspaceDropPlan {
 /**
  * Resolve one Workspace drag inside its sibling level.
  *
- * The browser leads every level with its folder rows (Workspaces that own
- * nested Workspaces) and keeps Host order inside each segment, so a drag that
- * crosses the segment boundary snaps to the edge it entered: a plain row that
- * enters the folder segment starts the plain segment, and a folder that enters
- * the plain segment ends the folder segment. Same-segment drags keep the
- * ordinary before/after insertion.
+ * Every level renders in Host order, so the drop lands exactly where the
+ * pointer is: before the target row, after it (before the next sibling), or
+ * after the whole level when the target is the last row. A drag that would
+ * leave the row where it already sits resolves to undefined so the UI draws no
+ * drop line.
  * @param siblings - same-parent Workspaces in Host order.
- * @param folderOf - whether one Workspace owns any rendered child Workspace.
  * @param draggingId - Workspace being dragged.
  * @param targetId - Workspace under the pointer.
  * @param half - pointer side of the target row.
@@ -733,32 +731,24 @@ export interface WorkspaceDropPlan {
  */
 export function planWorkspaceDrop(
   siblings: readonly WorkspaceId[],
-  folderOf: (id: WorkspaceId) => boolean,
   draggingId: WorkspaceId,
   targetId: WorkspaceId,
   half: 'before' | 'after',
 ): WorkspaceDropPlan | undefined {
-  const source = siblings.indexOf(draggingId)
-  if (source === -1 || draggingId === targetId) return undefined
+  if (draggingId === targetId) return undefined
+  const target = siblings.indexOf(targetId)
+  if (siblings.indexOf(draggingId) === -1 || target === -1) return undefined
+  const anchor = half === 'before' ? targetId : siblings[target + 1]
+  // Dropping beside the dragged row itself (the row above, lower half) is a no-op.
+  if (anchor === draggingId) return undefined
   const without = siblings.filter(id => id !== draggingId)
-  const folders = without.filter(folderOf)
-  const leaves = without.filter(id => !folderOf(id))
-  let anchor: WorkspaceId | undefined
-  if (folderOf(draggingId) === folderOf(targetId)) {
-    const segment = folderOf(draggingId) ? folders : leaves
-    const target = segment.indexOf(targetId)
-    if (target === -1) return undefined
-    // Running off the folder segment ends the folder segment, not the level.
-    anchor = segment[target + (half === 'after' ? 1 : 0)]
-      ?? (folderOf(draggingId) ? leaves[0] : undefined)
-  } else {
-    anchor = leaves[0]
-  }
-  const insertion = anchor === undefined ? siblings.length : siblings.indexOf(anchor)
+  const insertion = anchor === undefined ? without.length : without.indexOf(anchor)
   if (insertion === -1) return undefined
-  const position = insertion > source ? insertion - 1 : insertion
   const ordered = [...without]
-  ordered.splice(position, 0, draggingId)
+  ordered.splice(insertion, 0, draggingId)
   if (ordered.every((id, index) => id === siblings[index])) return undefined
-  return { markerId: anchor, markerHalf: 'before', anchor }
+  const last = siblings[siblings.length - 1]
+  return anchor === undefined && last !== undefined
+    ? { markerId: last, markerHalf: 'after', anchor: undefined }
+    : { markerId: anchor, markerHalf: 'before', anchor }
 }
