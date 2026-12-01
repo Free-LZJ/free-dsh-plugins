@@ -29,9 +29,14 @@ jobs:
       # source mapping for `@free-lzj/dsh-workbench/contract` (see the comment
       # in packages/mail/tsconfig.json). Without the workbench declaration
       # output their typecheck fails on a clean checkout with TS2307, so build
-      # the workbench first. `pnpm run build` below then rebuilds it with the
-      # rest; this step only makes the typecheck step possible.
-      - run: pnpm --filter @free-lzj/dsh-workbench run build
+      # the workbench first, together with its dependency graph: the trailing
+      # `...` builds @free-lzj/dsh-decision ahead of it, because
+      # packages/workbench/tsconfig.build.json intentionally drops the source
+      # `paths` map and resolves decision from node_modules — a bare workbench
+      # filter fails on a clean checkout with TS2307. `pnpm run build` below
+      # then rebuilds it with the rest; this step only makes the typecheck
+      # step possible.
+      - run: pnpm --filter "@free-lzj/dsh-workbench..." run build
       - run: pnpm run typecheck
       - run: pnpm run build
       - run: pnpm run test
