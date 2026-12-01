@@ -17,4 +17,5 @@ packages/*/*.tgz
 /.dsh-work/
 /output/
 /.playwright-cli/
+/.tmp/
 /.obsidian/

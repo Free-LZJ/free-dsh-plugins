@@ -41,5 +41,5 @@
 
 ## 禁止
 
-- 不提交 `lib/`、`node_modules/`、`.tarballs/`、`.dsh-work/`、`.playwright-cli/`（已在 `.gitignore`）。
-- 不把调研输出、截图、一次性脚本落进仓库；先放 `.dsh-work/`。
+- 不提交 `lib/`、`node_modules/`、`.tarballs/`、`/.tmp/`、`.playwright-cli/`（已在 `.gitignore`）。
+- 不把调研输出、截图、一次性脚本落进仓库；一律放 `/.tmp/`（临时目录的权威约定见 [`workspace.md`](workspace.md)）。
