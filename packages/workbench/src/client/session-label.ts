@@ -1,5 +1,6 @@
 /**
- * 会话 id 的短写法（浏览器半边用）。
+ * 会话的短写法（浏览器半边用）：短 id，以及「有标题用标题、没标题用短 id」这个
+ * 命名规则。看板、注意力队列和运行台账共用它，别在各自的行里再拼一次。
  *
  * 与 `@free-lzj/dsh-decision` 的 `shortSessionId` 同规则：会话 id 是
  * `session-<uuid>`，前 8 位永远是 `session-`，按 8 位截出来只剩「session-」，
@@ -12,6 +13,9 @@
  * @module @free-lzj/dsh-workbench/client/session-label
  */
 
+import type { RunningSession } from '../protocol.ts'
+import type { Translate } from './locales.ts'
+
 /** 会话 id 露多少位。正好越过 `session-` 前缀，够认出 uuid 的前 8 位。 */
 const SHORT_SESSION_CHARS = 16
 
@@ -22,4 +26,16 @@ const SHORT_SESSION_CHARS = 16
  */
 export function shortSessionId(sessionId: string): string {
   return sessionId.slice(0, SHORT_SESSION_CHARS)
+}
+
+/**
+ * Name one session without ever showing a bare UUID.
+ * @param session - the session row.
+ * @param t - the translate seat.
+ * @returns the stored title, or a short id inside a sentence.
+ */
+export function sessionLabel(session: RunningSession, t: Translate): string {
+  const title = session.title.trim()
+  if (title !== '') return title
+  return t('unnamedSession', { id: shortSessionId(session.sessionId) })
 }

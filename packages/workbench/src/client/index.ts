@@ -32,7 +32,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
 import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  WORKBENCH_FOCUS_PANEL_ID, WORKBENCH_PANEL_ID, type WorkbenchLayout,
+  WORKBENCH_PANEL_ID, type WorkbenchLayout,
   type WorkbenchNoticeRecord, type WorkbenchView, type RunOp, type RunRecord, type WorkbenchState,
 } from '../protocol.ts'
 import type { WorkbenchClientService, WorkbenchPanelDescriptor } from './contract.ts'
@@ -41,7 +41,7 @@ import { WorkbenchLink } from './workbench/link.ts'
 import type { BoardFace, WorkbenchFace } from './workbench/board.tsx'
 import { PanelRegistry, panelRows, type PanelRow } from './registry.ts'
 import { createTriageSource } from './rules.tsx'
-import { WorkbenchIcon, WorkbenchShell, FocusShell, type WorkbenchShellProps } from './shell.tsx'
+import { WorkbenchIcon, WorkbenchShell, type WorkbenchShellProps } from './shell.tsx'
 import { withPanelBoundary } from './boundary.tsx'
 import { WorkbenchSettingsRow } from './settings-row.tsx'
 import { createPageFace, desktopBlockedReason } from './surfaces.ts'
@@ -50,9 +50,6 @@ import { en, zh, type WorkbenchLocaleKey } from './locales.ts'
 import { AbilitiesPanel } from './abilities/AbilitiesPanel.tsx'
 import { en as abilitiesEn, zh as abilitiesZh, type AbilitiesLocaleKey } from './abilities/locales.ts'
 import { installStyles as installAbilitiesStyles } from './abilities/styles.ts'
-
-/** The workbench's two main panels, as the seat that speaks. */
-type WorkbenchSeat = 'workbench' | 'workbench-focus'
 
 export type { WorkbenchClientService, WorkbenchPanelDescriptor, StandalonePanelOptions } from './contract.ts'
 export { WORKBENCH_SERVICE, workbenchService } from './contract.ts'
@@ -175,7 +172,7 @@ export function apply(ctx: ClientContext): void {
   }
   const openSession = (sessionId: string): { readonly ok: boolean; readonly message?: string } => {
     const open = sessionNavigation?.openSession
-    if (open === undefined) return { ok: false as const, message: t('focusOpenFailed', { message: '' }) }
+    if (open === undefined) return { ok: false as const, message: t('sessionOpenUnavailable') }
     try {
       open.call(sessionNavigation, sessionId)
       return { ok: true as const }
@@ -377,34 +374,19 @@ export function apply(ctx: ClientContext): void {
   /**
    * 切到一个视图。
    *
-   * 四个视图住在 `main:workbench` 里，切换只是改自己记着的那个值；**聚焦**是第二个
-   * main panel，所以那一次切换是 `selectPanel`——它会抛，抛了就把原因交回去显示，
-   * 而不是把异常吞掉（§4.1 里那两条实现注意）。
-   * @param seat - 发起这次切换的页面。
+   * 六个视图都住在 `main:workbench` 里，切换只是记下选中项：`useView` 订阅到这条
+   * 偏好之后自己重画，不用惊动布局，也就没有会抛的调用。
    * @param view - 目标视图。
-   * @returns 成功，或者一句能显示给人看的原因。
    */
-  const navigate = (seat: WorkbenchSeat, view: WorkbenchView): { readonly ok: boolean; readonly message?: string } => {
-    const target = view === 'focus' ? WORKBENCH_FOCUS_PANEL_ID : WORKBENCH_PANEL_ID
-    if (target !== seat) {
-      try {
-        ctx.layout.selectPanel(target as Parameters<typeof ctx.layout.selectPanel>[0])
-      } catch (error: unknown) {
-        return { ok: false, message: error instanceof Error ? error.message : String(error) }
-      }
-    }
-    // 切换之后再记：丢进 prefs 的必须是真正到得了的那个视图。
+  const navigate = (view: WorkbenchView): void => {
     link.setView(view)
-    return { ok: true }
   }
 
   /**
-   * 一个页面的注入面。两个 main panel 共用同一份：状态条、通知、面板目录都不该
-   * 因为换了一页而换一套数据。
-   * @param seat - 这个页面自己是谁。
+   * 页面的注入面：状态条、通知、面板目录都不该因为换了一个视图而换一套数据。
    * @returns 槽位要传给组件的 props。
    */
-  const seatProps = (seat: WorkbenchSeat): WorkbenchShellProps => ({
+  const seatProps = (): WorkbenchShellProps => ({
     t,
     useRows,
     useNotices,
@@ -414,7 +396,7 @@ export function apply(ctx: ClientContext): void {
     log: () => link.getSnapshot()?.log ?? [],
     layout: () => link.layoutPreference(),
     useView,
-    navigate: (view: WorkbenchView) => navigate(seat, view),
+    navigate,
     open: openPanel,
     togglePin: (panel: PanelRow) => link.setPinned(panel.id, !panel.pinned),
     setLayout: (layout: WorkbenchLayout) => link.setLayout(layout),
@@ -440,17 +422,8 @@ export function apply(ctx: ClientContext): void {
     name: 'main',
     key: WORKBENCH_PANEL_ID,
     locale: NS,
-    inject: () => seatProps('workbench'),
+    inject: seatProps,
   }, withPanelBoundary(WorkbenchShell))), 'workbench: workbench page')
-
-  // 聚焦页是**第二个** main panel（决策 Q1）：导航点「聚焦」时是真正的页面切换，
-  // 两个页面各自持自己的内容。
-  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
-    name: 'main',
-    key: WORKBENCH_FOCUS_PANEL_ID,
-    locale: NS,
-    inject: () => seatProps('workbench-focus'),
-  }, withPanelBoundary(FocusShell))), 'workbench: focus page')
 
   // 内置能力目录页：与外部插件注册的面板走同一个 `main` 槽与同一份描述符表，只是它不需要
   // 侧栏行——从首页卡片进入。`priority` 取负数是为了盖住 HMR 留下的同键僵尸条目。

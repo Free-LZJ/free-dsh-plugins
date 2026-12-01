@@ -1,19 +1,13 @@
 /**
  * The workbench shell: header, view navigation, and whichever view is current.
  *
- * Two pages, one module. As `main:workbench` it hosts 看板 / 规则 / 连接器 / 应用 and
- * draws the plugin directory as the last of them; as `main:workbench-focus` it
- * draws the focus page. Both pages wear the same header and the same five-item
- * navigation, reading the current view from the same stored preference, so
- * moving between them does not flip a strip that is supposed to be stable.
+ * 看板 / 待处理 / 执行记录 / 事件流 / 连接器 / 应用 are all pages inside `main:workbench`.
+ * Picking one flips the stored view; the layout is never asked to switch panels,
+ * so the strip does not flicker between two ideas of "where am I".
  *
  * The navigation is embedded in the page rather than reached through the
  * sidebar: the sidebar opens the workbench once, and from there the views are
- * pages, not panels. 聚焦 is the exception — it is a real second main panel, so
- * selecting it is `ctx.layout.selectPanel`, which **throws** for a key the layout
- * does not consider registered. A click that fails silently reads as "the app is
- * broken", so the reason is shown under the navigation (the same treatment the
- * panel directory already gives its failures).
+ * pages, not panels.
  *
  * @module @free-lzj/dsh-workbench/client/shell
  */
@@ -28,7 +22,6 @@ import type {
 } from '../protocol.ts'
 import type { PanelRow } from './registry.ts'
 import { useAnchoredMenu } from './anchor.ts'
-import { FocusPage } from './focus.tsx'
 import { RunsPage } from './runs.tsx'
 import { ViewNav } from './nav.tsx'
 import { RulesView, type TriageSource } from './rules.tsx'
@@ -86,14 +79,12 @@ export interface ShellInjected {
    */
   readonly useView: <S>(select: (view: WorkbenchView) => S, equal?: (a: S, b: S) => boolean) => S
   /**
-   * Go to one view.
+   * Go to one view: record the choice, and the `useView` subscription repaints.
    *
-   * Returns an outcome rather than nothing: reaching 聚焦 goes through the
-   * layout's `selectPanel`, which throws for a key it does not consider
-   * registered, and a click that fails silently is worse than one that fails
-   * loudly.
+   * No outcome to report — every view lives in this same `main` panel, so there
+   * is nothing here that can be refused.
    */
-  readonly navigate: (view: WorkbenchView) => PanelOutcome
+  readonly navigate: (view: WorkbenchView) => void
   /**
    * Open one panel.
    *
@@ -111,8 +102,8 @@ export interface ShellInjected {
    * Open one session in the conversation page.
    *
    * Optional: it comes from the workspace page's client service, which a
-   * deployment may not compose. When absent the focus page draws no button at
-   * all rather than a button that cannot work.
+   * deployment may not compose. When absent no button is drawn rather than a
+   * button that cannot work.
    */
   readonly openSession?: (sessionId: string) => PanelOutcome
   /** Whether {@link openSession} can reach a real service right now. */
@@ -196,18 +187,11 @@ export function WorkbenchShell(props: WorkbenchShellProps): ReactNode {
     setFailure(detail === undefined ? label : `${label}：${detail}`)
   }
   const go = (next: WorkbenchView): void => {
-    const outcome = navigate(next)
-    if (outcome.ok) setFailure('')
-    else report(t('viewFailed'), outcome.message)
+    // 切视图不再有失败可言（都是同一个 main 面板里的页面），清掉上一次打开面板
+    // 留下的错误，免得它盖在新页面上。
+    setFailure('')
+    navigate(next)
   }
-  // 布局不持久化：刷新后落回对话页，再进来时按存下的视图补一次跳转，否则「聚焦」
-  // 会永远停在看板。只在挂载时对一次——之后的切换由导航自己负责。
-  useEffect(() => {
-    if (current !== 'focus') return
-    const outcome = navigate('focus')
-    if (!outcome.ok) report(t('viewFailed'), outcome.message)
-    // 只跑一次：`current` 是挂载那一刻的值，正是要恢复的那个。
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className={CLS.root}>
@@ -264,52 +248,13 @@ export function WorkbenchShell(props: WorkbenchShellProps): ReactNode {
             {...(props.actOnRun === undefined ? {} : { actOnRun: props.actOnRun })}
           />
         )}
-        {current === 'focus' && <p className={CLS.viewMeta}>{t('viewFocusSwitched')}</p>}
       </div>
     </div>
   )
 }
 
 /**
- * Draw the focus page under the same chrome.
- * @param props - the framework seat plus the injected face.
- * @returns the focus page.
- */
-export function FocusShell(props: WorkbenchShellProps): ReactNode {
-  const { t, useView, navigate } = props
-  const current = useView((view) => view)
-  const notices = mergeNotices(props.useNotices((all) => all), props.liveNotices())
-  const [failure, setFailure] = useState('')
-  const go = (next: WorkbenchView): void => {
-    const outcome = navigate(next)
-    setFailure(outcome.ok ? '' : (outcome.message === undefined ? t('viewFailed') : `${t('viewFailed')}：${outcome.message}`))
-  }
-  return (
-    <div className={CLS.root}>
-      <WorkbenchTop {...props} notices={notices} current={current} onSelect={go} />
-      <div className={CLS.body}>
-        {failure === '' ? null : <p className={CLS.openError} role="status">{failure}</p>}
-        <FocusPage
-          t={t}
-          running={props.running}
-          waitingOn={sessionId => notices
-            .filter(notice => notice.state === 'new' && notice.sessionId === sessionId)
-            .map(notice => notice.title)}
-          {...(props.openSession === undefined ? {} : { openSession: props.openSession })}
-          {...(props.canOpenSession === undefined ? {} : { canOpenSession: props.canOpenSession })}
-          {...(props.workbench === undefined ? {} : { workbench: props.workbench })}
-        />
-      </div>
-    </div>
-  )
-}
-
-/**
- * The header and the view navigation both pages wear.
- *
- * One component rather than two copies: the design brief asks for the two pages
- * to look and behave identically here, and two copies drift the first time one
- * of them is edited.
+ * The header and the view navigation the page wears.
  * @param props - the translate seat, the notices, the current view, and the actions.
  * @returns the header and the navigation.
  */

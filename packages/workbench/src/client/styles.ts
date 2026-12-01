@@ -203,13 +203,6 @@ export const CLS = {
   runTail: 'dshc-run-tail',
   runActions: 'dshc-run-actions',
   runAction: 'dshc-run-action',
-  focus: 'dshc-focus',
-  focusList: 'dshc-focus-list',
-  focusItem: 'dshc-focus-item',
-  focusMain: 'dshc-focus-main',
-  focusTitle: 'dshc-focus-title',
-  focusMeta: 'dshc-focus-meta',
-  focusState: 'dshc-focus-state',
   connectorList: 'dshc-connector-list',
   connectorItem: 'dshc-connector-item',
   connectorName: 'dshc-connector-name',
@@ -555,13 +548,6 @@ const CSS = `
 .${CLS.runTail}{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
 .${CLS.runActions}{display:flex;flex-direction:column;gap:2px;margin:0;padding:0 0 0 4px;list-style:none}
 .${CLS.runAction}{display:flex;align-items:center;gap:6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
-.${CLS.focus}{display:flex;flex-direction:column;gap:10px}
-.${CLS.focusList}{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
-.${CLS.focusItem}{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-settings-card-fill)}
-.${CLS.focusMain}{display:flex;flex-direction:column;gap:2px;min-width:0}
-.${CLS.focusTitle}{font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
-.${CLS.focusMeta}{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
-.${CLS.focusState}{display:inline-flex;align-items:center;gap:6px;flex:none}
 .${CLS.connectorList}{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
 .${CLS.connectorItem}{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-settings-card-fill)}
 .${CLS.connectorName}{font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}

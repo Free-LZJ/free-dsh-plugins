@@ -90,6 +90,6 @@ tarball 走普通安装路径（`node_modules` 下的实体目录），不进「
 
 ## 会话服务用错了名字（工作台 / 邮件的会话动作）
 
-症状：聚焦页「正在跑的会话」永远是空的；看板的真实会话执行器从来不会出现；邮件的 session 动作像被跳过。
+症状：待处理页的「进行中的会话」永远是空的；看板的真实会话执行器从来不会出现；邮件的 session 动作像被跳过。
 
 原因：代码按 sessionController / workspaceRegistry 找服务，而宿主里没有这两个名字（sessions 与 gents 才是真的）。完整实测记录、真实入口与修复顺序见 [workbench-session-api.md](workbench-session-api.md)。

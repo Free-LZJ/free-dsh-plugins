@@ -1,5 +1,5 @@
 /**
- * The five-view navigation under the workbench header.
+ * The view navigation under the workbench header.
  *
  * The visual spec is the conversation page's own tab strip, copied field for
  * field — flex, `gap: 36px`, 13/16 at weight 500, `--dsw-alias-label-tertiary`
@@ -29,7 +29,6 @@ export function viewLabelKey(view: WorkbenchView): Parameters<Translate>[0] {
     case 'notify': return 'viewNotify'
     case 'runs': return 'viewRuns'
     case 'rules': return 'viewRules'
-    case 'focus': return 'viewFocus'
     case 'connectors': return 'viewConnectors'
     case 'apps': return 'viewApps'
     default: return 'viewBoard'
@@ -39,9 +38,8 @@ export function viewLabelKey(view: WorkbenchView): Parameters<Translate>[0] {
 /**
  * Draw the view navigation.
  *
- * Both main panels draw it from the same source of truth (`currentView` on the
- * Host snapshot), so the strip does not flicker between two ideas of "where am
- * I" as the user moves between the workbench and the focus page.
+ * Drawn from the one source of truth (`currentView` on the Host snapshot) so the
+ * strip and the page body can never disagree about where the user is.
  * @param props.current - the view the workbench is on.
  * @param props.t - the translate seat.
  * @param props.onSelect - called with the view the user picked.

@@ -7,8 +7,8 @@
  * is on. The rules that have no other guard live here: **only adopted panels ever
  * appear** (the workbench shows the plugins that joined it, not everything the
  * profile loaded), the user must not be able to switch every notification
- * channel off, and a view that cannot be reached says why instead of doing
- * nothing.
+ * channel off, and every view the navigation offers is actually reachable from
+ * the one main panel (no `selectPanel` hop in between).
  *
  * @module @free-lzj/dsh-workbench/tests/ui
  */
@@ -138,8 +138,6 @@ function shellFace(
   options: {
     /** 让「打开」失败，用来验证失败会被说出来。 */
     readonly openOutcome?: { readonly ok: boolean; readonly message?: string }
-    /** 让「切视图」失败，同上。 */
-    readonly navigateOutcome?: { readonly ok: boolean; readonly message?: string }
     /** 页面打开时所在的视图。 */
     readonly view?: WorkbenchView
   } = {},
@@ -176,9 +174,7 @@ function shellFace(
       layout: () => 'grid' as const,
       navigate: (view: WorkbenchView) => {
         calls.nav.push(view)
-        const outcome = options.navigateOutcome ?? { ok: true }
-        if (outcome.ok) views.set(view)
-        return outcome
+        views.set(view)
       },
       open: (panel: PanelRow) => {
         calls.open.push(panel.id)
@@ -289,14 +285,16 @@ describe('what the list is built from', () => {
 })
 
 describe('the workbench on screen', () => {
-  it('draws the five views and marks the current one', () => {
+  it('draws every view and marks the current one', () => {
     const { face } = shellFace([])
     render(<WorkbenchShell {...face} />)
-    for (const key of ['viewBoard', 'viewRules', 'viewFocus', 'viewConnectors', 'viewApps'] as const) {
-      expect(screen.getByRole('button', { name: t(key) })).toBeTruthy()
+    // 只在导航条里找：顶栏的「通知」按钮和「待处理」这个视图同名，全页查会撞上。
+    const nav = within(screen.getByRole('navigation', { name: t('viewNav') }))
+    for (const key of ['viewBoard', 'viewNotify', 'viewRuns', 'viewRules', 'viewConnectors', 'viewApps'] as const) {
+      expect(nav.getByRole('button', { name: t(key) })).toBeTruthy()
     }
-    expect(screen.getByRole('button', { name: t('viewBoard') }).getAttribute('aria-current')).toBe('page')
-    expect(screen.getByRole('button', { name: t('viewRules') }).getAttribute('aria-current')).toBeNull()
+    expect(nav.getByRole('button', { name: t('viewBoard') }).getAttribute('aria-current')).toBe('page')
+    expect(nav.getByRole('button', { name: t('viewRules') }).getAttribute('aria-current')).toBeNull()
   })
 
   it('draws the panels only in the apps view', () => {
@@ -309,23 +307,13 @@ describe('the workbench on screen', () => {
     expect(screen.getByRole('button', { name: '笔记' })).toBeTruthy()
   })
 
-  it('goes to the focus page through the layout, not by drawing it in place', () => {
-    // 决策 Q1：聚焦是**第二个 main panel**，所以点它必须是一次 selectPanel。
+  it('switches views by flipping the stored view, not by opening a panel', () => {
     const { face, calls } = shellFace([row('mail', '邮件')])
     render(<WorkbenchShell {...face} />)
-    fireEvent.click(screen.getByRole('button', { name: t('viewFocus') }))
-    expect(calls.nav).toEqual(['focus'])
-  })
-
-  it('says why a view could not be reached', () => {
-    // 同面板打开的老坑：`selectPanel` 会抛，吞掉就只剩「点了没反应」。
-    const { face } = shellFace([], [], [], [], {
-      navigateOutcome: { ok: false, message: 'layout.selectPanel: main panel "workbench-focus" is not registered' },
-    })
-    render(<WorkbenchShell {...face} />)
-    fireEvent.click(screen.getByRole('button', { name: t('viewFocus') }))
-    expect(screen.getByText(new RegExp(t('viewFailed')))).toBeTruthy()
-    expect(screen.getByText(/is not registered/)).toBeTruthy()
+    fireEvent.click(within(screen.getByRole('navigation', { name: t('viewNav') })).getByRole('button', { name: t('viewRuns') }))
+    expect(calls.nav).toEqual(['runs'])
+    // 视图都在 main:workbench 里：切换之后页面就该是执行记录，不用等另一个面板。
+    expect(screen.getByText(t('runsEmptyHint'))).toBeTruthy()
   })
 
   it('draws the rules view from the engine it was handed', () => {

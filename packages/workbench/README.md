@@ -2,7 +2,7 @@
 
 **DSH 的工作台：插件有了统一的首页，通知有了统一的出口，规则有了唯一的一份状态。**
 
-装好后侧边栏第一个图标就是它。工作台的顶栏是**五个视图**：看板（默认）/ 规则 / 聚焦 / 连接器 / 应用——视觉与对话页的「对话 / 轨迹 / 上下文」同一套页签规格。**应用**是已接入工作台的插件列表（默认卡片宫格，可切列表 / 紧凑网格，支持搜索与置顶），点卡片在主区域打开那个插件的面板。**看板**是决策结果的视图：进来的工作事件先分类、再路由，最后落成卡片。**聚焦**是第二个 `main` 面板（`workbench-focus`），列平台已经算好的会话。同时它是**平台内核**：面板怎么接进来、通知怎么发出去，都由它事先定好的接口说了算。
+装好后侧边栏第一个图标就是它。工作台的顶栏是**六个视图**：看板（默认）/ 待处理 / 执行记录 / 事件流 / 连接器 / 应用——视觉与对话页的「对话 / 轨迹 / 上下文」同一套页签规格。**应用**是已接入工作台的插件列表（默认卡片宫格，可切列表 / 紧凑网格，支持搜索与置顶），点卡片在主区域打开那个插件的面板。**看板**是决策结果的视图：进来的工作事件先分类、再路由，最后落成卡片。六个视图都住在同一个 `main:workbench` 面板里，切换只改一个字段。同时它是**平台内核**：面板怎么接进来、通知怎么发出去，都由它事先定好的接口说了算。
 
 工作表里只有接入过的插件——没接入的第三方插件不会出现在应用视图，工作台不枚举 profile 里装了什么。所以「工作台里有什么」完全由各插件自己声明，不由 dsh 加载了什么决定。
 
@@ -318,7 +318,7 @@ dsh plugin --profile web add @free-lzj/dsh-workbench
 ## 数据边界
 
 - **路由**：`/dsh-workbench/state`（读快照）、`/dsh-workbench/events`（SSE：状态与通知）、`/dsh-workbench/config`（写配置）、`/dsh-workbench/activate`（把 DSH 窗口带到前台，见下）。执行体另有两条：`/dsh-workbench/runs`（GET/HEAD，读台账与隐藏集合）与 `/dsh-workbench/run`（POST：`stop` / `hide` / `show` / `archive`）。读路由只回答同源请求；写路由额外要求 `x-dsh-workbench: 1` 与 JSON content-type——跨站表单发不出这个自定义头。看板另有三条：`/dsh-workbench/workbench/state`（读看板）、`/dsh-workbench/workbench/ingest`（投递事件）、`/dsh-workbench/workbench/action`（派单 / 移卡 / 插话 / 暂停 / 继续 / 结束），同一套守卫；其中 ingest 目前只接受同源请求，外部 webhook 接入要先补签名校验。事件流引擎另有七条（路由名沿用 `rules`，改的是文件不是路径）：`/dsh-workbench/rules/state`、`/rules/runs`、`/rules/enable`、`/rules/condition`、`/rules/priority`、`/rules/undo`、`/rules/test`，同一套守卫。
-- **状态**：`$DSH_HOME/dsh-workbench/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。视图白名单是 `WORKBENCH_VIEWS`，多数视图住在 `main:workbench` 里，`focus` 对应第二个 `main` 面板 `workbench-focus`——切到它是 `ctx.layout.selectPanel`，而布局不持久化，所以刷新后靠这个字段恢复。看板另有 `$DSH_HOME/dsh-workbench/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）；执行体台账在 `runs.json`（同一写法，最多 500 行，旧格式由迁移函数接住）。
+- **状态**：`$DSH_HOME/dsh-workbench/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。视图白名单是 `WORKBENCH_VIEWS`，视图都住在 `main:workbench` 里，切换只是改这个字段（布局不持久化，所以刷新后靠它恢复）；旧版本写过、这一版已删掉的视图名（例如 `focus`）在读盘时被丢弃，落回看板而不是留一页空白。看板另有 `$DSH_HOME/dsh-workbench/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）；执行体台账在 `runs.json`（同一写法，最多 500 行，旧格式由迁移函数接住）。
 - **事件流状态**：`$DSH_HOME/dsh-workbench/rules/` 下的 `events/*.yml`（事件流：触发器 + 判定图）、`workflows/*.yml`（子工作流）、`runs.json`（命中记录）、`pending.json`（待确认队列：撤销窗口里的动作与等人批准的建议）。都是 `0600`、原子写；坏 JSON 回落成空，图解析失败时**保留上一份可用的图**并报错。目录被监听，改完下一件事就用新图，不用重启。旧格式的 `rules.yml` 仍读得懂（只在没有事件流时生效），首次启动时上一版的 `$DSH_HOME/mail/triage/` 或更早的 `$DSH_HOME/mailflow/` 里的状态文件也会被搬过来（**只搬不删**，旧目录留着）。
 - **通知**：条目与自动化日志落在 `records.json`（最多 50 条条目、100 条日志，旧的被挤出），重启后原样读回（含 `seenAt`）；不对外发送。
 - **点通知回前台**：桌面通知被点中时，页面先记已读，再 POST `/dsh-workbench/activate` 请 Host 把窗口带到前台，然后按 `sessionId` → `task` → `link` → 通知中心的顺序落到来源。Host 侧不 import Electron：Windows 上先用 `reg query` 确认 `dsh://` 协议已注册，再 `cmd /c start dsh://open`，交给桌面客户端的单实例逻辑聚焦窗口；子进程的环境变量里会摘掉 `ELECTRON_RUN_AS_NODE`（宿主自己带着它以 node 模式运行，不摘的话协议处理器也会跑成 node、什么都不做，这条是实测出来的）；协议没注册就**什么都不做**（否则系统会弹「找不到应用」），非 Windows 或非桌面客户端直接回答「这里没有窗口可唤」，页面照旧 `window.focus()` 降级。
@@ -340,7 +340,7 @@ dsh plugin --profile web add @free-lzj/dsh-workbench
 - **LLM 分类器已真机验证**（`--patch` overlay、`workbenchClassifier: llm`、`workbenchModel: deepseek-account/deepseek-chat`）：投一条「导出报表偶发超时」，卡片判据是 `classify-llm`（`model: deepseek-chat`）加一句人话解释，`kind=bug`、`confidence=0.9`、`priority=high`——同一段文字在规则分类器下只是「命中 bug 关键词 1 个」。
 - **LLM 分类器（`workbenchClassifier: 'llm'` + `workbenchModel: 'provider/model'`）**：同一个 `Classifier` 契约的模型实现。调用形状取自宿主自己的 `dsh-session-title-llm`（`llm.prepareCall` → `stream` 的 `text-delta`），不需要 agent、不需要会话。两条硬规则：**绝不抛错**（调用失败、答案读不懂、没配模型都回退到规则分类，并把原因写进卡片判据）、**绝不臆造分类**（答案里的 kind/priority 必须落在看板自己的词表里，否则整条作废）。
 - **连接器页多了一块「执行器」**：列出这个部署**真正注册了**哪些执行器（`已注册`）。路由表指着一个不在名单里的 id 是配置问题，用户得看得见——这也正是文档说的「没有接口就不给假按钮」。
-- **聚焦页「进行中的会话」从宿主 `agents` 注册表读**（`agents.list()` + `isActive()`）；会话**创建**走 `sessionController`（2026-10-30 实测它在 Host 侧可用，`agents.createSession` 不存在）。标题取会话自己的标题投影（`sessions` + `sessionTitle`），取不到时退到首条用户消息摘要；两者都没有时显示「未命名会话 · 短 id」，不印裸 UUID。列表里的「进入会话」走可选依赖 `uiWorkspace.openSession`：没有这个服务的部署只是少一个按钮。
+- **待处理页的「进行中的会话」从宿主 `agents` 注册表读**（`agents.list()` + `isActive()`）；会话**创建**走 `sessionController`（2026-10-30 实测它在 Host 侧可用，`agents.createSession` 不存在）。标题取会话自己的标题投影（`sessions` + `sessionTitle`），取不到时退到首条用户消息摘要；两者都没有时显示「未命名会话 · 短 id」，不印裸 UUID。列表里的「进入会话」走可选依赖 `uiWorkspace.openSession`：没有这个服务的部署只是少一个按钮。
 - **执行器名单进状态**：`/workbench/state` 现在带 `executors`（`{id,label}[]`），页面因此能区分「还没接」和「接了但坏了」——路由表指着一个不存在的执行器是配置问题，不是点坏了。
 - **重启不留僵尸卡**：落盘时正处在「进行中」的卡片，读回来会回到待处理（会话还在就标「已暂停」，否则 idle）——重启后没有任何运行还活着，说它在跑是假话。那种暂停的会话也**恢复不了**（handle 随进程消失），所以派单会收尾旧会话、开一条新的，而不是把按钮做成假动作。
 - **轮询是增量的，有会话在跑时也是**：页面每两秒带 `?since=<revision>&logsSince=<最新一条日志的时间>` 读一次看板。结构没变、只是会话在打日志时，Host 只回上一次之后的新日志行（`{ revision, logs }`），不重发整份文档；两者都没变才回 `{ unchanged: true }`，且不触发重绘。标签页在后台时不轮询，切回来读一次。

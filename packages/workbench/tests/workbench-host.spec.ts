@@ -161,13 +161,13 @@ describe('preferences on disk', () => {
   })
 
   it('remembers the view across a restart', async () => {
-    // 布局不持久化（刷新落回对话页），所以「上次停在哪」只能记在这里，否则聚焦页永远打不开。
+    // 布局不持久化（刷新落回对话页），所以「上次停在哪」只能记在这里，否则刷新后就回不到那一页。
     const root = await home()
-    await bench(root).setView('focus')
+    await bench(root).setView('runs')
 
     const second = bench(root)
     await second.ready
-    expect(second.state().currentView).toBe('focus')
+    expect(second.state().currentView).toBe('runs')
   })
 
   it('remembers the layout across a restart', async () => {
@@ -248,7 +248,8 @@ describe('preferences on disk', () => {
   it('drops a view a newer build wrote, instead of showing no page at all', async () => {
     const root = await home()
     await mkdir(join(root, STATE_DIR), { recursive: true })
-    await writeFile(join(root, STATE_DIR, 'prefs.json'), JSON.stringify({ pinned: [], currentView: 'timeline' }), 'utf8')
+    // 'focus' 就是一个真实例子：它在这版里被删掉了，旧 prefs 仍可能写着它。
+    await writeFile(join(root, STATE_DIR, 'prefs.json'), JSON.stringify({ pinned: [], currentView: 'focus' }), 'utf8')
     const host = bench(root)
     await host.ready
     expect(host.state().currentView).toBe('board')
