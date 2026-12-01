@@ -55,11 +55,11 @@ dsh plugin --profile desktop add "<本仓库绝对路径>/packages/backlog"
 ```ts
 // agent 侧的样子（参数名照工具定义）
 backlog_add({
-  title: '删除 .dsh-work/ 下的临时脚本',
+  title: '删除 .tmp/ 下的临时脚本',
   kind: 'cleanup',                       // cleanup | verify | fix | followup | decision
   acceptance: '目录里没有 .mts 文件',      // 怎么算做完；缺了这条，三个月后没人知道能不能关
-  paths: '.dsh-work/',
-  commands: 'rm -rf .dsh-work',          // 只展示，不执行
+  paths: '.tmp/',
+  commands: 'rm -rf .tmp',               // 只展示，不执行
 })
 ```
 
