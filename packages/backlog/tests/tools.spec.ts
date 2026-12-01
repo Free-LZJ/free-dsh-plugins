@@ -110,7 +110,7 @@ describe('backlog_add', () => {
     const add = tool(suite, 'backlog_add')
     const answer = await add.execute(
       { title: '删除迁移留下的临时目录', kind: 'cleanup', acceptance: '目录不存在', paths: 'C:\\tmp\\a\nC:\\tmp\\b' },
-      { agent: { sessionId: 'session-7' } },
+      { agent: { id: 'session-7' } },
     )
     expect(answer['ok']).toBe(true)
     expect(answer['duplicate']).toBe(false)
@@ -121,6 +121,19 @@ describe('backlog_add', () => {
     expect(stored.items[0]?.origin).toEqual({ source: 'tool', sessionId: 'session-7' })
     expect(stored.items[0]?.paths).toEqual(['C:\\tmp\\a', 'C:\\tmp\\b'])
     expect(String(answer['id'])).toHaveLength(8)
+  })
+
+  it('reads the session id from either agent shape, and omits it without one', async () => {
+    const suite = bench()
+    const add = tool(suite, 'backlog_add')
+    await add.execute({ title: '持久化的形状' }, { agent: { session: { id: 'session-8' } } })
+    await add.execute({ title: '没有会话' })
+    const stored = await suite.host.state()
+    expect(stored.items.find((entry) => entry.title === '持久化的形状')?.origin).toEqual({
+      source: 'tool',
+      sessionId: 'session-8',
+    })
+    expect(stored.items.find((entry) => entry.title === '没有会话')?.origin).toEqual({ source: 'tool' })
   })
 
   it('answers the open item instead of recording a duplicate', async () => {

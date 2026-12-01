@@ -26,6 +26,7 @@ import { NS, PANEL_ID, PANEL_ORDER } from '../protocol.ts'
 import { BacklogIcon } from './BacklogIcon.tsx'
 import { BacklogPanel } from './BacklogPanel.tsx'
 import { en, zh, type BacklogLocaleKey } from './locales.ts'
+import { bindSessionNavigation } from './navigation.ts'
 import { installBacklogStyles } from './styles.ts'
 
 export type { BacklogPanelProps } from './BacklogPanel.tsx'
@@ -50,6 +51,12 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'backlog: dictionaries')
   ctx.effect(() => installBacklogStyles(), 'backlog: stylesheet')
+  // Opening the session that recorded a leftover belongs to the workspace page;
+  // when no such page is composed the action stays disabled rather than failing.
+  ctx.inject(['uiWorkspace'], (inner) => {
+    bindSessionNavigation(inner.get('uiWorkspace') as Parameters<typeof bindSessionNavigation>[0])
+    inner.effect(() => () => { bindSessionNavigation(undefined) }, 'backlog: session navigation')
+  })
   useWorkbenchPanel(ctx, {
     id: PANEL_ID,
     title: () => t('panel'),

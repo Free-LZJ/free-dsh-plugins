@@ -25,12 +25,20 @@ interface ToolRuntimeLike {
 
 /**
  * The session a call belongs to, when the runtime reports one.
+ *
+ * The execution context hands over the agent itself, and `Agent.id` *is* the
+ * session id in this runtime (`packages/core/agent/src/types.ts`). `session.id`
+ * is accepted too: older compositions expose the session record that way, and
+ * reading a field that never exists (`agent.sessionId`) silently recorded every
+ * item without a source session.
  * @param exec - the tool call context.
  * @returns the session id, or undefined.
  */
 function sessionOf(exec: { readonly agent?: unknown } | undefined): string | undefined {
-  const agent = exec?.agent as { readonly sessionId?: unknown } | undefined
-  return typeof agent?.sessionId === 'string' ? agent.sessionId : undefined
+  const agent = exec?.agent as { readonly id?: unknown; readonly session?: { readonly id?: unknown } } | undefined
+  if (typeof agent?.id === 'string' && agent.id !== '') return agent.id
+  if (typeof agent?.session?.id === 'string' && agent.session.id !== '') return agent.session.id
+  return undefined
 }
 
 /**

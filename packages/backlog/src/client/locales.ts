@@ -2,8 +2,8 @@
  * Panel copy, in the two locales the shell ships.
  *
  * Only what the shell draws lives here: the sidebar row's label, the panel's
- * heading, and the buttons a person clicks. Everything an agent writes (titles,
- * details, commands) is data and is shown as written.
+ * heading, the words on the cards, and the dialog's buttons. Everything an agent
+ * writes (titles, details, commands) is data and is shown as written.
  *
  * @module @free-lzj/dsh-backlog/client/locales
  */
@@ -27,6 +27,7 @@ export const zh = {
   addFailed: '加入失败',
   empty: '没有未完成的遗留项',
   emptyClosed: '没有已完成的遗留项',
+  emptyAll: '台账是空的',
   loading: '读取中…',
   loadFailed: '读取失败',
   retry: '重试',
@@ -36,6 +37,7 @@ export const zh = {
   closeNote: '怎么完成或为什么丢弃（可留空）',
   acceptance: '验收',
   detail: '说明',
+  kind: '类型',
   paths: '路径',
   commands: '命令',
   copy: '复制',
@@ -47,9 +49,26 @@ export const zh = {
   openCount: '条未完成',
   closedAtLabel: '完成于',
   commandsNote: '这些命令只展示，需要你自己在执行侧跑',
+  openDetail: '查看详情',
+  waitingDays: '已等 {days} 天',
+  source: '来源',
+  sourceUnknown: '来源未知',
+  sourceRunning: '正在跑',
+  sessionLabel: '会话',
+  openSession: '打开会话',
+  openSessionFailed: '打不开这条会话',
+  dispatch: '启动处理',
+  dispatchTitle: '交回来源会话',
+  dispatchHint: '这会作为一条用户消息投递到来源会话。它正在跑的话会排在那一轮之后，不会打断；投递成功不代表马上处理。',
+  dispatchSend: '投递',
+  dispatchCancel: '取消',
+  dispatchSent: '已投递到来源会话',
+  closeReason: '关闭原因',
+  close: '关闭',
+  noExtraDetail: '这条没有更多说明',
 }
 
-/** English copy for the sidebar row and the panel's controls. */
+/** English copy for the sidebar row, the cards, and the dialog. */
 export const en = {
   panel: 'Backlog',
   title: 'Open loops',
@@ -68,6 +87,7 @@ export const en = {
   addFailed: 'Could not add',
   empty: 'No open loops',
   emptyClosed: 'No closed loops',
+  emptyAll: 'The list is empty',
   loading: 'Loading…',
   loadFailed: 'Could not load',
   retry: 'Retry',
@@ -77,6 +97,7 @@ export const en = {
   closeNote: 'How it was finished, or why it is dropped (optional)',
   acceptance: 'Done when',
   detail: 'Detail',
+  kind: 'Kind',
   paths: 'Paths',
   commands: 'Commands',
   copy: 'Copy',
@@ -88,6 +109,23 @@ export const en = {
   openCount: 'open',
   closedAtLabel: 'closed',
   commandsNote: 'Shown only; run them yourself',
+  openDetail: 'Show detail',
+  waitingDays: 'waiting {days}d',
+  source: 'Source',
+  sourceUnknown: 'source unknown',
+  sourceRunning: 'running',
+  sessionLabel: 'Session',
+  openSession: 'Open session',
+  openSessionFailed: 'Could not open that session',
+  dispatch: 'Hand off',
+  dispatchTitle: 'Hand back to its session',
+  dispatchHint: 'This is delivered as a user message to the session that recorded the item. If that session is running, it queues behind the current turn; a successful delivery does not mean it is being worked on right away.',
+  dispatchSend: 'Deliver',
+  dispatchCancel: 'Cancel',
+  dispatchSent: 'Delivered to its session',
+  closeReason: 'Closed because',
+  close: 'Close',
+  noExtraDetail: 'Nothing more recorded for this item',
 }
 
 /** The keys this namespace defines. */
