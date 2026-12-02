@@ -148,12 +148,12 @@ export async function createWorktree(
   if (options.fetch === true) {
     try {
       await git(['fetch', '--all', '--prune'], repo)
+      const upstream = await upstreamRef(repo)
+      if (upstream !== undefined) base = upstream
     } catch (error: unknown) {
       // Offline or no remote: still usable, just not up to date.
       warning = `拉取上游失败，已从本地 HEAD 创建：${gitFailure(error, 'fetch')}`
     }
-    const upstream = await upstreamRef(repo)
-    if (upstream !== undefined) base = upstream
   }
 
   // The ignore file is written only when this module created the parent inside
