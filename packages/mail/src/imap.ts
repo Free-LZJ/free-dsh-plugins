@@ -760,10 +760,10 @@ export async function scanFolder(client: ImapClientLike, options: ScanOptions): 
   //
   // imapflow hands UIDVALIDITY back as a BigInt; everything downstream stores
   // plain numbers, and a BigInt reaching JSON.stringify fails the whole response.
-  const uidValidity = asCount(client.mailbox?.uidValidity) ?? options.knownUidValidity
-
   const lock = await client.getMailboxLock(options.folder)
   try {
+    // The lock SELECTs the requested folder; before it, mailbox may describe another one.
+    const uidValidity = asCount(client.mailbox?.uidValidity) ?? options.knownUidValidity
     // Dovecot (and others) answer STATUS and FETCH for a mailbox this connection
     // has SELECTed from that connection's *own* view: only a NOOP, IDLE or another
     // SELECT delivers the untagged EXISTS/EXPUNGE/VANISHED that move it forward
