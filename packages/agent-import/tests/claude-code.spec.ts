@@ -180,6 +180,16 @@ describe('readClaudeProjectServers', () => {
 })
 
 describe('claudeCodeAdapter', () => {
+  it('reads the project file without a user configuration', async () => {
+    const projectPath = join('C:', 'work', '.mcp.json')
+    const reads = await claudeCodeAdapter({ configPath: join('C:', 'absent', 'claude.json') }).readServers(context({
+      [projectPath]: userConfig({ project: { command: 'project-server' } }),
+    }))
+    expect(reads.flatMap(read => read.servers)).toMatchObject([
+      { name: 'project', command: 'project-server', origin: projectPath },
+    ])
+  })
+
   it('reads the workspace override, the project file, and the user servers in that order', async () => {
     const userPath = join('C:', 'cfg', 'claude.json')
     const projectPath = join('C:', 'work', '.mcp.json')

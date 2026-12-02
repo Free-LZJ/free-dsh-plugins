@@ -49,12 +49,12 @@ export function claudeCodeAdapter(options: ClaudeCodeOptions): ForeignAgentAdapt
     readServers: async (context) => {
       const userPath = options.configPath ?? join(homedir(), '.claude.json')
       const user = await context.readOptional(userPath)
-      if (user === undefined) return []
-      const reads: ForeignServerRead[] = [readClaudeProjectServers(user, userPath, context.projectRoot)]
+      const reads: ForeignServerRead[] = []
+      if (user !== undefined) reads.push(readClaudeProjectServers(user, userPath, context.projectRoot))
       const projectPath = join(context.projectRoot, '.mcp.json')
       const project = await context.readOptional(projectPath)
       if (project !== undefined) reads.push(readClaudeServers(project, projectPath))
-      reads.push(readClaudeServers(user, userPath))
+      if (user !== undefined) reads.push(readClaudeServers(user, userPath))
       return reads
     },
   }
