@@ -45,6 +45,7 @@ import { OwnedRegistry, RegistrationConflict, TriggerRegistry } from './registry
 import { TaskRunner, type ResumeInput, type UndoResult } from './runner.ts'
 import { createTaskStore, forwardingStore, openTaskStore, type TaskLoadReport, type TaskStore } from './store.ts'
 import { createDeferredStore, type DeferredStore } from './deferred.ts'
+import { migrateConnectorTasks } from './task-migrations.ts'
 import { actionsToFlowNodes } from '../flow/adapt.ts'
 import { createControlNodes } from '../flow/control.ts'
 import { checkFlow, describeIssues } from '../flow/check.ts'
@@ -191,6 +192,9 @@ export class TaskEngine {
   private rulesSource: 'file' | 'default' = 'default'
   private dropped: readonly string[] = []
   private started = false
+  private startPromise: Promise<void> | undefined
+  private taskStoreReady = false
+  private taskMigrations: Promise<void> = Promise.resolve()
   private watcher: FSWatcher | undefined
   private timer: ReturnType<typeof setInterval> | undefined
   private version = 0
@@ -256,7 +260,7 @@ export class TaskEngine {
     }
     // 连接器可能比引擎晚 mount：它的 `migration` 定义只在注册之后才在表里，
     // 所以迁移得在每次注册后再试一次（有标记文件时是空转）。
-    if (this.started) void this.migrate()
+    if (this.taskStoreReady) void this.queueTaskMigrations()
     this.log(`任务引擎: 连接器 ${connector.id} 已注册（触发器 ${String(connector.triggers.length)}、动作 ${String(connector.actions.length)}${this.isEnabled(connector.id) ? '' : '，当前关闭'}）`)
     if (this.started) void this.reloadRules()
     this.bump()
@@ -491,9 +495,14 @@ export class TaskEngine {
   }
 
   /** 启动：读状态、迁移、读规则、开始监听与到期扫描。 */
-  async start(): Promise<void> {
-    if (this.started) return
+  start(): Promise<void> {
+    if (this.startPromise !== undefined) return this.startPromise
     this.started = true
+    this.startPromise = this.initialize()
+    return this.startPromise
+  }
+
+  private async initialize(): Promise<void> {
     try {
       const opened = await openTaskStore({
         dir: this.options.home,
@@ -513,13 +522,34 @@ export class TaskEngine {
       for (const connector of [...this.connectors.values()]) {
         if (!this.applyRegistration(connector)) this.connectors.delete(connector.id)
       }
-      await this.migrate()
+      this.taskStoreReady = true
+      await this.queueTaskMigrations()
       await this.reloadRules()
       this.watchRules()
       this.startTimer()
     } catch (error: unknown) {
       this.warn(`任务引擎: 启动失败：${describe(error)}`)
     }
+  }
+
+  private queueTaskMigrations(): Promise<void> {
+    const migrate = async (): Promise<void> => {
+      await this.migrate()
+      for (const connector of this.connectors.values()) {
+        const changed = await migrateConnectorTasks(this.home, this.store, connector)
+        if (changed > 0) this.log(`任务仓: ${connector.id} 已升级 ${String(changed)} 条任务`)
+      }
+      this.bump()
+    }
+    this.taskMigrations = this.taskMigrations.then(migrate, migrate)
+    // Keep the rejection for event callers while also reporting late registrations.
+    void this.taskMigrations.catch(error => this.warn(`任务仓: 连接器迁移失败，暂停执行：${describe(error)}`))
+    return this.taskMigrations
+  }
+
+  private async readyForTasks(): Promise<void> {
+    await this.startPromise
+    await this.taskMigrations
   }
 
   /**
@@ -569,6 +599,8 @@ export class TaskEngine {
   /** 停掉监听与定时器；三份状态留在磁盘上。 */
   stop(): void {
     this.started = false
+    this.startPromise = undefined
+    this.taskStoreReady = false
     if (this.timer !== undefined) clearInterval(this.timer)
     this.timer = undefined
     this.watcher?.close()
@@ -577,6 +609,7 @@ export class TaskEngine {
 
   /** 发布一个事件。 */
   async emit(event: TaskEvent): Promise<EmitAck> {
+    await this.readyForTasks()
     return await this.runner.emit(event)
   }
 
@@ -674,6 +707,7 @@ export class TaskEngine {
    * @returns 跑完了没有；没跑的原因写在 message 里。
    */
   async retry(taskId: string): Promise<TaskEdit> {
+    await this.readyForTasks()
     const task = this.store.get(taskId)
     if (task === undefined) return { ok: false, message: `找不到任务 ${taskId}` }
     const phase = task.phase
@@ -692,11 +726,13 @@ export class TaskEngine {
 
   /** 执行一条排队项（建议被批准时用）。 */
   async applyDeferred(deferredId: string): Promise<UndoResult> {
+    await this.readyForTasks()
     return await this.runner.applyDeferred(deferredId)
   }
 
   /** 执行到期的延迟动作，并看一遍挂起的任务有没有等到东西。 */
   async runDue(now: Date = this.options.now?.() ?? new Date()): Promise<number> {
+    await this.readyForTasks()
     return await this.runner.runDue(now)
   }
 
@@ -709,6 +745,7 @@ export class TaskEngine {
    * @returns 结果与一句说明。
    */
   async resume(input: ResumeInput): Promise<UndoResult> {
+    await this.readyForTasks()
     const result = await this.runner.resume(input)
     if (result.ok) this.bump()
     return result
@@ -748,6 +785,7 @@ export class TaskEngine {
 
   /** 等所有在跑的链结束；测试用。 */
   async flush(): Promise<void> {
+    await this.readyForTasks()
     await this.runner.flush()
   }
 
@@ -1167,10 +1205,11 @@ export class TaskEngine {
   private startTimer(): void {
     if (this.timer !== undefined) return
     this.timer = setInterval(() => {
-      void this.runner.runDue().catch((error: unknown) => this.warn(`任务引擎: 执行延迟动作失败：${describe(error)}`))
-      const config = this.configOf()
-      void this.store.trim({ limit: config.runHistoryLimit, days: config.runRetentionDays }, new Date())
-        .catch((error: unknown) => this.warn(`任务引擎: 裁剪任务失败：${describe(error)}`))
+      void this.runDue().catch((error: unknown) => this.warn(`任务引擎: 执行延迟动作失败：${describe(error)}`))
+      void this.readyForTasks().then(async () => {
+        const config = this.configOf()
+        await this.store.trim({ limit: config.runHistoryLimit, days: config.runRetentionDays }, new Date())
+      }).catch((error: unknown) => this.warn(`任务引擎: 裁剪任务失败：${describe(error)}`))
     }, this.options.dueIntervalMs ?? 15_000)
     this.timer.unref?.()
   }

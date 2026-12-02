@@ -19,6 +19,7 @@ import { readFile, writeFile, access } from 'node:fs/promises'
 import { serialWriter } from '../store.ts'
 import { isRecord } from '../config.ts'
 import { migrateTaskRecords, TASK_MIGRATION_VERSION } from './migrate.ts'
+import { createSqliteTaskStore } from './sqlite-store.ts'
 import type { NodePatch, Task, TaskNodeRecord, TaskPatch } from './record.ts'
 
 /** `tasks.json` 的形状；`version` 就是结构版本。 */
