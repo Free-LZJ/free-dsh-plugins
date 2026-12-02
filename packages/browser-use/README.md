@@ -85,13 +85,15 @@ dsh --profile web --patch examples/browser-use.cordis.yml --port 0 --no-open
 
 ## 配置
 
-没有配置页，只有三个环境变量：
+没有配置页，只有五个环境变量：
 
 | 名字 | 默认 | 说明 |
 |---|---|---|
 | `DSH_BSK_PATH` | `bsk` | `bsk` 可执行文件。机器上有多个 `bsk`（旧的全局安装）时用它点明是哪一个 |
 | `DSH_BROWSER_USE_EXTENSION_DIR` | `~/.bsk/extension-fork` | 自带扩展解压到哪。机器上已经有别处的一份时用它指过去，插件不会另建一份 |
 | `BSK_AUTO_UPDATE` | 未设置时由插件补 `off` | `bsk` 自己的自动更新开关。插件拉起 `bsk` 时若你没设过它会补上 `off`，免得它悄悄升到与扩展不兼容的协议世代；想恢复自动更新就设 `on` |
+| `BSK_SCOPE` | 未设置时由插件补 `dsh-host-<Host pid>` | 这个 Host 的 `bsk mcp` 子进程共用的 caller scope 名。`@` 菜单和模型的浏览器工具是两个子进程，靠同一个 scope 落在同一个 BrowserSkill 会话上；不设就按 Host 进程 pid 生成，同一台机器上多开 Host 互不干扰。要自己隔离（比如同样几个窗口分给两拨 agent）就显式设一个名字 |
+| `BSK_DAEMON_IDLE` | 未设置时由插件补 `12h` | daemon 在「没有浏览器、也没有会话」时能空转多久才退场。`bsk` 自己默认 `10m`——关掉浏览器去开个会，回来 daemon 已经不在，下一次工具调用只能等冷启动，在对子进程有约束的宿主里则会直接失败。插件拉起 `bsk` 时补成 `12h`（够一个工作日）；要保持上游的短窗口就显式设，例如 `10m` |
 
 ## 怎么用
 
@@ -150,7 +152,7 @@ export interface MentionProvider {
 - **不做上下文注入**：选中的标签页不会自动把内容塞进上下文，agent 得自己 `observe` 一次。
 - **`bsk` 会话归 BrowserSkill 管**：插件的 `@` 侧自己维持一个常驻 bsk 会话用来列标签页，dsh 正常退出会停掉；进程被强杀时会留在 `bsk session list` 里，需要手动 `bsk session stop <id>`。
 - **要装本仓库 fork 过的扩展**：就地接管、不新开窗口、不在用户窗口里留空白页这些行为都在 `vendor/browser-skill` 的 fork 里，商店版装上仍是老行为。随包分发的是 fork 的构建产物，加载步骤见上面「装之前」，构建细节与已知问题见 [docs/browser-skill-fork.md](../../docs/browser-skill-fork.md)。
-- **`bsk` 升到 2.x 就整套不可用**：随包分发的扩展锁在上游 protocol 1.9（`dsh-plugin-v0.5.0`），而 `bsk` 默认开着自动更新。插件拉起 `bsk` 时会替你补上 `BSK_AUTO_UPDATE=off`（显式设过就尊重你的设置），所以常规路径不会自己升级；真被换掉那天（你手动设为 `on`，或 daemon 由终端里别的 `bsk` 拉起），启动日志与工具失败回执会说明版本已过世代并给出两条修法（`BSK_AUTO_UPDATE=off`，或用 `DSH_BSK_PATH` 指回 1.x）；根治要等本包 rebase 到 protocol 2.0。
+- **扩展只认 `bsk` 的 2.x 世代**：随包分发的扩展是上游 protocol 2.0（`dsh-plugin-v0.6.0`）的 fork，与 1.x / 3.x 的 `bsk` 都不握手。插件拉起 `bsk` 时会替你补上 `BSK_AUTO_UPDATE=off`（显式设过就尊重你的设置），常规路径不会被自动更新换掉；真出现跨世代（你手动设为 `on`，或 daemon 由终端里别的 `bsk` 拉起），启动日志与工具失败回执会说明版本世代不符并给出修法（升级 `bsk` 到 2.x，或用 `DSH_BSK_PATH` 指回 2.x 的可执行文件）。
 - **写动作导致整页跳转时回执是 `committed`**：点一个普通链接把页面跳走，回执是 `permission_denied / reason: control_context_invalid` 加 `effect_state: committed`——意思是**动作已经生效、页面已经换掉**，旧的 `@eN` 作废。不重放，先 `sync` 拿新页面的引用再继续。导航还在路上（比如服务端 5 秒才响应）时仍会是 `effect_state: unknown`：那一刻确实不知道，等页面落定后 `sync` 即可。
 - **只列用户窗口**：没有独立的 Agent 窗口，会话锚定你最近聚焦的那个普通窗口；`scope: agent` 只表示「这条会话在控制」，不是另一个窗口。要独立环境请用 `browser_profile_open` 另开一个实例（见上）。
 - **临时 profile 会占用磁盘**：临时目录在浏览器被关掉时才删；Host 被强杀时可能留下 `dsh-bsk-profile-*` 目录，`browser_profile_close` 传 `pid` 可以补关掉。
@@ -159,7 +161,7 @@ export interface MentionProvider {
 
 **`src/` 与 `tests/` 下的代码都是为这个插件新写的**；dsh 那些 `@deepseek-ai/dsh-*` 包是 peer dependency（运行时提供，未复制）。
 
-随包分发的还有一样**第三方构建产物**：`extension/` 是本仓库 [vendor/browser-skill](../../vendor/browser-skill) fork（上游 [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill)，tag `dsh-plugin-v0.5.0`，commit `361da1d`）的 wxt 构建结果（未压缩的 MV3 扩展，约 5 MB），进包是为了「装一个插件就够」。它不是本仓库的源码：上游以 MIT 发布（`Copyright (c) 2026 Tencent`），许可全文随包附在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；本仓库对它做过修改（会话就地接管用户窗口里的标签页，另移植了上游两个扩展侧修复），被改文件清单见 [vendor/browser-skill/FORK.md](../../vendor/browser-skill/FORK.md) 与 [docs/browser-skill-fork.md](../../docs/browser-skill-fork.md)。
+随包分发的还有一样**第三方构建产物**：`extension/` 是本仓库 [vendor/browser-skill](../../vendor/browser-skill) fork（上游 [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill)，tag `dsh-plugin-v0.6.0`，commit `84e3a24`，protocol 2.0）的 wxt 构建结果（未压缩的 MV3 扩展，约 5 MB），进包是为了「装一个插件就够」。它不是本仓库的源码：上游以 MIT 发布（`Copyright (c) 2026 Tencent`），许可全文随包附在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；本仓库对它做过修改（会话就地接管用户窗口里的标签页，不新建 Agent Window），被改文件清单见 [vendor/browser-skill/FORK.md](../../vendor/browser-skill/FORK.md) 与 [docs/browser-skill-fork.md](../../docs/browser-skill-fork.md)。
 
 它依赖和参考的外部东西是这些：
 

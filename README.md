@@ -173,6 +173,6 @@ npm publish               # prepublishOnly 会先 build；--access public 写在
 
 本仓库分发的东西里有两类第三方材料，逐项声明见 [`NOTICE`](NOTICE)：
 
-- [`vendor/browser-skill`](vendor/browser-skill) 是 [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill) 在 `dsh-plugin-v0.5.0`（commit `361da1d`）上的 fork，按上游的 MIT（`Copyright (c) 2026 Tencent`）保留许可与版权声明；本仓库改了什么、为什么改，见 [`vendor/browser-skill/FORK.md`](vendor/browser-skill/FORK.md) 与 [`docs/browser-skill-fork.md`](docs/browser-skill-fork.md)。
+- [`vendor/browser-skill`](vendor/browser-skill) 是 [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill) 在 `dsh-plugin-v0.6.0`（commit `84e3a24`，protocol 2.0）上的 fork，按上游的 MIT（`Copyright (c) 2026 Tencent`）保留许可与版权声明；本仓库改了什么、为什么改，见 [`vendor/browser-skill/FORK.md`](vendor/browser-skill/FORK.md) 与 [`docs/browser-skill-fork.md`](docs/browser-skill-fork.md)。
 - `packages/browser-use/extension/` 是上述 fork 的构建产物，随 npm 包一起分发，上游许可全文随包附在 [`packages/browser-use/THIRD-PARTY-NOTICES.md`](packages/browser-use/THIRD-PARTY-NOTICES.md)。
 - `bsk` CLI 不随本仓库或任何 npm 包分发，由使用者自行安装。

@@ -23,12 +23,13 @@ import { bskCommand } from './bsk-command.ts'
 const run = promisify(execFile)
 
 /**
- * 本插件自带扩展的协议世代（fork 自上游 `dsh-plugin-v0.5.0`，protocol 1.9）。
+ * 本插件自带扩展的协议世代（fork 自上游 `dsh-plugin-v0.6.0`，protocol 2.0）。
  *
- * 只比较主版本：上游把 1.x 的所有兼容门在 2.0 里删干净了，所以 2.x 的 `bsk`
- * 与这份扩展之间没有可用组合，1.x 之内的小版本差异仍由 daemon 自己协商。
+ * 只比较主版本，且**两个方向都要比**：上游在 2.0 里把 1.x 的兼容门删干净了
+ * （`MIN_COMPATIBLE_PROTOCOL = "2.0"`），所以这条世代线两侧互斥——1.x 的 `bsk`
+ * 会踢掉 2.0 的扩展，3.x 的 `bsk` 同样会，2.x 之内的小版本差异才由 daemon 协商。
  */
-export const FORK_PROTOCOL_MAJOR = 1
+export const FORK_PROTOCOL_MAJOR = 2
 
 /** 一个解析出来的 `bsk` 版本。 */
 export interface BskVersion {
@@ -67,16 +68,21 @@ export function parseBskVersion(output: string): BskVersion | undefined {
  * @returns 追加到失败回执的文本，或 undefined。
  */
 export function incompatibilityNotice(version: BskVersion | undefined): string | undefined {
-  if (version === undefined || version.major <= FORK_PROTOCOL_MAJOR) return undefined
+  if (version === undefined || version.major === FORK_PROTOCOL_MAJOR) return undefined
+  const older = version.major < FORK_PROTOCOL_MAJOR
   return [
-    `本机的 bsk 是 ${version.text}，而本插件自带的浏览器扩展是按上游 protocol ${FORK_PROTOCOL_MAJOR}.9 构建的 fork。`,
-    '两者协议互斥：bsk 的 daemon 会在握手时以 VersionTooOld 断开扩展，所以浏览器工具不是「这个页面不能操作」，而是整套都不可用。',
+    `本机的 bsk 是 ${version.text}，而本插件自带的浏览器扩展是上游 protocol ${FORK_PROTOCOL_MAJOR}.0 世代（dsh-plugin-v0.6.0）的 fork。`,
+    '两侧协议互斥：daemon 会在握手时以 VersionTooOld 断开扩展，所以浏览器工具不是「这个页面不能操作」，而是整套都不可用。',
     '',
     '两条修法选一条：',
-    `- 把 bsk 留在 ${FORK_PROTOCOL_MAJOR}.x：设 BSK_AUTO_UPDATE=off，或者用 DSH_BSK_PATH 指向本机 ${FORK_PROTOCOL_MAJOR}.x 的可执行文件。`,
-    '- 升级 @free-lzj/dsh-browser-use 到已 rebase 到新 protocol 的版本（这件事还没做，不要向用户承诺）。',
+    older
+      ? `- 把 bsk 升到 ${FORK_PROTOCOL_MAJOR}.x（bsk update 或重装），扩展只认这一代协议。`
+      : `- 用 DSH_BSK_PATH 指向本机 ${FORK_PROTOCOL_MAJOR}.x 的 bsk，并设 BSK_AUTO_UPDATE=off，别让自动更新再换一次。`,
+    older
+      ? '- 或者升级 @free-lzj/dsh-browser-use 到与新 bsk 对齐的版本（本仓库的 fork 目前只到 protocol 2.0）。'
+      : '- 或者升级 @free-lzj/dsh-browser-use 到已 rebase 到更新 protocol 的版本（还没做，不要向用户承诺）。',
     '',
-    '判断依据：bsk 主版本已越过本 fork 的协议世代，与具体页面操作无关。',
+    '判断依据：bsk 主版本与本 fork 的协议世代不同，与具体页面操作无关。',
   ].join('\n')
 }
 
@@ -180,15 +186,20 @@ export async function probeDaemonProtocol(home: string = bskHome()): Promise<Dae
  * @returns 追加到工具回执（或日志）的文本，或 undefined。
  */
 export function daemonMismatchNotice(daemon: DaemonProtocol | undefined): string | undefined {
-  if (daemon === undefined || daemon.major <= FORK_PROTOCOL_MAJOR) return undefined
+  if (daemon === undefined || daemon.major === FORK_PROTOCOL_MAJOR) return undefined
+  const older = daemon.major < FORK_PROTOCOL_MAJOR
   return [
-    `正在运行的 bsk daemon 报告的协议版本是 ${daemon.text}，而本插件自带的浏览器扩展是按上游 protocol ${FORK_PROTOCOL_MAJOR}.9 构建的 fork。`,
+    `正在运行的 bsk daemon 报告的协议版本是 ${daemon.text}，而本插件自带的浏览器扩展是上游 protocol ${FORK_PROTOCOL_MAJOR}.0 世代（dsh-plugin-v0.6.0）的 fork。`,
     '这不是页面层面的问题：daemon 会在握手时以 VersionTooOld 断开扩展，浏览器工具整套都用不了。',
     '',
     '两条修法选一条：',
-    `- 停掉 2.x 的 daemon，把 bsk 换回 ${FORK_PROTOCOL_MAJOR}.x（设 BSK_AUTO_UPDATE=off，或用 DSH_BSK_PATH 指向本机 ${FORK_PROTOCOL_MAJOR}.x 的可执行文件）。`,
-    '- 升级 @free-lzj/dsh-browser-use 到已 rebase 到新 protocol 的版本（这件事还没做，不要向用户承诺）。',
+    older
+      ? `- 停掉这个旧 daemon 并升级 bsk 到 ${FORK_PROTOCOL_MAJOR}.x；daemon 由第一次 bsk 调用按需拉起，换过二进制后停掉它就会用新的。`
+      : `- 停掉这个 daemon，用 DSH_BSK_PATH 指向本机 ${FORK_PROTOCOL_MAJOR}.x 的 bsk，并设 BSK_AUTO_UPDATE=off（bsk daemon stop 之后第一次调用会重新拉起）。`,
+    older
+      ? '- 或者升级 @free-lzj/dsh-browser-use 到与新 bsk 对齐的版本（本仓库的 fork 目前只到 protocol 2.0）。'
+      : '- 或者升级 @free-lzj/dsh-browser-use 到已 rebase 到更新 protocol 的版本（还没做，不要向用户承诺）。',
     '',
-    '判断依据：~/.bsk/daemon.json 里记录的协议版本已越过本 fork 的协议世代。',
+    '判断依据：~/.bsk/daemon.json 里记录的协议版本与本 fork 的协议世代不同。',
   ].join('\n')
 }

@@ -37,6 +37,15 @@ const START_TIMEOUT_MS = 15_000
 /** The MCP revision this client speaks; the server answers with its own. */
 const PROTOCOL_VERSION = '2024-11-05'
 
+/**
+ * Name of the session the menu opens when the Host has none yet.
+ *
+ * The agent's own tools resolve to this same session (both halves share one
+ * caller scope), so the name mostly shows up in `bsk session list` and in the
+ * error the person reads when a tab cannot be listed.
+ */
+const MENTION_SESSION_NAME = 'dsh-mention'
+
 /** One candidate executable, tried in order. */
 function candidates(): readonly string[] {
   const override = process.env['DSH_BSK_PATH']
@@ -62,6 +71,37 @@ function readTab(value: unknown): BrowserTab | undefined {
   return { tabId, title: title === '' ? url : title, url, active: row.active === true }
 }
 
+/**
+ * The session a `bsk_ledger status` answer names, or nothing.
+ *
+ * Used to adopt the session the tools half already started instead of opening a
+ * second one: both halves run in the same caller scope (see `bskScopeName`), so
+ * the ledger's implicit-session answer is exactly "the session my Host owns".
+ * @param answer - the parsed tool answer.
+ * @returns the session id, when the answer carries one.
+ */
+export function sessionFromLedger(answer: Record<string, unknown>): string | undefined {
+  const id = answer['session_id']
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/**
+ * Sentences the daemon and the CLI use when a session is gone.
+ *
+ * Only these may be retried: a stale id is the one failure this channel can fix
+ * by forgetting what it cached. Anything else (a dead tab, a refused borrow) is
+ * the caller's problem and retrying it would just double the damage.
+ */
+const STALE_SESSION = /has ended|no active session|session_stopped|session previously bound/i
+
+/**
+ * @param message - one failure sentence from `#tool`.
+ * @returns whether the cached session was the problem.
+ */
+export function isStaleSessionFailure(message: string): boolean {
+  return STALE_SESSION.test(message)
+}
+
 /** One in-flight request. */
 interface Pending {
   readonly resolve: (message: unknown) => void
@@ -74,7 +114,10 @@ interface Pending {
  *
  * Deliberately not `@deepseek-ai/dsh-mcp-client`: that one exists to publish a
  * server's tools to an Agent, and the menu needs a private request/response
- * channel instead. Two children is the price of the two jobs being independent.
+ * channel instead. Two children is the price of the two jobs being independent —
+ * they still share one caller scope (`BSK_SCOPE`, see `bskScopeName`) and this
+ * channel adopts the session the tools half opened rather than starting a second
+ * one, so a Host has one BrowserSkill session, not one per child.
  */
 export class BskMcpChannel {
   #child: ChildProcess | undefined
@@ -101,7 +144,25 @@ export class BskMcpChannel {
   }
 
   async listUserTabs(signal: AbortSignal): Promise<readonly BrowserTab[]> {
-    const session = await this.#ensureSession(signal)
+    try {
+      return await this.#listUserTabs(await this.#ensureSession(signal), signal)
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      // The agent may have stopped the session between two menu openings. Take
+      // the sentence at its word, forget the cached id, and resolve once more.
+      if (!isStaleSessionFailure(message)) throw error
+      this.#forgetSession()
+      return this.#listUserTabs(await this.#ensureSession(signal), signal)
+    }
+  }
+
+  /**
+   * List the person's tabs through one session.
+   * @param session - the session to list with.
+   * @param signal - caller cancellation.
+   * @returns the tabs, active one first.
+   */
+  async #listUserTabs(session: string, signal: AbortSignal): Promise<readonly BrowserTab[]> {
     const answer = await this.#tool('bsk_tabs', { action: 'list', scope: 'user', session }, signal, LIST_TIMEOUT_MS)
     const tabs = Array.isArray(answer.tabs) ? answer.tabs : []
     const parsed: BrowserTab[] = []
@@ -133,21 +194,59 @@ export class BskMcpChannel {
   async #ensureSession(signal: AbortSignal): Promise<string> {
     if (this.#session !== undefined) return this.#session
     if (this.#starting === undefined) {
-      const starting = this.#tool('bsk_session', { action: 'start', name: 'dsh-mention' }, signal)
-        .then(answer => {
-          if (typeof answer.session_id !== 'string' || answer.session_id === '') {
-            throw new Error('browser-use: bsk_session start answered without a session_id')
-          }
-          this.#session = answer.session_id
-          return answer.session_id
+      const starting = this.#resolveSession(signal)
+        .then(session => {
+          this.#session = session
+          return session
         })
       this.#starting = starting
-      // A failed start must not be cached, or the next `@` never retries.
+      // A failed resolve must not be cached, or the next `@` never retries.
       starting.catch(() => {
         if (this.#starting === starting) this.#starting = undefined
       })
     }
     return this.#starting
+  }
+
+  /**
+   * The session this channel should drive: the Host's own when one exists.
+   * @param signal - caller cancellation.
+   * @returns the session id.
+   */
+  async #resolveSession(signal: AbortSignal): Promise<string> {
+    const adopted = await this.#adoptSession(signal)
+    if (adopted !== undefined) return adopted
+    const answer = await this.#tool('bsk_session', { action: 'start', name: MENTION_SESSION_NAME }, signal)
+    const session = answer['session_id']
+    if (typeof session !== 'string' || session === '') {
+      throw new Error('browser-use: bsk_session start answered without a session_id')
+    }
+    return session
+  }
+
+  /**
+   * The session the shared caller scope is already bound to, when there is one.
+   *
+   * `bsk_ledger status` is the read-only way to ask: with no session in the
+   * request, the daemon resolves the caller scope's active session and answers
+   * with its id. Every failure counts as "none" — a daemon that is down, a scope
+   * never bound, a session that already ended: the `start` this falls back to is
+   * where a real problem should surface, in its own words.
+   * @param signal - caller cancellation.
+   * @returns the session id, when the scope already has one.
+   */
+  async #adoptSession(signal: AbortSignal): Promise<string | undefined> {
+    try {
+      return sessionFromLedger(await this.#tool('bsk_ledger', { action: 'status' }, signal, LIST_TIMEOUT_MS))
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Drop the cached session id so the next call resolves one again. */
+  #forgetSession(): void {
+    this.#session = undefined
+    this.#starting = undefined
   }
 
   /**
@@ -246,8 +345,7 @@ export class BskMcpChannel {
       if (this.#child === child) this.#child = undefined
       // The session lived in that process. Keeping the id would make every
       // later call fail with "session unknown" instead of starting a new one.
-      this.#session = undefined
-      this.#starting = undefined
+      this.#forgetSession()
       this.#rejectAll('browser-use: bsk mcp exited')
     })
     await this.#request('initialize', {

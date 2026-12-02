@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { MCP_SERVER_NAME, apply, mountBrowserTools, registerSkill } from '../src/index.ts'
+import { bskScopeName, MCP_SERVER_NAME, apply, mountBrowserTools, registerSkill } from '../src/index.ts'
 import { MENTIONS_PATH } from '../src/protocol.ts'
 import { BROWSER_SKILL } from '../src/skill.ts'
 
@@ -113,10 +113,15 @@ describe('mountBrowserTools', () => {
     mountBrowserTools(b.ctx)
     expect(b.waited).toEqual([['tools', 'systemPrompt']])
     expect(b.plugins).toHaveLength(1)
-    const mounted = b.plugins[0] as { config: { serverName: string; transport: string; args: string[] } }
+    const mounted = b.plugins[0] as {
+      config: { serverName: string; transport: string; args: string[]; env?: Record<string, string> }
+    }
     expect(mounted.config.serverName).toBe(MCP_SERVER_NAME)
     expect(mounted.config.transport).toBe('stdio')
     expect(mounted.config.args).toEqual(['mcp'])
+    // The tools half must land in the same caller scope as the mention half, or
+    // one Host keeps two BrowserSkill sessions (and borrows collide).
+    expect(mounted.config.env).toEqual({ BSK_SCOPE: bskScopeName() })
   })
 })
 

@@ -1,3 +1,4 @@
+import { sendTabMessageBounded } from "@/lib/runtime-content-scripts";
 import { withUiTeardown } from "@/session-manager/ui-activity";
 import type {
   TabBorrowParams,
@@ -106,8 +107,44 @@ export interface TabMutationApi {
   group?(options: chrome.tabs.GroupOptions): Promise<number>;
 }
 
+class TabCreateActivationCleanupError extends Error {
+  readonly tabId: number;
+  readonly activationError: unknown;
+  readonly cleanupError: unknown;
+
+  constructor(tabId: number, activationError: unknown, cleanupError: unknown) {
+    const primary =
+      activationError instanceof Error ? activationError.message : String(activationError);
+    const cleanup = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+    super(`tab_create failed to activate tab ${tabId} (${primary}) and cleanup failed: ${cleanup}`);
+    this.name = "TabCreateActivationCleanupError";
+    this.tabId = tabId;
+    this.activationError = activationError;
+    this.cleanupError = cleanupError;
+  }
+}
+
 export const chromeTabMutationApi: TabMutationApi = {
-  create: (p) => chrome.tabs.create(p),
+  create: async (p) => {
+    if (p.active ?? true) {
+      // Creating an active tab directly in a background window steals OS window focus on macOS Chromium.
+      const tab = await chrome.tabs.create({ ...p, active: false });
+      if (typeof tab.id === "number") {
+        try {
+          return (await chrome.tabs.update(tab.id, { active: true })) ?? tab;
+        } catch (err) {
+          try {
+            await chrome.tabs.remove(tab.id);
+          } catch (cleanupErr) {
+            throw new TabCreateActivationCleanupError(tab.id, err, cleanupErr);
+          }
+          throw err;
+        }
+      }
+      return tab;
+    }
+    return chrome.tabs.create(p);
+  },
   remove: (id) => chrome.tabs.remove(id),
   update: (id, p) => chrome.tabs.update(id, p),
   get: (id) => chrome.tabs.get(id),
@@ -181,7 +218,7 @@ export const chromeAgentOverlayResetApi: AgentOverlayResetApi = {
       sessionId,
       ...nextOverlayVersion(),
     };
-    await chrome.tabs.sendMessage(tabId, message);
+    await sendTabMessageBounded(tabId, message);
   },
 };
 
@@ -312,20 +349,24 @@ export interface TabManagementDeps {
   /** Clears Agent-scoped overlays after a borrowed tab is returned. */
   agentOverlayReset?: AgentOverlayResetApi;
   /** Releases this session's CDP claim after a borrowed tab is returned. */
-  cdp?: Pick<CdpRunner, "acquireBackgroundExecution" | "releaseSessionTab" | "runBrowserMutation">;
+  cdp?: Partial<
+    Pick<CdpRunner, "acquireBackgroundExecution" | "releaseSessionTab" | "runBrowserMutation">
+  >;
   /** Runs after tab_return validation, before moving the borrowed tab. */
   beforeReturn?: (sessionId: string, tabId: number) => Promise<void>;
   /**
    * Reports whether `windowId` is any live session's Agent Window.
-   * `tab_return`'s fallback window picker uses this to avoid moving a
-   * returned borrowed tab into *another* session's Agent Window (Agent
-   * Windows are created with `type: "normal"`, so they otherwise match
-   * the `getLastFocused({ windowTypes: ["normal"] })` query). Production
-   * callers derive this from the `SessionManager`; the `() => false`
-   * default only preserves legacy behaviour for direct/test callers.
+   * `tab_return`'s fallback window picker requires this predicate so returning
+   * a borrowed tab can never move it into another session's Agent Window
+   * (Agent Windows are created with `type: "normal"`, so they otherwise match
+   * the `getLastFocused({ windowTypes: ["normal"] })` query).
    */
   isAgentWindowId?: (windowId: number) => boolean;
 }
+
+export type ReturnBorrowedTabDeps = TabManagementDeps & {
+  isAgentWindowId: (windowId: number) => boolean;
+};
 
 function mutateBrowser<T>(deps: TabManagementDeps, operation: () => Promise<T>): Promise<T> {
   return deps.cdp?.runBrowserMutation ? deps.cdp.runBrowserMutation(operation) : operation();
@@ -352,10 +393,6 @@ function getTabGroupsApi(deps: TabManagementDeps): ChromeTabGroupsApi | undefine
     };
   }
   return undefined;
-}
-
-function getIsAgentWindowId(deps: TabManagementDeps): (windowId: number) => boolean {
-  return deps.isAgentWindowId ?? (() => false);
 }
 
 function getAgentOverlayResetApi(deps: TabManagementDeps): AgentOverlayResetApi {
@@ -447,6 +484,19 @@ async function createAndClaimTab(
       return getTabsApi(deps).create(createProps);
     });
   } catch (err) {
+    if (err instanceof TabCreateActivationCleanupError) {
+      if (deps.isSessionLive?.() !== false) {
+        // Retain ownership when compensating removal failed so AgentWindowRouting
+        // never routes the orphan tab to user windows and session_stop can retry closing it.
+        ctx.agentCreatedTabs.add(err.tabId);
+      }
+      const cancelled = aborted(deps.signal, "tab_create", deps.isSessionLive);
+      if (cancelled && deps.isSessionLive?.() === false) return cancelled;
+      return rpcError("protocol_error", "cleanup_failed", err.message, {
+        resource_type: "tab",
+        resource_id: err.tabId,
+      });
+    }
     const cancelled = aborted(deps.signal, "tab_create", deps.isSessionLive);
     if (cancelled) return cancelled;
     return {
@@ -599,12 +649,6 @@ async function authoriseAgentTab(
   if (typeof tab.id !== "number" || typeof tab.windowId !== "number") {
     return { code: "not_found", message: `tab ${tabId} not found` };
   }
-  if (ctx.remote && !isAgentControlledTab(ctx, tabId)) {
-    return {
-      code: "permission_denied",
-      message: `${toolName}: borrow this tab before controlling it remotely`,
-    };
-  }
   const otherBorrower = manager.findBorrowingSession(tabId, ctx.sessionId);
   if (otherBorrower) {
     return rpcError(
@@ -613,15 +657,16 @@ async function authoriseAgentTab(
       `${toolName}: tab ${tabId} is borrowed by session ${otherBorrower}`,
     );
   }
-  // fork：受控标签页可以在任何窗口（点击派生出的新窗口页也要能关/能选）。
-  // 判据与控制权一致，不能依赖 ctx.remote（本机就地接管会话的 remote 是 false）。
-  if (isAgentControlledTab(ctx, tabId) || tab.windowId === ctx.agentWindowId) {
-    return tab;
-  }
+  // fork：受控标签页可以在任何窗口（点击派生出的新窗口页也要能关/能选），
+  // 但判据只能是「控制权」，不能是「窗口相同」——就地接管会话里 agentWindowId
+  // 就是用户窗口，拿窗口当通行证会让 agent 关掉/选中用户随手开的任意页。
+  if (isAgentControlledTab(ctx, tabId)) return tab;
   return rpcError(
     "permission_denied",
     "agent_window_scope",
-    `${toolName}: tab ${tabId} is not in Agent Window ${ctx.agentWindowId}`,
+    ctx.remote
+      ? `${toolName}: borrow this tab before controlling it remotely`
+      : `${toolName}: tab ${tabId} is not controlled by this session`,
   );
 }
 
@@ -681,6 +726,7 @@ export async function handleTabClose(
     // tab that's already gone (design §3.1).
     ctx.agentCreatedTabs.delete(params.tab_id);
     ctx.observedTabs?.delete(params.tab_id);
+    ctx.temporaryInputTabs?.delete(params.tab_id);
   } catch (err) {
     return {
       code: "protocol_error",
@@ -720,6 +766,7 @@ export async function handleTabSelect(
   }
   try {
     await mutateBrowser(deps, () => getTabsApi(deps).update(params.tab_id, { active: true }));
+    ctx.temporaryInputTabs?.delete(params.tab_id);
   } catch (err) {
     return {
       code: "protocol_error",
@@ -964,8 +1011,18 @@ async function validateBorrowTarget(
       `tab_borrow: tab ${tabId} ${lives}`,
     );
   }
+  // Only a session that owns a window of its own may claim it exclusively. In
+  // this fork every session anchors to the person's own window
+  // (`ownsWindow === false`), so comparing window ids alone would make any second
+  // session look like the owner of that window and every borrow fail with
+  // "belongs to another session's Agent Window" — while there is nothing to
+  // protect: the conflict check above already refuses a tab someone controls.
   for (const s of manager.list()) {
-    if (s.sessionId !== ctx.sessionId && s.agentWindowId === tab.windowId) {
+    if (
+      s.ownsWindow === true &&
+      s.sessionId !== ctx.sessionId &&
+      s.agentWindowId === tab.windowId
+    ) {
       return rpcError(
         "permission_denied",
         "agent_window_scope",
@@ -1117,6 +1174,18 @@ async function executeBorrowCore(
     // In place: nothing moves, so the snapshot alone is the borrow record.
     return snapshot;
   }
+  try {
+    await p.manager.stageBorrowedTab(p.ctx.sessionId, { tabId: p.tabId, ...snapshot });
+  } catch (err) {
+    return {
+      code: "protocol_error",
+      message: `tab_borrow: failed to persist return destination before move: ${describeError(err)}`,
+    };
+  }
+  if (p.manager.get(p.ctx.sessionId) !== p.ctx || aborted(p.signal, "tab_borrow")) {
+    await p.manager.unstageBorrowedTab(p.ctx.sessionId, p.tabId);
+    return { code: "cancelled", message: "tab_borrow session ended" };
+  }
   const moveErr = await moveTabForBorrow(
     p.tabsApi,
     p.tabId,
@@ -1127,7 +1196,13 @@ async function executeBorrowCore(
     p.signal,
     p.mutate,
   );
-  if (moveErr) return moveErr;
+  if (moveErr) {
+    const moveData = moveErr.data as { reason?: string; effect_state?: string } | undefined;
+    if (moveData?.reason !== "borrow_outcome_unknown" && moveData?.effect_state !== "unknown") {
+      await p.manager.unstageBorrowedTab(p.ctx.sessionId, p.tabId);
+    }
+    return moveErr;
+  }
 
   return snapshot;
 }
@@ -1252,6 +1327,7 @@ export async function handleTabBorrow(
           { effect_state: "unknown", tab_id: params.tab_id },
         );
       }
+      await manager.unstageBorrowedTab(ctx.sessionId, params.tab_id);
       return {
         code: "cancelled",
         message: `tab_borrow claim could not be committed: ${describeError(err)}`,
@@ -1281,7 +1357,9 @@ export async function handleTabBorrow(
       const rollback = await returnBorrowedTab(ctx, params.tab_id, {
         ...deps,
         // Returning an already moved tab is this transaction's rollback, not new input.
-        cdp: { releaseSessionTab: deps.cdp?.releaseSessionTab?.bind(deps.cdp) },
+        cdp: deps.cdp?.releaseSessionTab
+          ? { releaseSessionTab: deps.cdp.releaseSessionTab.bind(deps.cdp) }
+          : undefined,
         signal: undefined,
         isSessionLive: () => manager.get(ctx.sessionId) === ctx,
         isAgentWindowId: (id) => manager.findByWindowId(id) !== null,
@@ -1766,15 +1844,33 @@ async function restoreReturnedTabAttributes(
 export async function returnBorrowedTab(
   ctx: SessionContext,
   tabId: number,
-  deps: TabManagementDeps,
+  deps: ReturnBorrowedTabDeps,
 ): Promise<ReturnOutcome | RpcError> {
   return withUiTeardown(ctx, tabId, () => returnBorrowedTabCore(ctx, tabId, deps));
+}
+
+/** 这页是否还停在借用时记录的位置（窗口 + 索引都没变）。 */
+async function tabSitsAtOriginalPosition(
+  ctx: SessionContext,
+  entry: { tabId: number; originalWindowId: number; originalIndex: number },
+  deps: ReturnBorrowedTabDeps,
+): Promise<boolean> {
+  try {
+    const current = await getTabsApi(deps).get(entry.tabId);
+    return (
+      current.windowId === entry.originalWindowId &&
+      typeof current.index === "number" &&
+      current.index === entry.originalIndex
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function returnBorrowedTabCore(
   ctx: SessionContext,
   tabId: number,
-  deps: TabManagementDeps,
+  deps: ReturnBorrowedTabDeps,
 ): Promise<ReturnOutcome | RpcError> {
   const entry = ctx.borrowedTabs.get(tabId);
   if (!entry) {
@@ -1783,7 +1879,10 @@ async function returnBorrowedTabCore(
       message: `tab ${tabId} is not borrowed by session ${ctx.sessionId}`,
     };
   }
-  if (BORROW_IN_PLACE && ctx.ownsWindow === false) {
+  // fork：借用可能是就地完成的（tabs.ts:1163 对跨窗口的页不 move），此时归还
+  // 若走 legacy 路径会对从未离开原位的页发起一次真实 chrome.tabs.move。
+  const stillInPlace = await tabSitsAtOriginalPosition(ctx, entry, deps);
+  if (BORROW_IN_PLACE && (ctx.ownsWindow === false || stillInPlace)) {
     // In place the page never left the person's window, so returning it only
     // drops the claim: no move, no focus change, no restored group.
     await releaseReturnedTabState(ctx, tabId, deps);
@@ -1799,7 +1898,7 @@ async function returnBorrowedTabCore(
   const tabsApi = getTabsApi(deps);
   const windowsApi = getWindowsApi(deps);
   const tabGroupsApi = getTabGroupsApi(deps);
-  const isAgentWindowId = getIsAgentWindowId(deps);
+  const { isAgentWindowId } = deps;
   const alreadyCancelled = aborted(deps.signal, "tab_return", deps.isSessionLive);
   if (alreadyCancelled) return alreadyCancelled;
 

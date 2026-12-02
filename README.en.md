@@ -169,6 +169,6 @@ npm publish               # prepublishOnly builds first; publishConfig carries a
 
 Two kinds of third-party material ship with this repository; each is declared in [`NOTICE`](NOTICE):
 
-- [`vendor/browser-skill`](vendor/browser-skill) is a fork of [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill) at `dsh-plugin-v0.5.0` (commit `361da1d`). It keeps upstream's MIT licence and copyright notice (`Copyright (c) 2026 Tencent`); what this repository changed and why is in [`vendor/browser-skill/FORK.md`](vendor/browser-skill/FORK.md) and [`docs/browser-skill-fork.md`](docs/browser-skill-fork.md).
+- [`vendor/browser-skill`](vendor/browser-skill) is a fork of [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill) at `dsh-plugin-v0.6.0` (commit `84e3a24`, protocol 2.0). It keeps upstream's MIT licence and copyright notice (`Copyright (c) 2026 Tencent`); what this repository changed and why is in [`vendor/browser-skill/FORK.md`](vendor/browser-skill/FORK.md) and [`docs/browser-skill-fork.md`](docs/browser-skill-fork.md).
 - `packages/browser-use/extension/` is that fork's build output, shipped inside the npm package with upstream's licence text in [`packages/browser-use/THIRD-PARTY-NOTICES.md`](packages/browser-use/THIRD-PARTY-NOTICES.md).
 - The `bsk` CLI is not distributed here; each user installs it themselves.
