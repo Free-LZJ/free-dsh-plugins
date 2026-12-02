@@ -81,6 +81,7 @@ export interface BrowserProfileHostOptions {
 interface LaunchedBrowser {
   readonly instance: BrowserProfileInstance
   readonly temporary: boolean
+  closing?: boolean
 }
 
 /** 默认：detached 启动，不接管 stdio（否则 dsh 进程退出会连累浏览器）。 */
@@ -165,6 +166,8 @@ export class BrowserProfileHost {
   private readonly sleep: (ms: number) => Promise<void>
   private readonly now: () => number
   private readonly launched = new Map<string, LaunchedBrowser>()
+  private launchQueue: Promise<void> = Promise.resolve()
+  private disposed = false
 
   constructor(options: BrowserProfileHostOptions) {
     this.channels = options.channels
@@ -192,16 +195,36 @@ export class BrowserProfileHost {
    * @throws 没有可用通道、启动失败、扩展在时限内没连上时抛出带现场信息的错误。
    */
   async launch(request: BrowserProfileLaunchRequest = {}): Promise<BrowserProfileInstance> {
+    // bsk 只报告 instance_id，不带 PID/profile；一次只启动一个，才能认领新增实例。
+    const result = this.launchQueue.then(() => this.launchOne(request))
+    this.launchQueue = result.then(() => undefined, () => undefined)
+    return result
+  }
+
+  private async launchOne(request: BrowserProfileLaunchRequest): Promise<BrowserProfileInstance> {
+    if (this.disposed) throw new Error('浏览器 profile 宿主已经关闭')
+    const unresolved = [...this.launched.values()].find(entry => entry.instance.instance_id === '')
+    if (unresolved !== undefined) {
+      throw new Error(`先用 browser_profile_close 关闭上次未连接的浏览器（pid ${unresolved.instance.pid}），再启动新实例`)
+    }
     const channel = this.pickChannel(request.channel)
     const executable = this.pickExecutable(channel)
     const temporary = (request.profile ?? 'temporary') === 'temporary'
     const url = request.url ?? 'about:blank'
+    const name = request.name ?? 'default'
+    if (!temporary && (!/^[^<>:"/\\|?*\u0000-\u001f]+$/u.test(name) || /[. ]$/.test(name))) {
+      throw new Error('持久 profile 的名字必须是一个文件夹名，不能包含路径分隔符或以点、空格结尾')
+    }
     const profileDir = temporary
       ? join(this.tmpdir(), `dsh-bsk-profile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
-      : join(this.homedir(), '.bsk', 'profiles', request.name ?? 'default')
+      : join(this.homedir(), '.bsk', 'profiles', name)
+    const before = new Set(await this.listInstances())
+    if (this.disposed) throw new Error('浏览器 profile 宿主已经关闭')
     await this.ensureDir(profileDir)
-
-    const before = new Set(await this.listInstances().catch(() => [] as string[]))
+    if (this.disposed) {
+      if (temporary) await this.removeDir(profileDir)
+      throw new Error('浏览器 profile 宿主已经关闭')
+    }
     const args = [
       `--user-data-dir=${profileDir}`,
       `--load-extension=${this.extensionDir}`,
@@ -218,11 +241,24 @@ export class BrowserProfileHost {
       throw new Error(`启动 ${channel.label} 失败：${describe(error)}`)
     }
     const pid = spawned.pid ?? 0
+    const pendingId = `pid:${pid}`
+    const pending: LaunchedBrowser = {
+      instance: { instance_id: '', channel: channel.id, executable, profile_dir: profileDir, pid, url },
+      temporary,
+    }
+    this.launched.set(pendingId, pending)
 
     const deadline = this.now() + this.waitMs
     for (;;) {
       const instances = await this.listInstances().catch(() => [] as string[])
-      const fresh = instances.find(id => !before.has(id))
+      if (this.disposed || pending.closing || this.launched.get(pendingId) !== pending) {
+        throw new Error(`浏览器启动已取消（pid ${pid}）`)
+      }
+      const candidates = [...new Set(instances)].filter(id => !before.has(id) && !this.launched.has(id))
+      if (candidates.length > 1) {
+        throw new Error(`同时出现多个新浏览器，无法确认实例归属（pid ${pid}）；用 browser_profile_close 传 pid 关闭后重试`)
+      }
+      const fresh = candidates[0]
       if (fresh) {
         const instance: BrowserProfileInstance = {
           instance_id: fresh,
@@ -232,17 +268,14 @@ export class BrowserProfileHost {
           pid,
           url,
         }
+        this.launched.delete(pendingId)
         this.launched.set(fresh, { instance, temporary })
         return instance
       }
       if (this.now() >= deadline) break
       await this.sleep(this.pollMs)
     }
-    // 扩展没连上也是「我们拉起的进程」：记下来，关闭 / 卸载时才能收尸。
-    this.launched.set(`pid:${pid}`, {
-      instance: { instance_id: '', channel: channel.id, executable, profile_dir: profileDir, pid, url },
-      temporary,
-    })
+    // 待连接实例已登记，超时后仍可按 PID 关闭。
     throw new Error(
       `浏览器已启动（pid ${pid}，profile ${profileDir}），但扩展在 ${Math.round(this.waitMs / 1000)}s 内没连上 daemon。` +
         `常见原因：扩展目录 ${this.extensionDir} 不是可加载的解压扩展，或被浏览器策略禁止加载。` +
@@ -278,8 +311,14 @@ export class BrowserProfileHost {
     }
     if (!found) return undefined
     const [id, entry] = found
+    entry.closing = true
+    try {
+      await this.killBrowser(entry.instance.pid, entry.instance.profile_dir)
+    } catch (error) {
+      entry.closing = false
+      throw error
+    }
     this.launched.delete(id)
-    await this.killBrowser(entry.instance.pid, entry.instance.profile_dir)
     if (!entry.temporary) {
       return {
         ...(entry.instance.instance_id === '' ? {} : { instance_id: entry.instance.instance_id }),
@@ -297,6 +336,7 @@ export class BrowserProfileHost {
 
   /** 关掉本宿主拉起过的全部实例（插件卸载 / dsh 退出时用）。 */
   disposeAll(): void {
+    this.disposed = true
     const entries = [...this.launched.values()]
     this.launched.clear()
     for (const entry of entries) {
