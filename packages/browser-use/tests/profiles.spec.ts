@@ -7,7 +7,7 @@
  * 由 docs/browser-skill-fork.md 里的实测记录覆盖。
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { BrowserChannel } from '../src/profiles/contract.ts'
 import { BrowserProfileHost } from '../src/profiles/launch.ts'
 import { BrowserChannelRegistry } from '../src/profiles/registry.ts'
@@ -42,6 +42,7 @@ function fixture(options: {
   removeFails?: number
   /** 让所有删除都失败（目录被占用的最坏情况）。 */
   removeAlwaysFails?: boolean
+  killFails?: number
 } = {}) {
   const existing = new Set(options.existing ?? ['C:\\fake\\browser.exe'])
   const spawnCalls: { executable: string; args: readonly string[] }[] = []
@@ -49,6 +50,7 @@ function fixture(options: {
   const sleeps: number[] = []
   const removeAttempts: string[] = []
   let removeFailuresLeft = options.removeFails ?? 0
+  let killFailuresLeft = options.killFails ?? 0
   // The first call is the "before" snapshot, so an empty one keeps the new
   // instance interesting in every test that does not say otherwise.
   const instances = [...(options.instances ?? [[], ['inst-1']])]
@@ -64,7 +66,10 @@ function fixture(options: {
       spawnCalls.push({ executable, args })
       return { pid: options.spawned ?? 4242, unref: () => undefined }
     },
-    kill: pid => { killed.push(pid) },
+    kill: pid => {
+      if (killFailuresLeft-- > 0) throw new Error('cannot verify process ownership')
+      killed.push(pid)
+    },
     listInstances: async () => {
       const value = instances[Math.min(instanceCalls, instances.length - 1)] ?? []
       instanceCalls += 1
@@ -110,6 +115,66 @@ describe('browser channel registry', () => {
 })
 
 describe('BrowserProfileHost.launch', () => {
+  it('serializes simultaneous launches so each gets its own daemon instance', async () => {
+    const channels = new BrowserChannelRegistry()
+    channels.register(fakeChannel)
+    const instances: string[] = []
+    const host = new BrowserProfileHost({
+      channels, extensionDir: 'C:\\ext', exists: () => true,
+      ensureDir: async () => {},
+      listInstances: async () => [...instances],
+      spawn: () => {
+        instances.push(`instance-${instances.length + 1}`)
+        return { pid: instances.length, unref() {} }
+      },
+    })
+    const [first, second] = await Promise.all([host.launch(), host.launch()])
+    expect([first.instance_id, second.instance_id]).toEqual(['instance-1', 'instance-2'])
+    expect(host.list()).toEqual([first, second])
+  })
+
+  it('keeps an ambiguous new process closable instead of claiming an unrelated instance', async () => {
+    const f = fixture({ instances: [[], ['inst-1', 'inst-2']] })
+    await expect(f.host.launch()).rejects.toThrow(/无法确认实例归属/)
+    expect(f.host.list()).toMatchObject([{ instance_id: '', pid: 4242 }])
+    await expect(f.host.launch()).rejects.toThrow(/关闭上次未连接/)
+    expect(f.spawnCalls).toHaveLength(1)
+    await expect(f.host.close({ pid: 4242 })).resolves.toMatchObject({ pid: 4242 })
+  })
+
+  it('continues the launch queue after a request fails before spawning', async () => {
+    const f = fixture()
+    const bad = f.host.launch({ channel: 'missing' })
+    const good = f.host.launch()
+    await expect(bad).rejects.toThrow(/没有这个浏览器通道/)
+    await expect(good).resolves.toMatchObject({ instance_id: 'inst-1' })
+  })
+
+  it('disposes a process still waiting for its extension and does not start queued launches', async () => {
+    const channels = new BrowserChannelRegistry()
+    channels.register(fakeChannel)
+    let finishList: (ids: readonly string[]) => void = () => {}
+    let spawned = 0
+    const killed: number[] = []
+    const host = new BrowserProfileHost({
+      channels, extensionDir: 'C:\\ext', exists: () => true,
+      ensureDir: async () => {}, remove: async () => {},
+      listInstances: async () => spawned === 0 ? [] : new Promise(resolve => { finishList = resolve }),
+      spawn: () => ({ pid: ++spawned, unref() {} }),
+      kill: pid => { killed.push(pid) },
+    })
+    const pending = host.launch().catch((error: unknown) => error)
+    const queued = host.launch().catch((error: unknown) => error)
+    await vi.waitFor(() => { expect(spawned).toBe(1) })
+    host.disposeAll()
+    finishList(['instance-1'])
+    expect(await pending).toBeInstanceOf(Error)
+    expect(await queued).toBeInstanceOf(Error)
+    expect(killed).toEqual([1])
+    expect(host.list()).toEqual([])
+    expect(spawned).toBe(1)
+  })
+
   it('starts a temporary profile with the extension and waits for the new instance', async () => {
     const f = fixture({ instances: [[], ['inst-7']] })
     const instance = await f.host.launch({ url: 'http://127.0.0.1:8899/' })
@@ -143,6 +208,12 @@ describe('BrowserProfileHost.launch', () => {
     const f = fixture()
     const instance = await f.host.launch({ profile: 'persistent', name: 'work' })
     expect(instance.profile_dir).toBe('C:\\home\\.bsk\\profiles\\work')
+  })
+
+  it.each(['../Default', '..\\Default', '..', '.', 'work/child', 'work.'])('rejects a profile name that can escape its folder: %s', async name => {
+    const f = fixture()
+    await expect(f.host.launch({ profile: 'persistent', name })).rejects.toThrow(/文件夹名/)
+    expect(f.spawnCalls).toEqual([])
   })
 
   it('adds --headless=new and defaults the url to about:blank', async () => {
@@ -196,6 +267,15 @@ describe('BrowserProfileHost.launch', () => {
 })
 
 describe('BrowserProfileHost.close', () => {
+  it('keeps the instance and directory when process ownership cannot be checked', async () => {
+    const f = fixture({ killFails: 1 })
+    const instance = await f.host.launch()
+    await expect(f.host.close({ instance_id: instance.instance_id })).rejects.toThrow(/ownership/)
+    expect(f.host.list()).toEqual([instance])
+    expect(f.removeAttempts).toEqual([])
+    await expect(f.host.close({ instance_id: instance.instance_id })).resolves.toMatchObject({ profile_removed: true })
+  })
+
   it('kills the process and reports what it closed', async () => {
     const f = fixture()
     const instance = await f.host.launch()
