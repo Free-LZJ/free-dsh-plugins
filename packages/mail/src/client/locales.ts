@@ -1,10 +1,8 @@
 /**
  * Panel copy, in the two locales the shell ships.
  *
- * Only the strings the shell itself draws live here: the sidebar entry's label,
- * the frame's accessible name, and the two the workbench reads when it lists
- * this panel. Everything inside the framed document is written in the document,
- * which the Host serves and the shell never re-renders on a locale switch.
+ * Shell labels and the conversation's task-result heading live here. The Host
+ * serves the framed mail document with its own copy.
  *
  * @module @free-lzj/dsh-mail/client/locales
  */
@@ -13,6 +11,7 @@
 export const zh = {
   panel: '邮件',
   title: '邮件面板',
+  taskResult: '任务结果',
   description: '读、搜、标已读、星标与删除，新邮件可按规则交给 agent',
 }
 
@@ -20,6 +19,7 @@ export const zh = {
 export const en = {
   panel: 'Mail',
   title: 'Mail panel',
+  taskResult: 'Task result',
   description: 'Read, search, flag and delete; hand new mail to an agent by rule',
 }
 

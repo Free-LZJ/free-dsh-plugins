@@ -27,6 +27,7 @@ import { focusMail, focusOfKey } from './focus.ts'
 import { MailIcon } from './MailIcon.tsx'
 import { MailPanel } from './MailPanel.tsx'
 import { en, zh, type MailLocaleKey } from './locales.ts'
+import { registerTaskResultCard } from './task-result-card.tsx'
 
 export type { MailPanelProps } from './MailPanel.tsx'
 export type { MailLocaleKey } from './locales.ts'
@@ -55,6 +56,7 @@ export const inject = ['slots', 'locale']
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'mail: dictionaries')
+  registerTaskResultCard(ctx, () => t('taskResult'))
   useWorkbenchPanel(ctx, {
     id: PANEL_ID,
     title: () => t('panel'),
