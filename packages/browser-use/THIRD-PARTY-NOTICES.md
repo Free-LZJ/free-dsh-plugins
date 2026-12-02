@@ -9,10 +9,10 @@
 | 项 | 值 |
 |---|---|
 | 上游 | [Tencent/BrowserSkill](https://github.com/Tencent/BrowserSkill) |
-| 基线 | tag `dsh-plugin-v0.5.0`，commit `361da1d` |
+| 基线 | tag `dsh-plugin-v0.6.0`，commit `84e3a24`，protocol 2.0 |
 | 本仓库的 fork | [`vendor/browser-skill`](https://github.com/Free-LZJ/free-dsh-plugins/tree/main/vendor/browser-skill) |
 | 形式 | wxt 构建出的 MV3 扩展（未压缩，解包加载） |
-| 修改 | 有。会话就地接管用户窗口中的标签页（上游为新建 Agent Window），另移植了上游两个扩展侧修复 |
+| 修改 | 有。会话就地接管用户窗口中的标签页（上游为新建 Agent Window），不搬动用户页面 |
 
 被修改文件的清单与每处改动的语义见仓库内
 [docs/browser-skill-fork.md](https://github.com/Free-LZJ/free-dsh-plugins/blob/main/docs/browser-skill-fork.md)

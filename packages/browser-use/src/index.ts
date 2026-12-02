@@ -25,7 +25,7 @@ import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 import type {} from '@deepseek-ai/dsh-skill'
 import { BskMcpChannel } from './mcp-tabs.ts'
 import { browserMentionProvider } from './browser-mention.ts'
-import { bskCommand } from './bsk-command.ts'
+import { bskCommand, bskScopeEnv } from './bsk-command.ts'
 import { deployExtension, EXTENSION_BUNDLE, extensionTargetDir } from './extension.ts'
 import { tabsListGuidance, unavailableToolGuidance } from './guidance.ts'
 import { MentionRegistry } from './mention.ts'
@@ -38,7 +38,7 @@ import { BROWSER_SKILL } from './skill.ts'
 import { daemonMismatchNotice, incompatibilityNotice, probeBskVersion, probeDaemonProtocol } from './version.ts'
 
 export { BskMcpChannel } from './mcp-tabs.ts'
-export { bskCommand, bskEnv } from './bsk-command.ts'
+export { bskCommand, bskEnv, bskScopeEnv, bskScopeName } from './bsk-command.ts'
 export { browserMentionProvider } from './browser-mention.ts'
 export { MentionRegistry, type CollectedMentions, type MentionProvider } from './mention.ts'
 export * from './protocol.ts'
@@ -95,6 +95,9 @@ export function mountBrowserTools(ctx: Context): void {
         serverName: MCP_SERVER_NAME,
         command: bskCommand(),
         args: ['mcp'],
+        // 和 `mcp-tabs` 那份子进程同 scope：两个 `bsk mcp` 落在同一 caller scope 上，
+        // 模型手里的工具与 `@` 菜单才共用一个 BrowserSkill 会话（见 bskScopeName）。
+        env: bskScopeEnv(),
         // A missing or broken `bsk` costs the browser tools, not the plugin:
         // mentioning, the bundled skill, and everything else keep working. The
         // MCP client logs the reason itself when startup fails.

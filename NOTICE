@@ -16,9 +16,9 @@ Copyright (c) 2026 Free-LZJ
   https://github.com/Tencent/BrowserSkill
 
 基线
-  tag     dsh-plugin-v0.5.0
-  commit  361da1d
-  protocol 1.9
+  tag     dsh-plugin-v0.6.0
+  commit  84e3a24
+  protocol 2.0
 
 许可
   MIT License
@@ -29,8 +29,8 @@ Copyright (c) 2026 Free-LZJ
     - packages/browser-use/THIRD-PARTY-NOTICES.md（随 npm 包分发）
 
 修改
-  本仓库修改过该 fork（会话改为就地接管用户窗口中的标签页，并移植了上游两个
-  扩展侧修复）。按 MIT 的要求在此声明：被修改的文件清单与每处改动的语义见
+  本仓库修改过该 fork（会话改为就地接管用户窗口中的标签页，不新建 Agent
+  Window）。按 MIT 的要求在此声明：被修改的文件清单与每处改动的语义见
   docs/browser-skill-fork.md 与 vendor/browser-skill/FORK.md。
 
 --------------------------------------------------------------------------------

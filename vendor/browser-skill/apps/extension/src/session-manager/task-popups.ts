@@ -35,17 +35,14 @@ export async function withTaskPopups<T>(
     manager.get(task.sessionId) === task &&
     !manager.isWindowCloseExpected(task);
   const validSource = async (id: number) => {
-    if (!live() || invalid.has(id)) return false;
-    // fork：「来源是否属于本会话」由控制权判定，不再要求来源页留在任务窗口里 ——
-    // 否则认领了跨窗口弹窗之后，在那一页上再点出的弹窗又跟不过去。
-    // 这里不能用 task.remote 当开关：本机就地接管会话的 remote 是 false，而它们的
-    // 来源页正是登记在 agentCreatedTabs / borrowedTabs / observedTabs 里的那些。
-    if (isAgentControlledTab(task, id)) return true;
-    if (task.remote) return false;
-    // 非协作模式（没有控制权登记簿）仍退回上游的窗口归属判定。
+    if (!live() || invalid.has(id) || !isAgentControlledTab(task, id)) return false;
     try {
       const tab = await chrome.tabs.get(id);
-      return live() && !invalid.has(id) && tab.windowId === task.agentWindowId;
+      // fork：认领弹窗只看控制权。就地接管会话里点外链会跳到别的窗口，
+      // 再拿窗口号比 agentWindowId 会把跨窗口弹窗全漏掉。
+      return (
+        live() && !invalid.has(id) && tab.id === id && isAgentControlledTab(task, id)
+      );
     } catch {
       return false;
     }
@@ -60,7 +57,15 @@ export async function withTaskPopups<T>(
     tabId: number;
   }) => {
     const parent = candidates.get(sourceTabId);
-    if (!live() || !listening || sourceFrameId !== 0 || !parent || candidates.has(tabId)) return;
+    if (
+      !live() ||
+      !listening ||
+      typeof sourceFrameId !== "number" ||
+      sourceFrameId < 0 ||
+      !parent ||
+      candidates.has(tabId)
+    )
+      return;
     const work = Promise.resolve()
       .then(async () => {
         if (!(await parent) || !(await validSource(sourceTabId))) return false;

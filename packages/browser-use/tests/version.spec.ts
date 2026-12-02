@@ -76,7 +76,7 @@ describe('parseBskVersion', () => {
 
 describe('incompatibilityNotice', () => {
   it('stays quiet inside the fork protocol generation', () => {
-    expect(incompatibilityNotice(parseBskVersion('bsk 0.5.0'))).toBeUndefined()
+    expect(incompatibilityNotice(parseBskVersion(`bsk ${FORK_PROTOCOL_MAJOR}.0.0`))).toBeUndefined()
     expect(incompatibilityNotice(parseBskVersion(`bsk ${FORK_PROTOCOL_MAJOR}.9.9`))).toBeUndefined()
   })
 
@@ -85,13 +85,22 @@ describe('incompatibilityNotice', () => {
   })
 
   it('names both repairs once bsk is past the fork generation', () => {
-    const text = incompatibilityNotice(parseBskVersion('bsk 2.0.0'))
+    const text = incompatibilityNotice(parseBskVersion('bsk 3.0.0'))
     expect(text).toBeDefined()
     // 只说「升级插件」会让人以为今天就能修好；只说「降 bsk」又和自动更新对着干。
     expect(text).toContain('BSK_AUTO_UPDATE=off')
     expect(text).toContain('DSH_BSK_PATH')
     expect(text).toContain('@free-lzj/dsh-browser-use')
     expect(text).toContain('VersionTooOld')
+  })
+
+  it('tells the user to upgrade bsk when it predates the fork generation', () => {
+    const text = incompatibilityNotice(parseBskVersion('bsk 1.9.0'))
+    expect(text).toBeDefined()
+    // 旧世代的方向上「降/留 bsk」没有意义，只能升 bsk 或等插件换代。
+    expect(text).toContain('2.x')
+    expect(text).toContain('VersionTooOld')
+    expect(text).not.toContain('DSH_BSK_PATH')
   })
 })
 
@@ -168,12 +177,16 @@ describe('probeDaemonProtocol', () => {
 
 describe('daemonMismatchNotice', () => {
   it('stays quiet inside the fork protocol generation', () => {
-    expect(daemonMismatchNotice({ text: '1.9', major: FORK_PROTOCOL_MAJOR })).toBeUndefined()
+    expect(daemonMismatchNotice({ text: '2.0', major: FORK_PROTOCOL_MAJOR })).toBeUndefined()
     expect(daemonMismatchNotice(undefined)).toBeUndefined()
   })
 
+  it('also flags a daemon older than the fork generation', () => {
+    expect(daemonMismatchNotice({ text: '1.9', major: 1 })).toContain('VersionTooOld')
+  })
+
   it('says the whole tool set is down, not just this page', () => {
-    const text = daemonMismatchNotice({ text: '2.0', major: 2 })
+    const text = daemonMismatchNotice({ text: '3.0', major: 3 })
     expect(text).toBeDefined()
     expect(text).toContain('VersionTooOld')
     expect(text).toContain('daemon.json')
@@ -184,7 +197,7 @@ describe('daemonMismatchNotice', () => {
 
 describe('guideBrowserToolFailures version block', () => {
   it('appends the mismatch even when the failure text is otherwise unknown', async () => {
-    const notice = incompatibilityNotice(parseBskVersion('bsk 2.0.0'))
+    const notice = incompatibilityNotice(parseBskVersion('bsk 3.0.0'))
     const listener = hook(async () => notice)
     const decision = { kind: 'accept', content: [{ type: 'text', text: 'original' }] }
     const out = (await listener(

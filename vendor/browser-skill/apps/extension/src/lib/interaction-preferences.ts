@@ -4,6 +4,7 @@ import { defaultStorage, type StorageBackend } from "./instance-id";
 export interface InteractionPreferences {
   confirmTabBorrow: boolean;
   requestHelpEnabled: boolean;
+  openAgentWindowMinimized: boolean;
 }
 
 export const INTERACTION_STORAGE_KEY = "bsk_interaction_preferences";
@@ -12,6 +13,7 @@ export const DEFAULT_INTERACTION_PREFERENCES: InteractionPreferences = {
   // 等于把一次点击变成一次打断；需要确认的人可以在扩展弹窗里自己打开。
   confirmTabBorrow: false,
   requestHelpEnabled: true,
+  openAgentWindowMinimized: false,
 };
 
 export function normalizeInteractionPreferences(value: unknown): InteractionPreferences {
@@ -20,10 +22,13 @@ export function normalizeInteractionPreferences(value: unknown): InteractionPref
     // fork 改动：缺省与损坏的存量值都按「不确认」处理，只有显式 true 才弹借用确认。
     confirmTabBorrow: prefs?.confirmTabBorrow === true,
     requestHelpEnabled: prefs?.requestHelpEnabled !== false,
+    openAgentWindowMinimized: prefs?.openAgentWindowMinimized === true,
   };
 }
 
-export function interactionPolicy(preferences: InteractionPreferences): InteractionPolicy {
+export function interactionPolicy(
+  preferences: Pick<InteractionPreferences, "confirmTabBorrow" | "requestHelpEnabled">,
+): InteractionPolicy {
   return {
     borrow_confirmation: preferences.confirmTabBorrow ? "always" : "never",
     request_help: preferences.requestHelpEnabled ? "enabled" : "disabled",
@@ -56,7 +61,8 @@ export class InteractionPreferenceStore {
     this.revision += 1;
     if (
       next.confirmTabBorrow === this.value.confirmTabBorrow &&
-      next.requestHelpEnabled === this.value.requestHelpEnabled
+      next.requestHelpEnabled === this.value.requestHelpEnabled &&
+      next.openAgentWindowMinimized === this.value.openAgentWindowMinimized
     )
       return;
     this.value = next;
