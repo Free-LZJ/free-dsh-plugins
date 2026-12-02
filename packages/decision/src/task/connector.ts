@@ -181,6 +181,12 @@ export interface WaitProbe {
 
 /* ─────────────────────────────── 连接器 ─────────────────────────────── */
 
+/** A connector-owned upgrade of existing tasks; unchanged rows keep their identity. */
+export interface TaskMigration {
+  readonly id: string
+  migrate(task: Task): Task
+}
+
 /** 一个连接器。 */
 export interface TaskConnector {
   /** 全局唯一：`mail`、`dsh`、`jira`。 */
@@ -244,6 +250,8 @@ export interface TaskConnector {
   readonly legacyHomes?: readonly string[]
   /** 旧命中记录怎么写成一个任务。 */
   readonly migration?: LegacyMigration
+  /** Ordered, versioned upgrades of this connector's existing task records. */
+  readonly taskMigrations?: readonly TaskMigration[]
 }
 
 /** 一个失败原因的分类，转给节点记录。 */

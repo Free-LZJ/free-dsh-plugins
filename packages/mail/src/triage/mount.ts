@@ -128,7 +128,7 @@ export function createTriage(ctx: Context, deps: TriageDeps): TriageEngine {
       void coreOf().emit({
         type: 'mail.received',
         source: 'mail',
-        dedupeKey: mailKeyOf({ accountId: payload.accountId, folder: summary.folder, uid: summary.uid }),
+        dedupeKey: mailKeyOf({ accountId: payload.accountId, folder: summary.folder, uid: summary.uid, uidValidity: summary.uidValidity }),
         payload: {
           accountId: payload.accountId,
           accountName: payload.accountName,

@@ -26,6 +26,7 @@ import { join } from 'node:path'
 import { migrateTaskRecords, parseTaskRecord } from './migrate.ts'
 import type { NodePatch, Task, TaskNodeRecord, TaskPatch } from './record.ts'
 import type { TaskLoadReport, TaskStore } from './store.ts'
+import { writeMigrationBackup } from './task-migrations.ts'
 
 /**
  * 造一个 SQLite 任务仓。
@@ -194,6 +195,24 @@ export async function createSqliteTaskStore(dir: string, log: (line: string) => 
         added += 1
       }
       return added
+    },
+    async migrate(migrateTask, backupPath) {
+      await writeMigrationBackup(backupPath, JSON.stringify({ rows: db.prepare('SELECT * FROM tasks').all() }))
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        let changed = 0
+        for (const task of store.list()) {
+          const next = migrateTask(task)
+          if (next === task) continue
+          put(next)
+          changed += 1
+        }
+        db.exec('COMMIT')
+        return changed
+      } catch (error: unknown) {
+        db.exec('ROLLBACK')
+        throw error
+      }
     },
     async trim({ limit, days }, now) {
       if (days > 0) {
