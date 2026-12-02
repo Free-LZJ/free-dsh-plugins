@@ -321,6 +321,15 @@ describe('失败之后人还能做什么', () => {
 })
 
 describe('看板画出来', () => {
+  it.each(['config', 'input'] as const)('keeps a retry action after a %s failure', async failure => {
+    const retried: string[] = []
+    const one = task({ id: 'retry-fixed', status: 'failed', failure })
+    const board = face({ source: still([one]), retry: async id => { retried.push(id); return { ok: true } } })
+    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], Date.now(), t), loaded: true }} />)
+    fireEvent.click((await screen.findAllByRole('button', { name: t('remedyRetry') }))[0]!)
+    await waitFor(() => { expect(retried).toEqual(['retry-fixed']) })
+  })
+
   it('一张卡点开是详情弹窗，链路在里面', async () => {
     const now = Date.now()
     const at = new Date(now).toISOString()

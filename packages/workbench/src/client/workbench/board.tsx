@@ -906,7 +906,7 @@ function TaskList(props: {
               {actionable && task.remedy === 'fix-config' && (
                 <Button size="sm" variant="ghost" onClick={props.onRules}>{props.t('remedyFixConfig')}</Button>
               )}
-              {actionable && task.remedy === 'retry' && (
+              {actionable && (task.remedy === 'retry' || task.remedy === 'fix-config') && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -1486,7 +1486,7 @@ function TaskDetail(props: {
           {task.zone !== 'live' && task.remedy === 'fix-config' && (
             <Button size="sm" variant="ghost" onClick={props.face.openRules}>{t('remedyFixConfig')}</Button>
           )}
-          {task.zone !== 'live' && task.remedy === 'retry' && (
+          {task.zone !== 'live' && (task.remedy === 'retry' || task.remedy === 'fix-config') && (
             <Button
               size="sm"
               variant="outline"
