@@ -99,6 +99,28 @@ describe('createWorktree', () => {
     await createWorktree(repo, 'keep')
     expect(readFileSync(join(parent, '.gitignore'), 'utf8')).toBe('mine\n')
   })
+
+  it('uses local HEAD when fetching fails even if a stale upstream ref exists', async () => {
+    const repo = repository()
+    git(repo, ['config', 'core.autocrlf', 'false'])
+    const upstream = git(repo, ['rev-parse', 'HEAD']).trim()
+    git(repo, ['remote', 'add', 'origin', join(repo, 'missing-remote')])
+    git(repo, ['update-ref', 'refs/remotes/origin/main', upstream])
+    git(repo, ['config', 'branch.main.remote', 'origin'])
+    git(repo, ['config', 'branch.main.merge', 'refs/heads/main'])
+    writeFileSync(join(repo, 'README.md'), 'local work\n')
+    git(repo, ['add', 'README.md'])
+    git(repo, ['commit', '-m', 'local work'])
+    const local = git(repo, ['rev-parse', 'HEAD']).trim()
+
+    const result = await createWorktree(repo, 'offline', { fetch: true })
+
+    expect(local).not.toBe(upstream)
+    expect(result.base).toBe('HEAD')
+    expect(result.warning).toContain('已从本地 HEAD 创建')
+    expect(git(result.path, ['rev-parse', 'HEAD']).trim()).toBe(local)
+    expect(readFileSync(join(result.path, 'README.md'), 'utf8')).toBe('local work\n')
+  })
 })
 
 describe('route guards', () => {
