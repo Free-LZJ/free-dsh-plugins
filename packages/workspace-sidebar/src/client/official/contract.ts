@@ -21,6 +21,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 // and the factory seats the browser renders). Without this import the slot and
 // factory maps stay empty and every slot id degrades to `never`.
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { WorkspaceBrowserInjected as ShippedBrowserInjected } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
@@ -79,20 +80,14 @@ export interface SessionRowTrailingOwnerProps {
 /**
  * Transient opening requests the browser consumes: the search focus request,
  * the add-workspace popover, the directory-flow busy flag and the rename
- * request. The shortcut registrations that drive these stay with the shipped
- * plugin; this fork owns only the state itself.
+ * request. The shipped plugin owns this state and its shortcut registrations;
+ * the fork reads the same source through the shipped entry's injected hooks.
  */
 export interface WorkspaceShortcutState {
   readonly searchRequest: number
   readonly addRequested: boolean
   readonly directoryBusy: boolean
   readonly renameTarget: { readonly sessionId: string; readonly currentTitle: string } | null
-}
-
-/** Options an explicit New Session request carries. */
-export interface StartSessionOptions {
-  /** Keep the current draft instead of clearing it before the new Session. */
-  readonly clearPreviousDraft?: boolean
 }
 
 /** The browser's declared viewing store handle. */
@@ -134,7 +129,7 @@ export type WorkspaceBrowserInjected = {
   /** Publish directory interaction occupancy for command availability. */
   setDirectoryBusy: (busy: boolean) => void
   /** Create a fresh Session, or preserve a reusable blank with explicit draft options. */
-  startSession: (workspaceId?: WorkspaceId, options?: StartSessionOptions) => void
+  startSession: ShippedBrowserInjected['startSession']
   /** Open a real Session. */
   open: (sessionId: SessionId) => void
   /** Search current visible conversation messages. */
