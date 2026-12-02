@@ -32,17 +32,18 @@ const NOW = new Date('2026-05-01T00:00:00.000Z')
 interface Tick {
   readonly signal: string | null
   readonly now: string
+  readonly ticket?: string
 }
 let ticks: Tick[] = []
 
 /** 一个「派发后等回信，醒来才算完」的动作：与真实会话动作同构。 */
-function holdAction() {
+function holdAction(sideEffect = false) {
   return defineAction<ActionSpecLike, TaskContext>({
     kind: 'hold2',
-    sideEffect: false,
+    sideEffect,
     async run(_spec, context) {
-      const answer = context.signal === undefined ? null : String(context.signal['answer'] ?? '')
-      ticks.push({ signal: answer, now: context.now.toISOString() })
+      const answer = context.signal?.['token'] === 'w:hold' ? String(context.signal['answer'] ?? '') : null
+      ticks.push({ signal: answer, now: context.now.toISOString(), ...(context.vars['ticket'] === undefined ? {} : { ticket: context.vars['ticket'] }) })
       if (answer === null) {
         return { ok: true, detail: '等回信', wait: { on: 'event', token: 'w:hold', resume: { ticket: 'T1' }, detail: '等回信' } }
       }
@@ -64,7 +65,7 @@ function writeAction() {
 }
 
 /** 假连接器：两个动作 + 一个触发器，够跑通图。 */
-function connector(undoWindowSeconds: number): TaskConnector {
+function connector(undoWindowSeconds: number, delayHold = false): TaskConnector {
   return {
     id: 'fake',
     label: '假连接器',
@@ -79,8 +80,12 @@ function connector(undoWindowSeconds: number): TaskConnector {
         return { status: 'continue', ok: true, detail: '收到', seed: { key: 'fake:a:one', title: '一件事' } }
       },
     }],
-    actions: [holdAction() as never, writeAction() as never],
-    nodes: [],
+    actions: [holdAction(delayHold) as never, writeAction() as never],
+    nodes: [{
+      type: 'ticket', label: 'ticket', group: 'action',
+      outputs: [{ key: 'ticket', label: 'ticket' }],
+      async run() { return { ok: true, detail: 'ticket created', output: { ticket: 'T-42' } } },
+    }],
     judge: {
       conditions: { get: () => undefined } as never,
       plan: () => ({ context: () => ({}), readBody: async () => '' }),
@@ -98,7 +103,7 @@ function connector(undoWindowSeconds: number): TaskConnector {
 }
 
 /** 起一台引擎：事件流 + 可选子工作流。 */
-async function boot(options: { event: string; workflows?: Record<string, string>; undo?: number }) {
+async function boot(options: { event: string; workflows?: Record<string, string>; undo?: number; delayHold?: boolean }) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-action-parity-'))
   mkdirSync(join(home, 'events'), { recursive: true })
   writeFileSync(join(home, 'events', 'a.yml'), options.event, 'utf8')
@@ -107,7 +112,7 @@ async function boot(options: { event: string; workflows?: Record<string, string>
     for (const [name, text] of Object.entries(options.workflows)) writeFileSync(join(home, 'workflows', name), text, 'utf8')
   }
   const engine = new TaskEngine({ home, now: () => NOW })
-  engine.register(connector(options.undo ?? 0))
+  engine.register(connector(options.undo ?? 0, options.delayHold))
   await engine.start()
   return { engine, home }
 }
@@ -146,6 +151,40 @@ async function emit(engine: TaskEngine): Promise<Task | undefined> {
 }
 
 describe('动作节点：顶层图与子工作流必须同一条通道', () => {
+  it.each([false, true])('delays a predecessor, keeps its wait and resumes downstream once (nested=%s)', async nested => {
+    ticks = []
+    const chain = [
+      'id: ' + (nested ? 'w1' : 'a'),
+      ...(nested ? [] : ['trigger: fake:a']), 'connector: fake', 'nodes:',
+      '  - id: ticket', '    type: ticket', '    out: [{ to: hold }]',
+      '  - id: hold', '    type: hold2', '    out: [{ to: after }]',
+      '  - id: after', '    type: write2', '    config: { delaySeconds: 0 }', '',
+    ].join('\n')
+    const { engine, home } = await boot({
+      event: nested ? NESTED_FLOW : chain,
+      ...(nested ? { workflows: { 'w1.yml': chain } } : {}), undo: 30, delayHold: true,
+    })
+    const first = await emit(engine)
+    expect(first?.phase).toMatchObject({ phase: 'waiting', wait: { on: 'time' } })
+    expect(ticks).toEqual([])
+    engine.stop()
+    const restarted = new TaskEngine({ home, now: () => NOW })
+    restarted.register(connector(30, true))
+    try {
+      await restarted.start()
+      await restarted.runDue(new Date(NOW.getTime() + 31_000))
+      expect(ticks).toHaveLength(1)
+      expect(ticks[0]?.ticket).toBe('T-42')
+      expect(restarted.view().tasks[0]?.phase).toMatchObject({ phase: 'waiting', wait: { token: 'w:hold' } })
+      expect((await restarted.resume({ token: 'w:hold', payload: { answer: 'done' } })).ok).toBe(true)
+      expect(ticks).toHaveLength(3)
+      expect(ticks[1]?.ticket).toBe('T-42')
+      expect(outcomeKind(restarted.view().tasks[0])).toBe('succeeded')
+      await restarted.runDue(new Date(NOW.getTime() + 60_000))
+      expect(ticks).toHaveLength(3)
+    } finally { restarted.stop() }
+  })
+
   it('子工作流里的动作拿得到唤醒信号，醒来不会重做一遍', async () => {
     ticks = []
     const { engine } = await boot({ event: NESTED_FLOW, workflows: { 'w1.yml': nestedFlow('hold2') } })

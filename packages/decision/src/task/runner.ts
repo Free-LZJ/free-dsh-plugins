@@ -439,6 +439,7 @@ export class TaskRunner {
     const resuming = task.phase.phase === 'waiting' && task.progress !== undefined
     const runId = resuming ? (task.activeRunId ?? `run-${randomUUID()}`) : `run-${randomUUID()}`
     const event = this.projectEvent(task)
+    const restored = this.restoreFlowContext(task, flow, resuming ? task.progress : undefined)
 
     if (!resuming) {
       // 新的一轮：换 runId，清掉上一轮的进度。节点记录靠 runId 分组，历史不动。
@@ -503,6 +504,7 @@ export class TaskRunner {
         taskId: task.id,
         runId,
         event,
+        ...restored,
         task,
         ports,
         evaluate: evaluate as never,
@@ -543,8 +545,7 @@ export class TaskRunner {
             taskId: outer.taskId,
             runId: outer.runId,
             event: outer.event,
-            vars: { ...vars },
-            facts: outer.facts,
+            ...this.restoreFlowContext(task, sub, carry?.progress, vars, outer.facts),
             ...(outer.task === undefined ? {} : { task: outer.task }),
             ...(outer.ports === undefined ? {} : { ports: outer.ports }),
             ...(outer.evaluate === undefined ? {} : { evaluate: outer.evaluate }),
@@ -643,6 +644,34 @@ export class TaskRunner {
     this.deps.changed()
   }
 
+  /** Resume persisted outputs from their existing node records; memory outputs stay ephemeral. */
+  private restoreFlowContext(
+    task: Task,
+    flow: Flow,
+    progress: FlowProgress | undefined,
+    initial: Readonly<Record<string, unknown>> = {},
+    facts: { label?: string; confidence?: number } = {},
+  ): { vars: Record<string, unknown>; facts: { label?: string; confidence?: number } } {
+    const vars: Record<string, unknown> = { ...initial }
+    const done = new Set(progress?.done ?? [])
+    for (const entry of task.nodes) {
+      if (!entry.ok || entry.runId !== task.activeRunId || entry.flowId !== flow.id || entry.nodeId === undefined || !done.has(entry.nodeId)) continue
+      const node = this.deps.nodes.get(entry.kind)
+      if (node === undefined || node.recordsInChannel === true) continue
+      for (const [key, value] of Object.entries(entry.data ?? {})) {
+        if (node.outputs?.find(output => output.key === key)?.persist !== false) vars[key] = value
+      }
+    }
+    return {
+      vars,
+      facts: {
+        ...facts,
+        ...(typeof vars['label'] === 'string' ? { label: vars['label'] } : {}),
+        ...(typeof vars['confidence'] === 'number' ? { confidence: vars['confidence'] } : {}),
+      },
+    }
+  }
+
   /**
    * 把任务事件摊平成模板可见的字符串投影。
    *
@@ -722,14 +751,16 @@ export class TaskRunner {
     // 醒来续跑时只有**当初挂住的那一格**不能重排：它上一次已经派发过，重排等于同一件事
     // 做两遍。这一轮里它之后的新动作没做过，撤销窗口照旧要给它——早先按「整轮有没有
     // signal」判断，于是一条「等会话完再归档」的链，归档永远拿不到撤销机会。
-    const replayed = signal !== undefined && origin?.nodeId === task.progress?.pending?.nodeId
+    let pending = task.progress?.pending
+    while (pending?.nested?.progress.pending !== undefined) pending = pending.nested.progress.pending
+    const replayed = signal !== undefined && signal['token'] === pending?.token && origin?.nodeId === pending?.nodeId
     if (delay > 0 && !replayed) {
       const dueAt = new Date(this.deps.now().getTime() + delay * 1000).toISOString()
       const detail = `已排队，${String(delay)} 秒后执行（此前可撤销）`
-      await this.deps.deferred.add({ taskId, nodeId, connector: connector.id, kind: 'delay', spec, dueAt })
+      const deferred = await this.deps.deferred.add({ taskId, nodeId, connector: connector.id, kind: 'delay', spec, dueAt })
       await write(true, detail)
       await this.deps.store.patch(taskId, { undoableUntil: dueAt })
-      return { ok: true, detail }
+      return { ok: true, detail, wait: { on: 'timer', dueAt, token: `deferred:${deferred.id}`, detail } }
     }
 
     let outcome: NodeOutcome
@@ -749,7 +780,7 @@ export class TaskRunner {
       ...(outcome.data === undefined ? {} : { data: outcome.data }),
     })
     // 续跑时会话节点第一遍就挂上了：再挂一格会让看板出现两个同名会话。
-    if (outcome.sessionId !== undefined && signal === undefined) {
+    if (outcome.sessionId !== undefined && signal?.['sessionId'] !== outcome.sessionId) {
       // 会话是链上的一格：它有自己的 id、状态、可点开，而不是动作身上一个字段。
       await this.deps.store.appendNode(taskId, {
         id: `node-${randomUUID()}`,
@@ -1153,6 +1184,10 @@ export class TaskRunner {
   /** 真正执行一条排队项，并把结果就地回填到它的节点上。 */
   private async executeDeferred(record: DeferredRecord): Promise<UndoResult> {
     const task = this.deps.store.get(record.taskId)
+    // 延迟只是流程的一次挂起；由原节点续跑才能保留后续出边和动作返回的等待。
+    if (task?.phase.phase === 'waiting' && task.phase.wait.token === `deferred:${record.id}`) {
+      return await this.resume({ taskId: task.id, token: task.phase.wait.token, actor: 'timer' })
+    }
     const action = this.deps.actions.get(record.spec.kind)
     if (task === undefined) return { ok: false, message: `任务 ${record.taskId} 已经不在了` }
     if (action === undefined) {
