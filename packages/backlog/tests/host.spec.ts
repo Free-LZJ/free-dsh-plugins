@@ -13,7 +13,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BacklogHost } from '../src/host.ts'
-import { STATE_DIR, STATE_FILE, type BacklogDocument } from '../src/protocol.ts'
+import { MAX_ITEMS, STATE_DIR, STATE_FILE, type BacklogDocument } from '../src/protocol.ts'
+import { addItem, emptyDocument, writeDocument } from '../src/store.ts'
 
 let home = ''
 
@@ -32,6 +33,18 @@ async function onDisk(): Promise<BacklogDocument> {
 }
 
 describe('BacklogHost', () => {
+  it('keeps every open item beyond the history limit in the reply, memory and disk', async () => {
+    let seed = emptyDocument()
+    for (let index = 0; index < MAX_ITEMS; index += 1) seed = addItem(seed, { title: `open ${index}` }).document
+    await writeDocument(home, seed)
+    const host = new BacklogHost(home)
+    const answer = await host.add({ title: 'one more open item' })
+    expect(answer.document.items).toHaveLength(MAX_ITEMS + 1)
+    expect(await host.state()).toEqual(answer.document)
+    expect(await onDisk()).toEqual(answer.document)
+    expect((await new BacklogHost(home).state()).items).toHaveLength(MAX_ITEMS + 1)
+  })
+
   it('starts empty when nothing was ever recorded', async () => {
     const host = new BacklogHost(home)
     await host.loaded()
