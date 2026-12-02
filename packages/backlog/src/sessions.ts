@@ -22,7 +22,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { BacklogInputError, type BacklogSessionInfo } from './protocol.ts'
+import { BacklogInputError, type BacklogSessionInfo, type BacklogSessionWorkspace } from './protocol.ts'
 
 /** The parts of a live agent this module uses. */
 interface AgentLike {
@@ -72,6 +72,20 @@ interface TitleServiceLike {
   get(session: unknown): { readonly title?: string } | undefined
 }
 
+/** One workspace, as far as mapping sessions to it goes. */
+interface WorkspaceLike {
+  readonly id?: string
+  readonly title?: string
+  readonly path?: string
+  /** The sessions the workspace holds; the registry keeps this projected live. */
+  readonly sessionIds?: readonly string[]
+}
+
+/** The workspace registry, as far as reading its list goes. */
+interface WorkspaceRegistryLike {
+  list?(): readonly WorkspaceLike[]
+}
+
 /** The longest first-message summary used when no title has been generated. */
 const SUMMARY_MAX = 60
 
@@ -95,14 +109,58 @@ export async function sessionInfos(ctx: Context, sessionIds: readonly string[]):
   const sessions = ctx.get('sessions') as SessionsLike | undefined
   const titles = ctx.get('sessionTitle') as TitleServiceLike | undefined
   const running = runningSessionsOf(agents)
+  const workspaces = workspacesOf(ctx, wanted)
   return Promise.all(wanted.map(async (sessionId) => {
     const title = await titleOfSession(sessions, titles, sessionId)
+    const workspace = workspaces.get(sessionId)
     return {
       sessionId,
       ...(title === '' ? {} : { title }),
       running: running.has(sessionId),
+      ...(workspace === undefined ? {} : { workspace }),
     }
   }))
+}
+
+/**
+ * The workspace each of the named sessions belongs to.
+ *
+ * Workspaces own their sessions rather than the other way round, so the map is
+ * built by walking the registry's live list once — the same titles the sidebar
+ * shows, no persistence read and no per-session lookup. A composition without a
+ * workspace registry simply answers nothing here, and the panel shows the item
+ * without a workspace.
+ * @param ctx - the Host context.
+ * @param sessionIds - the sessions the answer will describe.
+ * @returns one workspace per session that has one.
+ */
+function workspacesOf(ctx: Context, sessionIds: readonly string[]): ReadonlyMap<string, BacklogSessionWorkspace> {
+  const registry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+  const owner = new Map<string, BacklogSessionWorkspace>()
+  for (const workspace of registry?.list?.() ?? []) {
+    const id = workspace.id
+    const path = workspace.path
+    if (typeof id !== 'string' || typeof path !== 'string') continue
+    const entry: BacklogSessionWorkspace = {
+      id,
+      title: typeof workspace.title === 'string' ? workspace.title : '',
+      path,
+    }
+    for (const member of workspace.sessionIds ?? []) {
+      if (typeof member === 'string') owner.set(member, entry)
+    }
+  }
+  const answer = new Map<string, BacklogSessionWorkspace>()
+  for (const sessionId of sessionIds) {
+    for (const variant of idVariants(sessionId)) {
+      const workspace = owner.get(variant)
+      if (workspace !== undefined) {
+        answer.set(sessionId, workspace)
+        break
+      }
+    }
+  }
+  return answer
 }
 
 /**

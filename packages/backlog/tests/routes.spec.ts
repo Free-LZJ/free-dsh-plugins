@@ -22,10 +22,12 @@ import {
   MAX_BODY_BYTES,
   MAX_DISPATCH_LENGTH,
   MUTATION_HEADER,
+  SCHEMA_VERSION,
   STATE_PATH,
   type BacklogDocument,
 } from '../src/protocol.ts'
 import { registerRoutes } from '../src/routes.ts'
+import { writeDocument } from '../src/store.ts'
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 
@@ -284,6 +286,48 @@ describe('POST /dsh-backlog/item', () => {
     expect((updated.json as { document: BacklogDocument }).document.items[0]?.title).toBe('改个标题')
   })
 
+  it('answers a write in the order the next read will answer', async () => {
+    // 页面把写响应直接铺到列表上，下一次轮询换成读的顺序；两处不一致就会先倒序再跳回去。
+    await writeDocument(home, {
+      version: SCHEMA_VERSION,
+      // 落盘顺序是新记的在前，与读顺序相反 —— 另一台进程留下的文件就是这样。
+      items: [
+        {
+          id: 'late',
+          title: '后记的',
+          kind: 'cleanup',
+          status: 'open',
+          createdAt: '2026-03-02T00:00:00.000Z',
+          updatedAt: '2026-03-02T00:00:00.000Z',
+        },
+        {
+          id: 'early',
+          title: '先记的',
+          kind: 'cleanup',
+          status: 'open',
+          createdAt: '2026-03-01T00:00:00.000Z',
+          updatedAt: '2026-03-01T00:00:00.000Z',
+        },
+      ],
+    })
+    const suite = bench(new BacklogHost(home))
+    const written = await suite.call(ITEM_PATH, mutation({ op: 'add', title: '刚记的' }))
+    expect(written.status).toBe(200)
+    const writeOrder = (written.json as { document: BacklogDocument }).document.items.map((item) => item.id)
+    const read = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect(writeOrder).toEqual(documentOf(read).items.map((item) => item.id))
+    // 等待最久的在前：刚记的排在最后，而不是落盘顺序里的最前。
+    expect(writeOrder.slice(0, 2)).toEqual(['early', 'late'])
+
+    // 关闭之后写响应仍然与随后的读一致：完成项按最近结束在前，排在未完成之后。
+    const closed = await suite.call(ITEM_PATH, mutation({ op: 'close', id: 'early', outcome: 'done' }))
+    expect(closed.status).toBe(200)
+    const closeOrder = (closed.json as { document: BacklogDocument }).document.items.map((item) => item.id)
+    const reread = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect(closeOrder).toEqual(documentOf(reread).items.map((item) => item.id))
+    expect(closeOrder.at(-1)).toBe('early')
+  })
+
   it('answers 404 for an id that is not there', async () => {
     const suite = bench()
     const res = await suite.call(ITEM_PATH, mutation({ op: 'close', id: 'missing', outcome: 'done' }))
@@ -373,6 +417,52 @@ describe('sessions in the state answer', () => {
     await suite.host.add({ title: '没加载的会话', origin: { source: 'tool', sessionId: 'sess-cold' } })
     const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
     expect((res.json as { sessions: unknown }).sessions).toEqual([{ sessionId: 'sess-cold', running: false }])
+  })
+
+  it('describes the workspace a session sits in', async () => {
+    // 工作区是读活的服务：这里只回答它现在归谁，不写进 backlog.json。
+    const sessions = { get: () => undefined, list: () => [] }
+    const workspaceRegistry = {
+      list: () => [{
+        id: 'ws-1',
+        title: 'free-dsh-plugins',
+        path: 'D:\\open\\free-dsh-plugins',
+        sessionIds: ['sess-1'],
+      }],
+    }
+    const suite = bench(new BacklogHost(home), new Map<string, unknown>([['sessions', sessions], ['workspaceRegistry', workspaceRegistry]]))
+    await suite.host.add({ title: '工作区里的条目', origin: { source: 'tool', sessionId: 'sess-1' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect((res.json as { sessions: unknown }).sessions).toEqual([
+      {
+        sessionId: 'sess-1',
+        running: false,
+        workspace: { id: 'ws-1', title: 'free-dsh-plugins', path: 'D:\\open\\free-dsh-plugins' },
+      },
+    ])
+  })
+
+  it('finds the workspace of a session named with its prefix, and of one with a bare title', async () => {
+    const sessions = { get: () => undefined, list: () => [] }
+    const workspaceRegistry = {
+      list: () => [{ id: 'ws-2', title: '', path: '/tmp/bare', sessionIds: ['sess-9'] }],
+    }
+    const suite = bench(new BacklogHost(home), new Map<string, unknown>([['sessions', sessions], ['workspaceRegistry', workspaceRegistry]]))
+    await suite.host.add({ title: '前缀会话', origin: { source: 'tool', sessionId: 'session-sess-9' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    // 空标题照原样回答：Host 不替工作区编名字，页面自己用路径兜底。
+    expect((res.json as { sessions: unknown }).sessions).toEqual([
+      { sessionId: 'session-sess-9', running: false, workspace: { id: 'ws-2', title: '', path: '/tmp/bare' } },
+    ])
+  })
+
+  it('leaves the workspace out when no workspace holds the session', async () => {
+    const sessions = { get: () => undefined, list: () => [] }
+    const workspaceRegistry = { list: () => [{ id: 'ws-1', title: '别的', path: '/tmp/other', sessionIds: ['sess-1'] }] }
+    const suite = bench(new BacklogHost(home), new Map<string, unknown>([['sessions', sessions], ['workspaceRegistry', workspaceRegistry]]))
+    await suite.host.add({ title: '没归工作区', origin: { source: 'tool', sessionId: 'sess-orphan' } })
+    const res = await suite.call(STATE_PATH, request({ url: STATE_PATH }))
+    expect((res.json as { sessions: unknown }).sessions).toEqual([{ sessionId: 'sess-orphan', running: false }])
   })
 
   it('describes nothing when no open item came from a session', async () => {

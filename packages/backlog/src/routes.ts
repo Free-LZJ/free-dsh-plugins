@@ -29,7 +29,7 @@ import {
   type BacklogEditInput,
   type BacklogKind,
 } from './protocol.ts'
-import type { BacklogHost } from './host.ts'
+import { readerOrder, type BacklogHost } from './host.ts'
 import { findItem } from './store.ts'
 import { dispatchToSession, sessionInfos } from './sessions.ts'
 
@@ -286,7 +286,7 @@ export function registerRoutes(ctx: Context, host: BacklogHost): void {
             return
           }
           // Sorted: the panel renders what the Host decided the order is, so a
-          // refresh and a live SSE-free poll never disagree.
+          // refresh and a live poll never disagree.
           const document = await host.sorted()
           // Source sessions are read live and only for open items: a closed item
           // no longer needs to be handed back to the session that raised it, and
@@ -322,7 +322,9 @@ export function registerRoutes(ctx: Context, host: BacklogHost): void {
             return
           }
           try {
-            respond(res, 200, { document: await command.apply(host) })
+            // The same exit as the poll: the panel paints this answer before it
+            // polls again, so a different order here is a visible re-sort.
+            respond(res, 200, { document: readerOrder(await command.apply(host)) })
           } catch (error: unknown) {
             // A missing id is the one expected refusal; anything else is a bug and
             // goes up to the guard, which answers 500 and logs it.

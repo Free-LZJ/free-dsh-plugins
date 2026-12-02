@@ -23,6 +23,7 @@ import {
   STATE_PATH,
   type BacklogDocument,
   type BacklogSessionInfo,
+  type BacklogSessionWorkspace,
 } from '../protocol.ts'
 
 /** What the panel renders. */
@@ -230,18 +231,41 @@ function parseSessions(body: unknown): ReadonlyMap<string, BacklogSessionInfo> {
   if (!Array.isArray(list)) return sessions
   for (const entry of list) {
     const record = entry as
-      | { readonly sessionId?: unknown; readonly title?: unknown; readonly running?: unknown }
+      | {
+          readonly sessionId?: unknown
+          readonly title?: unknown
+          readonly running?: unknown
+          readonly workspace?: unknown
+        }
       | undefined
     if (record === undefined || typeof record !== 'object') continue
     const sessionId = typeof record.sessionId === 'string' ? record.sessionId : ''
     if (sessionId === '') continue
+    const workspace = parseWorkspace(record.workspace)
     sessions.set(sessionId, {
       sessionId,
       ...(typeof record.title === 'string' && record.title !== '' ? { title: record.title } : {}),
       running: record.running === true,
+      ...(workspace === undefined ? {} : { workspace }),
     })
   }
   return sessions
+}
+
+/**
+ * Accept only a workspace the panel can group by.
+ *
+ * The id and the path are what grouping and copying use; a workspace without
+ * either cannot be named, so it is dropped rather than shown half-empty.
+ * @param value - the parsed entry.
+ * @returns the workspace, or undefined.
+ */
+function parseWorkspace(value: unknown): BacklogSessionWorkspace | undefined {
+  const record = value as { readonly id?: unknown; readonly title?: unknown; readonly path?: unknown } | undefined
+  if (record === undefined || typeof record !== 'object') return undefined
+  if (typeof record.id !== 'string' || record.id === '') return undefined
+  if (typeof record.path !== 'string') return undefined
+  return { id: record.id, title: typeof record.title === 'string' ? record.title : '', path: record.path }
 }
 
 /**
