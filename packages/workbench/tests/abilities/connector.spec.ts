@@ -10,7 +10,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { TaskContext } from '@free-lzj/dsh-decision'
 import { followupAction, sessionAction } from '../../src/abilities/actions/session.ts'
 import { createDshConnector, normalizeDshAction, toolTrigger } from '../../src/abilities/connector.ts'
@@ -458,6 +458,34 @@ describe('会话端口：探视完成状态', () => {
 })
 
 describe('followup 动作', () => {
+  it('展开提示词模板，并把事件正文中的花括号保留为正文', async () => {
+    const followup = vi.fn(async () => undefined)
+    const context = taskContext({
+      ports: { sessions: { followup } },
+      vars: { subject: 'BUG-123', prompt: '原始正文 {subject}' },
+    })
+    const templated = await followupAction.run(
+      { kind: 'followup', sessionId: 'existing-1', prompt: '处理 {subject}：{prompt}' },
+      context,
+    )
+    expect(templated.ok).toBe(true)
+    expect(followup).toHaveBeenLastCalledWith('existing-1', '处理 BUG-123：原始正文 {subject}', expect.any(Object))
+
+    const fallback = await followupAction.run({ kind: 'followup', sessionId: 'existing-1' }, context)
+    expect(fallback.ok).toBe(true)
+    expect(followup).toHaveBeenLastCalledWith('existing-1', '原始正文 {subject}', expect.any(Object))
+  })
+
+  it('模板展开后没有正文时拒绝投递', async () => {
+    const followup = vi.fn(async () => undefined)
+    const outcome = await followupAction.run(
+      { kind: 'followup', sessionId: 'existing-1', prompt: ' {missing} ' },
+      taskContext({ ports: { sessions: { followup } } }),
+    )
+    expect(outcome).toMatchObject({ ok: false, failure: 'config' })
+    expect(followup).not.toHaveBeenCalled()
+  })
+
   it('投递到已有会话，节点标明是引用', async () => {
     const calls: string[] = []
     const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
