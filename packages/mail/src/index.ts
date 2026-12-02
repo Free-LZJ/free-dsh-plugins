@@ -513,9 +513,22 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       const backfill = cursor === undefined
         || held === 0
         || (held < config.maxListMessages && known > held)
+      // Refilling the visible window must not move an existing processing cursor.
+      if (backfill && cursor !== undefined) {
+        const history = await connection.scan({
+          folder,
+          fromUid: 1,
+          knownUidValidity: cursor.uidValidity,
+          maxMessages: config.maxListMessages,
+        })
+        if (history.uidValidity === cursor.uidValidity) {
+          mergeSnapshot(accountId, history.messages.map(message => message.summary))
+        }
+      }
       const outcome = await connection.scan({
         folder,
-        fromUid: cursor === undefined || backfill ? 1 : cursor.lastUid + 1,
+        fromUid: cursor === undefined ? 1 : cursor.lastUid + 1,
+        incremental: cursor !== undefined,
         knownUidValidity: cursor?.uidValidity ?? 0,
         maxMessages: config.maxListMessages,
         // Re-read what is on screen: an incremental scan never revisits a UID it
@@ -550,7 +563,7 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         ctx.logger.warn(`mail: ${accountId} answered SEARCH with nothing; fell back to a client-side filter`)
       }
 
-      if (!backfill) {
+      if (cursor !== undefined) {
         // 新邮件只有一个去处：工作台的事件流（`$DSH_HOME/dsh-workbench/rules/events/*.yml`，
         // 引擎在工作台那一侧）。没有分支命中的邮件就留在面板里——「什么都不做」是一个
         // 明确的结果，不是一条没走通的路。账号级 trigger 已经去掉：它与事件流重叠，

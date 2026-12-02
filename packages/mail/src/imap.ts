@@ -342,6 +342,8 @@ export interface ScanOptions {
   readonly knownUidValidity: number
   readonly timeoutSeconds: number
   readonly maxMessages: number
+  /** Walk forward from a processed cursor without skipping mail between batches. */
+  readonly incremental?: boolean
   /**
    * UIDs the panel is already showing, whose flags are re-read in the same pass.
    *
@@ -825,22 +827,15 @@ export async function scanFolder(client: ImapClientLike, options: ScanOptions): 
       uids = everything
     }
 
-    // Newest N, not oldest N. When a pass is chasing a mailbox that ran on
-    // without the plugin (a long offline stretch), the interesting half is the
-    // one the user can still see; taking the oldest would walk a 5000-message
-    // backlog 100 messages at a time and hand every one of them to the
-    // trigger on the way. `.slice(-0)` is `slice(0)` — the whole array — so a
-    // zero cap is its own case. A backwards window reads the same way: "the N
-    // closest to what the caller already holds" is exactly the page it asked for.
+    // History windows show the newest page; a processed cursor must advance
+    // through the oldest outstanding UIDs first or the capped tail loses mail.
     const limit = Math.max(0, Math.trunc(options.maxMessages))
     const inWindow = (uid: number): boolean =>
       Number.isSafeInteger(uid) && uid >= from && (before === undefined || uid < before)
-    const batch = limit === 0
-      ? []
-      : [...new Set(uids)]
-        .filter(inWindow)
-        .sort((a, b) => a - b)
-        .slice(-limit)
+    const ordered = [...new Set(uids)].filter(inWindow).sort((a, b) => a - b)
+    const batch = limit === 0 ? [] : options.incremental === true
+      ? ordered.slice(0, limit)
+      : ordered.slice(-limit)
     if (batch.length === 0) {
       return { messages: [], uidValidity, maxUid: unadvanced, searchUnreliable, refreshed, vanished, counters }
     }

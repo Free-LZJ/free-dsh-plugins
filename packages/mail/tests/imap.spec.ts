@@ -512,6 +512,21 @@ describe('scanFolder', () => {
     expect(outcome.messages[0]?.summary.uid).toBe(401)
   })
 
+  it.each([1, 101])('processes every new UID in consecutive capped batches from %s', async (fromUid) => {
+    const mailbox = Array.from({ length: 5 }, (_, index) => fromUid + index)
+    const fake = makeFake({ mailbox, mailboxState: { uidValidity: 9 } })
+    const client = fake.factory({})
+    const processed: number[] = []
+    let next = fromUid
+    for (let pass = 0; pass < 4; pass += 1) {
+      const outcome = await scanFolder(client, scanOptions({ fromUid: next, maxMessages: 2, incremental: true }))
+      processed.push(...outcome.messages.map(message => message.summary.uid))
+      next = outcome.maxUid + 1
+    }
+    expect(processed).toEqual(mailbox)
+    expect(next).toBe(fromUid + 5)
+  })
+
   it('fetches nothing at all when the cap is zero', async () => {
     const fake = makeFake({ mailbox: [1, 2, 3, 4, 5] })
     const outcome = await scanFolder(fake.factory({}), scanOptions({ fromUid: 3, maxMessages: 0 }))
