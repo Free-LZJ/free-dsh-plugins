@@ -24,6 +24,18 @@ import { BacklogSource, type BacklogCommand } from './source.ts'
 import { canOpenSession, openSession } from './navigation.ts'
 import { CLS } from './styles.ts'
 import type { BacklogLocaleKey } from './locales.ts'
+import {
+  BACKLOG_GROUPS,
+  BACKLOG_SORTS,
+  buildGroups,
+  pageStorage,
+  readPrefs,
+  writePrefs,
+  type BacklogGroupBy,
+  type BacklogGroupView,
+  type BacklogSort,
+  type BacklogViewPrefs,
+} from './view.ts'
 
 /** Root-scoped main-panel props this panel reads. */
 export type BacklogPanelProps = PropsRuntime<'main'> & PropsLocale<'panel.backlog'>
@@ -44,6 +56,21 @@ const KIND_TONE: Record<BacklogKind, TagTone> = {
   fix: 'danger',
   followup: 'outline',
   decision: 'warning',
+}
+
+/** The locale key that names each sort. */
+const SORT_LABEL: Record<BacklogSort, BacklogLocaleKey> = {
+  oldest: 'sortOldest',
+  newest: 'sortNewest',
+  updated: 'sortUpdated',
+}
+
+/** The locale key that names each grouping. */
+const GROUP_LABEL: Record<BacklogGroupBy, BacklogLocaleKey> = {
+  none: 'groupNone',
+  workspace: 'groupWorkspace',
+  session: 'groupSession',
+  kind: 'groupKind',
 }
 
 /** Which slice of the document the grid shows. */
@@ -82,6 +109,15 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
   const [sending, setSending] = useState(false)
   const [dispatchError, setDispatchError] = useState<string | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
+  // The order and the grouping are this page's preferences: the Host answers one
+  // canonical order, and a reader who wants a different one changes only their own view.
+  const storage = pageStorage()
+  const [prefs, setPrefs] = useState<BacklogViewPrefs>(() => readPrefs(storage))
+
+  const choosePrefs = useCallback((next: BacklogViewPrefs): void => {
+    setPrefs(next)
+    writePrefs(storage, next)
+  }, [storage])
 
   const run = useCallback(async (command: BacklogCommand): Promise<void> => {
     setBusy(true)
@@ -160,6 +196,7 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
   itemsRef.current = items
   const openCount = items.filter((item) => item.status === 'open').length
   const rows = items.filter((item) => filter === 'all' || (filter === 'open' ? item.status === 'open' : item.status !== 'open'))
+  const groups = buildGroups(rows, prefs, state.sessions)
   const detail = detailId === undefined ? undefined : items.find((item) => item.id === detailId)
   const dispatchItem = dispatchId === undefined ? undefined : items.find((item) => item.id === dispatchId)
 
@@ -178,6 +215,37 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
               onClick={() => { setFilter(entry) }}
             >
               {t(entry === 'open' ? 'filterOpen' : entry === 'closed' ? 'filterClosed' : 'filterAll')}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className={CLS.controls}>
+        <div className={CLS.controlGroup}>
+          <span className={CLS.controlLabel}>{t('sortLabel')}</span>
+          {BACKLOG_SORTS.map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              className={prefs.sort === entry ? `${CLS.tab} ${CLS.tabActive}` : CLS.tab}
+              aria-pressed={prefs.sort === entry}
+              onClick={() => { choosePrefs({ ...prefs, sort: entry }) }}
+            >
+              {t(SORT_LABEL[entry])}
+            </button>
+          ))}
+        </div>
+        <div className={CLS.controlGroup}>
+          <span className={CLS.controlLabel}>{t('groupLabel')}</span>
+          {BACKLOG_GROUPS.map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              className={prefs.group === entry ? `${CLS.tab} ${CLS.tabActive}` : CLS.tab}
+              aria-pressed={prefs.group === entry}
+              onClick={() => { choosePrefs({ ...prefs, group: entry }) }}
+            >
+              {t(GROUP_LABEL[entry])}
             </button>
           ))}
         </div>
@@ -243,21 +311,31 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
         </div>
       ) : null}
 
-      <ul className={CLS.grid}>
-        {rows.map((item) => (
-          <ItemCard
-            key={item.id}
-            item={item}
-            t={t}
-            session={sessionOf(item, state.sessions)}
-            busy={busy}
-            onOpenDetail={() => { setDetailId(item.id) }}
-            onRun={run}
-            onOpenSession={openSessionOf}
-            onDispatch={startDispatch}
-          />
-        ))}
-      </ul>
+      {rows.length === 0 ? null : groups.map((group) => (
+        <div key={group.key} className={CLS.group}>
+          {group.by === 'none' ? null : (
+            <div className={CLS.groupHead}>
+              <span className={CLS.groupTitle}>{groupTitle(group, state.sessions, t)}</span>
+              <span className={CLS.groupCount}>{t('groupCount', { count: group.items.length })}</span>
+            </div>
+          )}
+          <ul className={CLS.grid}>
+            {group.items.map((item) => (
+              <ItemCard
+                key={item.id}
+                item={item}
+                t={t}
+                session={sessionOf(item, state.sessions)}
+                busy={busy}
+                onOpenDetail={() => { setDetailId(item.id) }}
+                onRun={run}
+                onOpenSession={openSessionOf}
+                onDispatch={startDispatch}
+              />
+            ))}
+          </ul>
+        </div>
+      ))}
 
       {detail === undefined ? null : (
         <DetailDialog
@@ -406,6 +484,7 @@ interface DetailDialogProps {
  */
 function DetailDialog({ item, t, session, copied, onCopy, onClose, onOpenSession, onDispatch }: DetailDialogProps): ReactNode {
   const sessionId = item.origin?.sessionId
+  const workspace = session?.workspace
   const origin = item.origin === undefined
     ? undefined
     : t(item.origin.source === 'tool' ? 'fromTool' : item.origin.source === 'panel' ? 'fromPanel' : 'fromApi')
@@ -508,6 +587,15 @@ function DetailDialog({ item, t, session, copied, onCopy, onClose, onOpenSession
           <p className={CLS.text}>{sessionId === undefined ? t('sourceUnknown') : sessionName(sessionId, session, t)}</p>
           {sessionId === undefined ? null : <p className={CLS.sourceNote}>{sessionId}</p>}
           {session?.running === true ? <p className={CLS.sourceNote}>{t('sourceRunning')}</p> : null}
+          {workspace === undefined ? null : (
+            <>
+              <p className={CLS.text}>{t('workspaceLabel')} · {workspace.title === '' ? workspace.path : workspace.title}</p>
+              <button type="button" className={CLS.pathRow} onClick={() => { onCopy(workspace.path) }}>
+                <PathLabel path={workspace.path} />
+                {copied === workspace.path ? <span className={CLS.pathCopied}>{t('copied')}</span> : null}
+              </button>
+            </>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -577,6 +665,29 @@ function shortSessionId(sessionId: string): string {
  */
 function sessionName(sessionId: string, session: BacklogSessionInfo | undefined, t: BacklogPanelProps['t']): string {
   return session?.title ?? `${t('sessionLabel')} ${shortSessionId(sessionId)}`
+}
+
+/**
+ * What one group of rows is called.
+ * @param group - the group, carrying the identity it was built with.
+ * @param sessions - the source sessions, for the workspace a session sits in.
+ * @param t - the panel's translator.
+ * @returns the heading the group draws.
+ */
+function groupTitle(
+  group: BacklogGroupView,
+  sessions: ReadonlyMap<string, BacklogSessionInfo>,
+  t: BacklogPanelProps['t'],
+): string {
+  if (group.by === 'kind') return group.kind === undefined ? '' : t(KIND_LABEL[group.kind])
+  if (group.by === 'session') {
+    const sessionId = group.sessionId
+    return sessionId === undefined ? t('groupNoSession') : sessionName(sessionId, sessions.get(sessionId), t)
+  }
+  const workspace = group.workspace
+  if (workspace === undefined) return t('groupNoWorkspace')
+  // A workspace title can be empty (the Host never invents one); the path is then the one certain name.
+  return workspace.title === '' ? workspace.path : workspace.title
 }
 
 /**

@@ -128,6 +128,16 @@ export interface BacklogDocument {
   readonly items: readonly BacklogItem[]
 }
 
+/** The workspace a session belongs to, named the way the sidebar names it. */
+export interface BacklogSessionWorkspace {
+  /** Stable id; the panel groups by this, not by the title. */
+  readonly id: string
+  /** The title the GUI shows for the workspace; empty when it has none yet. */
+  readonly title: string
+  /** The directory the workspace points at. */
+  readonly path: string
+}
+
 /** What a source session looks like to the panel: read live, never stored. */
 export interface BacklogSessionInfo {
   /** The session's id. */
@@ -136,6 +146,8 @@ export interface BacklogSessionInfo {
   readonly title?: string
   /** Whether an agent is driving a turn right now (a delivery would queue behind it). */
   readonly running: boolean
+  /** The workspace holding the session, when one does. */
+  readonly workspace?: BacklogSessionWorkspace
 }
 
 /** What dispatching one item needs: which item, and what to say. */

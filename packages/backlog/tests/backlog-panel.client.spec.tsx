@@ -19,6 +19,8 @@ import type { BacklogDocument, BacklogItem } from '../src/protocol.ts'
 import { DISPATCH_PATH, ITEM_PATH, MUTATION_HEADER, STATE_PATH } from '../src/protocol.ts'
 import { zh } from '../src/client/locales.ts'
 import { BacklogPanel, type BacklogPanelProps } from '../src/client/BacklogPanel.tsx'
+import { CLS } from '../src/client/styles.ts'
+import { PREFS_STORAGE_KEY } from '../src/client/view.ts'
 
 /** The panel's `t`, with the real strings so the assertions read like the page. */
 const t = ((key: keyof typeof zh, params?: Record<string, unknown>) =>
@@ -49,6 +51,18 @@ function cardOf(title: string): HTMLElement {
   return card
 }
 
+/** The titles of the cards, in the order the page draws them. */
+function cardTitles(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll(`.${CLS.card}`))
+    .map((node) => node.querySelector(`.${CLS.cardTitle}`)?.textContent ?? '')
+}
+
+/** What the page remembered about the reader's choices. */
+function storedPrefs(): Record<string, unknown> {
+  const raw = localStorage.getItem(PREFS_STORAGE_KEY)
+  return raw === null ? {} : JSON.parse(raw) as Record<string, unknown>
+}
+
 describe('BacklogPanel', () => {
   it('works one backlog through a session', async () => {
     let document: BacklogDocument = {
@@ -62,11 +76,24 @@ describe('BacklogPanel', () => {
           origin: { source: 'tool', sessionId: 'sess-1' },
         }),
         item({ id: 'item-2', title: '没有来源的', kind: 'fix' }),
+        item({
+          id: 'item-4',
+          title: '工作区里的卡片',
+          kind: 'verify',
+          createdAt: '2026-03-02T10:00:00.000Z',
+          updatedAt: '2026-03-02T10:00:00.000Z',
+          origin: { source: 'tool', sessionId: 'sess-1' },
+        }),
         item({ id: 'item-3', title: '已经做完的', kind: 'verify', status: 'done', closedAt: '2026-03-02T00:00:00.000Z', closedBy: 'user' }),
       ],
     }
     // 来源会话是读活的服务：这里只描述 title 与是否在跑。
-    const sessions = [{ sessionId: 'sess-1', title: '重做遗留项台账的样式', running: true }]
+    const sessions = [{
+      sessionId: 'sess-1',
+      title: '重做遗留项台账的样式',
+      running: true,
+      workspace: { id: 'ws-1', title: 'free-dsh-plugins', path: 'D:\\open\\free-dsh-plugins' },
+    }]
     let dispatched: { id?: string; message?: string } | undefined
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -79,7 +106,13 @@ describe('BacklogPanel', () => {
       if (command.op === 'add') {
         document = {
           version: 1,
-          items: [item({ id: 'item-9', title: command.title ?? '', origin: { source: 'panel' } }), ...document.items],
+          items: [item({
+            id: 'item-9',
+            title: command.title ?? '',
+            createdAt: '2026-03-05T00:00:00.000Z',
+            updatedAt: '2026-03-05T00:00:00.000Z',
+            origin: { source: 'panel' },
+          }), ...document.items],
         }
       }
       if (command.op === 'close') {
@@ -98,14 +131,15 @@ describe('BacklogPanel', () => {
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
 
-    render(createElement(BacklogPanel, { t } as BacklogPanelProps))
+    localStorage.clear()
+    const { container } = render(createElement(BacklogPanel, { t } as BacklogPanelProps))
 
     // 卡片：标题、类型标签、来源会话、等待天数，以及台账的计数。
     expect(await screen.findByText('删除临时目录')).toBeTruthy()
     expect(screen.getByText('该清理', { selector: 'span' })).toBeTruthy()
-    expect(screen.getByText('2 条未完成')).toBeTruthy()
-    expect(screen.getByText('来源 · 重做遗留项台账的样式')).toBeTruthy()
-    expect(screen.getByText('正在跑')).toBeTruthy()
+    expect(screen.getByText('3 条未完成')).toBeTruthy()
+    expect(screen.getAllByText('来源 · 重做遗留项台账的样式').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('正在跑').length).toBeGreaterThan(0)
     expect(screen.getByText('来源未知')).toBeTruthy()
     expect(screen.getAllByText(/已等 \d+ 天/).length).toBeGreaterThan(0)
 
@@ -160,5 +194,24 @@ describe('BacklogPanel', () => {
     expect(await screen.findByText('已经做完的')).toBeTruthy()
     expect(screen.getAllByText(/完成于 2026-03-0/).length).toBeGreaterThan(0)
     expect(screen.getAllByRole('button', { name: '重开' }).length).toBeGreaterThan(0)
+
+    // 排序：默认「等待最久」，切到「最新创建」后最新的一条排到最前，并记住这个选择。
+    fireEvent.click(screen.getByText('未完成'))
+    expect(await screen.findByText('工作区里的卡片')).toBeTruthy()
+    expect(cardTitles(container)).toEqual(['没有来源的', '工作区里的卡片', '再看一眼日志'])
+    fireEvent.click(screen.getByText('最新创建'))
+    await waitFor(() => expect(cardTitles(container)).toEqual(['再看一眼日志', '工作区里的卡片', '没有来源的']))
+    expect(storedPrefs()).toMatchObject({ sort: 'newest' })
+
+    // 分组：按工作区分成两组，组头写明归哪个工作区；没归属的条目自己一组。
+    fireEvent.click(screen.getByText('按工作区'))
+    expect(await screen.findByText('未归属工作区')).toBeTruthy()
+    expect(screen.getByText('free-dsh-plugins')).toBeTruthy()
+    expect(storedPrefs()).toMatchObject({ group: 'workspace' })
+
+    // 不分组：组头消失，回到一条列表。
+    fireEvent.click(screen.getByText('不分组'))
+    await waitFor(() => expect(screen.queryByText('未归属工作区')).toBeNull())
+    expect(storedPrefs()).toMatchObject({ group: 'none' })
   })
 })

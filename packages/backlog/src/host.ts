@@ -28,8 +28,6 @@ import {
   type EditResult,
 } from './store.ts'
 import {
-  MAX_ITEMS,
-  SCHEMA_VERSION,
   type BacklogAddInput,
   type BacklogCloseInput,
   type BacklogDocument,
@@ -41,6 +39,19 @@ interface Transaction<T> {
   readonly value: T
   /** Omitted when nothing changed on disk (a duplicate, or an unknown id). */
   readonly next?: BacklogDocument
+}
+
+/**
+ * The order every reader sees.
+ *
+ * The panel paints a write's answer as-is and replaces it with the next poll, so
+ * the two must be the same order: if the write answered the stored order and the
+ * poll the reader's, rows visibly jump every time something changes.
+ * @param document - the stored document.
+ * @returns the document in reading order.
+ */
+export function readerOrder(document: BacklogDocument): BacklogDocument {
+  return { version: document.version, items: sortItems(document.items) }
 }
 
 /** The backlog service every entry point of this plugin talks to. */
@@ -79,8 +90,7 @@ export class BacklogHost {
    * @returns the sorted items of the current document.
    */
   async sorted(): Promise<BacklogDocument> {
-    const document = await this.state()
-    return { version: document.version, items: sortItems(document.items) }
+    return readerOrder(await this.state())
   }
 
   /**
@@ -154,9 +164,8 @@ export class BacklogHost {
     const run = this.queue.then(async () => {
       const outcome = compute()
       if (outcome.next === undefined) return outcome.value
-      const capped: BacklogDocument = { version: SCHEMA_VERSION, items: outcome.next.items.slice(0, MAX_ITEMS) }
-      await writeDocument(this.home, capped)
-      this.document = capped
+      await writeDocument(this.home, outcome.next)
+      this.document = outcome.next
       return outcome.value
     })
     // Keep the queue alive after a failed write; the caller still sees the throw.
