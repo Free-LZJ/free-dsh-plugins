@@ -598,6 +598,22 @@ describe('scanFolder', () => {
     expect(outcome.uidValidity).toBe(7)
   })
 
+  it('reads UIDVALIDITY after selecting the requested folder', async () => {
+    const fake = makeFake({ mailbox: [1], mailboxState: { uidValidity: 42n } })
+    const client = fake.factory({})
+    const lock = client.getMailboxLock.bind(client)
+    vi.spyOn(client, 'getMailboxLock').mockImplementation(async (folder) => {
+      if (client.mailbox !== undefined) client.mailbox.uidValidity = folder === 'Archive' ? 7n : 42n
+      return await lock(folder)
+    })
+
+    const outcome = await scanFolder(client, scanOptions({ folder: 'Archive', knownUidValidity: 7 }))
+
+    expect(outcome.uidValidity).toBe(7)
+    expect(outcome.messages[0]?.summary.uidValidity).toBe(7)
+    expect(client.mailbox?.uidValidity).toBe(42n)
+  })
+
   it('asks the server to catch it up before trusting the selected mailbox view', async () => {
     const fake = makeFake({ mailbox: [1, 2], mailboxState: { exists: 2, uidValidity: 9 } })
     await scanFolder(fake.factory({}), scanOptions({ knownUidValidity: 9 }))
