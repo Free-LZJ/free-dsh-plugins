@@ -97,12 +97,29 @@ export interface MailOpsLike {
   >
 }
 
+/**
+ * 一次模型调用的归属。
+ *
+ * 宿主的模型端口本身不知道「这一次是谁让它调的」；工作台把端口包起来记账时，
+ * 靠这个可选入参把 taskId/nodeId 带进去（不给也能调，只是那一行没有归属）。
+ */
+export interface LlmCallMeta {
+  readonly source?: string
+  readonly purpose?: string
+  readonly title?: string
+  readonly taskId?: string
+  readonly flowId?: string
+  readonly nodeId?: string
+  readonly ruleId?: string
+}
+
 /** LLM 端口（`ctx.llm` 的实际形状）。 */
 export interface LlmLike {
   prepareCall(
     route: unknown,
     signal: AbortSignal,
     controls: (current: unknown) => unknown,
+    meta?: LlmCallMeta,
   ): Promise<{
     readonly config: unknown
     stream(input: unknown): AsyncIterable<{ readonly type?: string; readonly text?: string }>
@@ -418,7 +435,13 @@ export function createMailClassify(deps: MailConnectorDeps): ClassifyPlan {
         // 输出预算给足：reasoning 模型会先把预算花在思考上（实测 maxTokens 32 时
         // 32 个 token 全是 reasoning、`finish_reason: length`、正文为空）。答案本身
         // 只有几个字，这里买的是「思考能跑完」。
-        const call = await llm.prepareCall({ ...route, maxTokens: 4096 }, controller.signal, current => current)
+        const call = await llm.prepareCall({ ...route, maxTokens: 4096 }, controller.signal, current => current, {
+          source: 'connector',
+          purpose: 'mail-classify',
+          title: '邮件分类',
+          taskId: context.task.id,
+          nodeId: context.node.id,
+        })
         let answer = ''
         // 收到的块按类型计数：这一层最难查的失败是「调用没报错、但一个 text-delta 都没有」，
         // 那时唯一能区分「预算不够」和「适配器给的是别的类型」的就是这份计数。

@@ -143,9 +143,10 @@ describe('run：交给模型的请求形状', () => {
   }
 
   /** 一个记下请求、回一个标签的模型。 */
-  function fakeLlm(seen: unknown[], answer = 'todo'): () => LlmLike {
+  function fakeLlm(seen: unknown[], answer = 'todo', metas: unknown[] = []): () => LlmLike {
     return () => ({
-      async prepareCall() {
+      async prepareCall(_route: unknown, _signal: AbortSignal, _controls: unknown, meta?: unknown) {
+        metas.push(meta)
         return {
           config: { provider: 'exe', model: 'm' },
           async *stream(input: unknown) {
@@ -159,10 +160,11 @@ describe('run：交给模型的请求形状', () => {
 
   it('messages 的 content 必须是块数组——字符串会被宿主机当成空消息', async () => {
     const seen: unknown[] = []
+    const metas: unknown[] = []
     const node = createMailClassify({
       mail,
       config: () => ({ ...DEFAULT_CONFIG, model: 'exe/deepseek-v4.1-flash-1017' }),
-      llm: fakeLlm(seen),
+      llm: fakeLlm(seen, 'todo', metas),
       log: () => {},
       warn: () => {},
     }).node
@@ -175,6 +177,8 @@ describe('run：交给模型的请求形状', () => {
     expect(input.messages[0]?.content[0]?.text).toContain('todo')
     expect(outcome.label).toBe('todo')
     expect(outcome.ok).toBe(true)
+    // 动作通道的归属：task.id + node.id（这里没有 flowId 这个概念）。
+    expect(metas[0]).toMatchObject({ source: 'connector', purpose: 'mail-classify', taskId: 'task-1', nodeId: 'n1' })
   })
 
   it('模型一个字都没回时，说明里带上收到的块类型', async () => {

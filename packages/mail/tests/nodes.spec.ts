@@ -257,9 +257,11 @@ describe('classify', () => {
 
   it('把 provider/model 拆开交给宿主，而不是整串塞进 model', async () => {
     const routes: unknown[] = []
+    const metas: unknown[] = []
     const llm: LlmLike = {
-      async prepareCall(route: unknown) {
+      async prepareCall(route: unknown, _signal: AbortSignal, _controls: unknown, meta?: unknown) {
         routes.push(route)
+        metas.push(meta)
         return {
           config: {},
           async *stream() {
@@ -277,6 +279,8 @@ describe('classify', () => {
     // 宿主要的是 { provider, model }：整串过去会被解析成 provider: undefined。
     expect(routes[0]).toMatchObject({ provider: 'exe', model: 'deepseek-v4.1-flash-1017' })
     expect((routes[0] as Record<string, unknown>)['model']).not.toContain('/')
+    // 归属随调用一起给：工作台的模型端口靠它记「哪张图的哪个方块」。
+    expect(metas[0]).toMatchObject({ source: 'connector', purpose: 'mail-classify', taskId: 't', flowId: 'f', nodeId: 'c' })
   })
 
   it('模型名没写 provider 时记 config 失败，不把 undefined 交给宿主', async () => {

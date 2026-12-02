@@ -236,7 +236,15 @@ function classifyNode(deps: MailConnectorDeps): FlowNode {
       let answer = ''
       const seen = new Map<string, number>()
       try {
-        const call = await llm.prepareCall({ ...route, maxTokens }, controller.signal, current => current)
+        // 归属随调用一起给：工作台的模型端口靠它把这一行记到「哪张图的哪个方块」。
+        const call = await llm.prepareCall({ ...route, maxTokens }, controller.signal, current => current, {
+          source: 'connector',
+          purpose: 'mail-classify',
+          title: '邮件分类',
+          taskId: context.taskId,
+          flowId: context.flowId,
+          nodeId: spec.id,
+        })
         for await (const chunk of call.stream({
           ...(typeof call.config === 'object' && call.config !== null ? call.config as object : {}),
           // `content` 必须是块数组：给字符串不会报错，只会被当成空消息发出去。
