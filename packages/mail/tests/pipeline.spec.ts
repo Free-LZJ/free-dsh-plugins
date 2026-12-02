@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { TaskEngine } from '@free-lzj/dsh-decision'
 
-import { createMailConnector, MAIL_EVENT, type MailEventPayload, type MailOpsLike } from '../src/connector.ts'
+import { createMailConnector, mailKeyOf, MAIL_EVENT, type MailEventPayload, type MailOpsLike } from '../src/connector.ts'
 import { DEFAULT_CONFIG } from '../src/triage/config.ts'
 
 // 撤销窗口 0：这一组要看的是「链长什么样」，不是「排队 120 秒」。
@@ -78,11 +78,15 @@ describe('一封邮件走完整条链', () => {
       warn: () => undefined,
     }))
     await engine.start()
-    const event = { type: MAIL_EVENT, source: 'mail', dedupeKey: 'mail:qq:INBOX:1', payload: payload() }
+    const event = { type: MAIL_EVENT, source: 'mail', dedupeKey: mailKeyOf(payload()), payload: payload() }
     await engine.emit(event)
     await engine.flush()
     await engine.emit(event)
     expect(engine.view().tasks).toHaveLength(1)
+    const nextGeneration = { ...payload(), uidValidity: 4 }
+    await engine.emit({ ...event, dedupeKey: mailKeyOf(nextGeneration), payload: nextGeneration })
+    await engine.flush()
+    expect(engine.view().tasks).toHaveLength(2)
     engine.stop()
   })
 })

@@ -11,7 +11,7 @@
  *
  * 三件事刻意留在这里，因为它们**只有这里知道**：
  *
- * 1. `dedupeKey` / 任务 `key`：一封邮件的身份是 `账号:目录:uid`。
+ * 1. `dedupeKey` / 任务 `key`：一封邮件的身份是账号、目录、UIDVALIDITY 与 UID。
  * 2. 模板投影：`{subject}` / `{from}` / `{rule}` 这些键是用户在规则里敲的。
  * 3. 提示词：正文是不可信外部内容，交给 agent 前必须带那句声明，而这句话是邮件语境。
  *
@@ -31,6 +31,9 @@ import { builtinConditions, type ClassifyRequest, type ClassifyResult, type Matc
 import { routeOf } from './model-route.ts'
 import { createMailFlowNodes } from './nodes.ts'
 import { MAIL_VOCABULARY } from './triage/config.ts'
+import { mailKeyOf, migrateMailTaskIdentity } from './task-identity.ts'
+
+export { mailKeyOf } from './task-identity.ts'
 
 /** 事件类型名。 */
 export const MAIL_EVENT = 'mail.received'
@@ -254,11 +257,6 @@ export function repoSenderOf(headers: Readonly<Record<string, string | undefined
   const repo = parts[parts.length - 2] ?? ''
   const owner = parts[parts.length - 1] ?? ''
   return repo === '' || owner === '' ? undefined : { repo, owner }
-}
-
-/** 邮件身份：去重键与任务 key 都用它。 */
-export function mailKeyOf(payload: { readonly accountId: string; readonly folder: string; readonly uid: number }): string {
-  return `${MAIL_CONNECTOR_ID}:${payload.accountId}:${payload.folder}:${String(payload.uid)}`
 }
 
 /* ─────────────────────────────── 触发器 ─────────────────────────────── */
@@ -854,6 +852,7 @@ export function createMailConnector(deps: MailConnectorDeps): TaskConnector {
     defaultRules: deps.defaultRules ?? '',
     decisionConfig: deps.config,
     test: async (ref, rules) => await testRule(deps, judge, ref, rules),
+    taskMigrations: [{ id: 'mail-identity-v2', migrate: migrateMailTaskIdentity }],
   }
 }
 

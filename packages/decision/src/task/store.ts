@@ -20,6 +20,7 @@ import { serialWriter } from '../store.ts'
 import { isRecord } from '../config.ts'
 import { migrateTaskRecords, TASK_MIGRATION_VERSION } from './migrate.ts'
 import { createSqliteTaskStore } from './sqlite-store.ts'
+import { writeMigrationBackup } from './task-migrations.ts'
 import type { NodePatch, Task, TaskNodeRecord, TaskPatch } from './record.ts'
 
 /** `tasks.json` 的形状；`version` 就是结构版本。 */
@@ -67,6 +68,8 @@ export interface TaskStore {
   patch(taskId: string, patch: TaskPatch): Promise<Task | undefined>
   /** 一次性导入迁移出来的任务（已存在同 id 的跳过）。 */
   importTasks(tasks: readonly Task[]): Promise<number>
+  /** Back up raw persisted records, then transform current tasks without replacing their ids. */
+  migrate(migrateTask: (task: Task) => Task, backupPath: string): Promise<number>
   /** 按保留策略裁剪并落盘。 */
   trim(options: { readonly limit: number; readonly days: number }, now: Date): Promise<void>
   /** 现在的任务数。 */
@@ -170,6 +173,22 @@ export function createTaskStore(path: string): TaskStore {
       await persist()
       return fresh.length
     },
+    async migrate(migrateTask, backupPath) {
+      let raw: string
+      try {
+        raw = await readFile(path, 'utf8')
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        raw = JSON.stringify({ version: TASK_MIGRATION_VERSION, tasks })
+      }
+      await writeMigrationBackup(backupPath, raw)
+      const next = tasks.map(migrateTask)
+      const changed = next.filter((task, index) => task !== tasks[index]).length
+      tasks = next
+      // Persist even a retried migration whose earlier write failed after updating memory.
+      await persist()
+      return changed
+    },
     async trim({ limit, days }, now) {
       // days: 0 是「不按天数裁」，不是「全部过期」——后者会把历史一次清空。
       const floor = days > 0 ? now.getTime() - days * 24 * 60 * 60 * 1000 : Number.NEGATIVE_INFINITY
@@ -267,6 +286,7 @@ export function forwardingStore(current: () => TaskStore): TaskStore {
     patchNode: (taskId, nodeId, patch) => current().patchNode(taskId, nodeId, patch),
     patch: (taskId, patch) => current().patch(taskId, patch),
     importTasks: tasks => current().importTasks(tasks),
+    migrate: (migrateTask, backupPath) => current().migrate(migrateTask, backupPath),
     trim: (options, now) => current().trim(options, now),
     count: () => current().count(),
   }
