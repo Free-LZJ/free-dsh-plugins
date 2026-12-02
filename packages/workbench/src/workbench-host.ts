@@ -599,8 +599,10 @@ export class WorkbenchHost extends Service {
     const row = ledger.list().find((run) => run.id === id)
     if (row === undefined) return { ok: false, message: '这一行已经不在了' }
     // 隐藏只改台账：会话照跑，侧边栏按 hiddenSessionIds 把它略过。
+    // 「放回来」要连工作区的隐藏标记一起清：只清 hidden 会让工作台专属目录那一行
+    // 仍然挂着 hideWorkspace，侧边栏整块还是不见——用户看到的是按钮点了没用。
     if (op === 'hide' || op === 'show') {
-      ledger.settle(id, { hidden: op === 'hide' })
+      ledger.settle(id, op === 'hide' ? { hidden: true } : { hidden: false, hideWorkspace: false })
       return { ok: true }
     }
     if (row.sessionId === undefined) {

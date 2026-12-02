@@ -44,7 +44,8 @@ import { watchTaskFailures } from './task-failures.ts'
 import { registerRulesRoutes, rulesHome } from './rules/index.ts'
 import { registerAgentTools } from './tools.ts'
 import {
-  runningSessionsOf, titleOfSession, type HarnessAgentsLike, type SessionRecordLike, type SessionTitleReaderLike,
+  canReportActivity, runningSessionsOf, titleOfSession,
+  type HarnessAgentsLike, type SessionRecordLike, type SessionTitleReaderLike,
 } from './workbench/harness-session.ts'
 import { createWorkbenchSessionPort } from './workbench/session-port.ts'
 import { RunLedger } from './runs/ledger.ts'
@@ -91,6 +92,7 @@ type ConfigInput = {
   layout?: WorkbenchLayout
   runsWorkspace?: string
   hideWorkbenchSessions?: boolean
+  hideAgentSessions?: boolean
 }
 
 /**
@@ -105,18 +107,30 @@ export interface Config {
   /** View the home list opens with. */
   layout: WorkbenchLayout
   /**
-   * Where sessions the workbench starts are put on disk.
+   * Workspace the workbench assigns itself: dispatch, mail routing and the like.
    *
-   * Empty means <home>/dsh-workbench/runs: one place for every dispatch, so the
-   * sidebar can keep ignoring them without also hiding the user's own repos.
+   * Sessions an agent opens in a directory of its own belong to that directory's
+   * workspace, not here. Empty means <home>/workbench.
    */
   runsWorkspace: string
-  /**   * Whether sessions the workbench started stay out of the sidebar.
+  /**
+   * Whether sessions the workbench dispatched stay out of the sidebar.
    *
    * On by default: they are visible in the workbench's own execution page, which is
    * where dispatch belongs. Turning it off puts them back in the sidebar list.
+   * Only the sessions the workbench assigns itself (dispatch, mail routing) obey
+   * this switch; a session an agent opens for the user is governed separately by
+   * {@link Config.hideAgentSessions}.
    */
   hideWorkbenchSessions: boolean
+  /**
+   * Whether a session an agent opened through the `open_session` tool stays hidden.
+   *
+   * Off by default, unlike dispatched sessions: an agent opening a session for the
+   * user is an answer to what the user asked for, so it belongs in the sidebar where
+   * the user can find it. Execution rows are recorded either way.
+   */
+  hideAgentSessions: boolean
 }
 
 export const Config = Schema.object({
@@ -128,10 +142,13 @@ export const Config = Schema.object({
     .description('View the home list opens with.'),
   runsWorkspace: Schema.string()
     .default('')
-    .description('Directory workbench-started sessions work in; empty means <DSH_HOME>/dsh-workbench/runs.'),
+    .description('Workspace for sessions the workbench assigns itself (dispatch, mail routing); empty means <DSH_HOME>/workbench. Sessions opened in their own directory attach to that directory instead.'),
   hideWorkbenchSessions: Schema.boolean()
     .default(true)
-    .description('Keep sessions the workbench started out of the sidebar session list.'),
+    .description('Keep sessions the workbench dispatched (dispatch, mail routing) out of the sidebar session list.'),
+  hideAgentSessions: Schema.boolean()
+    .default(false)
+    .description('Keep sessions an agent opened through open_session out of the sidebar session list. Off by default: the user asked for that session.'),
 }) as Schema<ConfigInput, Config>
 
 /**
@@ -161,7 +178,7 @@ export function apply(ctx: Context, config: Config): void {
   const started = decision.start()
   ctx.effect(() => () => { decision.stop() }, 'workbench: stop the rule engine')
   /**
-   * 执行体台账：工作台起的会话、模型调用与 agent 各记一行。
+   * 执行体台账：工作台起的会话与模型调用各记一行。
    *
    * 文件跟工作台其它状态放在一起（$DSH_HOME/dsh-workbench/runs.json），因为它描述的是
    * 「这个工作台干了什么」，而不是某个会话自己的事。
@@ -192,16 +209,63 @@ export function apply(ctx: Context, config: Config): void {
   // 引擎里。装配只做两件事——把会话能力挂给工具，把任务读写给页面。
   host.attachRuns(runs)
   const hiddenWorkbenchSessions = (): boolean => config.hideWorkbenchSessions !== false
-  /** 工作台专属工作区：空的 config 落到 <home>/dsh-workbench/runs。 */
-  const runsRoot = (): string => config.runsWorkspace.trim() === '' ? join(home, STATE_DIR, 'runs') : config.runsWorkspace
-  host.attachSessions(createWorkbenchSessionPort(ctx, (line) => { ctx.logger.warn(line) }, runs, { hidden: hiddenWorkbenchSessions, workspace: runsRoot }))
+  // agent 用 open_session 建会话是「人让它开的」，默认就该在侧边栏里看得见；
+  // 派单/邮件路由那种「工作台自己分配」的会话才默认藏起来。两者共用同一套端
+  // 口，所以隐藏与否只能由各自的入口分别决定。
+  const hiddenAgentSessions = (): boolean => config.hideAgentSessions === true
+  /** 工作台自己分配的那些会话（派单、邮件路由）归这个专属工作区，空的 config 落到 <home>/workbench。 */
+  const workbenchWorkspace = (): string => config.runsWorkspace.trim() === '' ? join(home, 'workbench') : config.runsWorkspace
+  // open_session 指定了目录，会话就归那个目录的工作区——专属工作区只接工作台自己分配的活。
+  host.attachSessions(createWorkbenchSessionPort(ctx, (line) => { ctx.logger.warn(line) }, runs, { hidden: hiddenAgentSessions, workspace: workbenchWorkspace }))
+
+  /**
+   * 执行体对账：台账只在建会话/投话/改名时写过状态，会话自己跑完不会回来落定。
+   *
+   * 每 15 秒问一次宿主「哪些会话还活着」：过期的 running 收成 done/stopped，隐藏集合
+   * 里指向已消失会话的条目顺手清掉——否则侧边栏会为一个早就不存在的会话留个空洞。
+   * `exists` 只在宿主提供会话表时才给：判不了「不在了」就退回按活会话判断，不猜。
+   */
+  const RUNS_RECONCILE_MS = 15_000
+  let reconciling = false
+  let activityWarned = false
+  const reconcileRuns = async (): Promise<void> => {
+    // 上一轮还没问完（宿主卡住时）就跳过：同一份台账不能并发改。
+    if (reconciling) return
+    reconciling = true
+    try {
+      await runs.ready()
+      const agents = ctx.get('agents') as HarnessAgentsLike | undefined
+      // 宿主不能报告「谁在跑」时 active 必须缺省：拿空集去对账会把这些行全判成结束。
+      const active = canReportActivity(agents) ? new Set(runningSessionsOf(agents).map((run) => run.sessionId)) : undefined
+      if (active === undefined && agents !== undefined && !activityWarned) {
+        activityWarned = true
+        ctx.logger.warn('workbench: 宿主的 agent 服务不报告活跃状态，执行体不会自动落定会话行（状态停在「进行中」）')
+      }
+      const table = ctx.get('sessions') as { get?(sessionId: string): unknown } | undefined
+      const get = table?.get
+      runs.reconcile({
+        ...(active === undefined ? {} : { active }),
+        ...(typeof get !== 'function' ? {} : { exists: (sessionId: string) => get.call(table, sessionId) !== undefined }),
+      })
+    } catch (error: unknown) {
+      ctx.logger.warn(`workbench: 执行体对账失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      reconciling = false
+    }
+  }
+  ctx.effect(() => {
+    void reconcileRuns()
+    const timer = setInterval(() => { void reconcileRuns() }, RUNS_RECONCILE_MS)
+    timer.unref()
+    return () => { clearInterval(timer) }
+  }, 'workbench: settle finished runs')
 
   // 内置的 DSH 连接器：建会话 / 投递 / 通知 / 脚本 / MCP / HTTP / 大模型，外加三条会话能力。
   // 它与第三方连接器注册的是同一套接口（`ctx.workbench.tasks`），工作台核心不认识「DSH」
   // 这个词——内置只是「随工作台一起装进来」，不是特例。
   const lookup = { get: (name: string): unknown => ctx.get(name as never) }
   const log = (line: string): void => { ctx.logger.warn(line) }
-  const ports = createDshPorts(lookup, log, runs, { hidden: hiddenWorkbenchSessions, workspace: runsRoot })
+  const ports = createDshPorts(lookup, log, runs, { hidden: hiddenWorkbenchSessions, workspace: workbenchWorkspace })
   ctx.effect(() => decision.register(createDshConnector(lookup, { log, ports, home })), 'workbench: the built-in DSH connector')
   // 等会话能不能醒，靠的是引擎级探针：它同时是连接器那侧「会话跑完了」与判活超时之间的桥梁。
   ctx.effect(() => decision.registerProbe(customWaitProbe(ports)), 'workbench: the built-in wait probe')

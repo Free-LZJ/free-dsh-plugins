@@ -260,12 +260,12 @@ export const WORKBENCH_SERVICE = 'workbench'
 export type RunOp = 'stop' | 'hide' | 'show' | 'archive'
 
 /**
- * 一个执行体的三种形态。
+ * 一个执行体的两种形态。
  *
  * 与 `runs/types.ts` 里的 `RunKind` 是同一条枚举，这里再声明一次是为了让浏览器
  * 半边只依赖 protocol，不必摸到 Host 的台账模块。
  */
-export type RunKindView = 'session' | 'llm' | 'agent'
+export type RunKindView = 'session' | 'llm'
 
 /** 执行体在界面上的一行状态。 */
 export type RunStateView = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'

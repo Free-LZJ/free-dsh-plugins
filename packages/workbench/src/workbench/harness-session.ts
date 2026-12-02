@@ -133,6 +133,22 @@ function summarize(text: string): string {
 }
 
 /**
+ * Whether the host can answer "which session is driving a turn right now".
+ *
+ * Having `list()` is not enough: only `isActive()` on a live agent separates
+ * "nobody is running" from "this deployment cannot say". With a service that
+ * never reported activity, treating the empty result as fact would settle every
+ * session row as finished — including sessions that are running right now — so
+ * the caller asks this first and keeps `active` unknown when it answers false.
+ * @param agents - the agents service, when composed.
+ * @returns true when at least one live agent exposes `isActive`.
+ */
+export function canReportActivity(agents: HarnessAgentsLike | undefined): boolean {
+  if (agents?.list === undefined) return false
+  return agents.list().some(agent => typeof agent.isActive === 'function')
+}
+
+/**
  * Which sessions are driving a turn right now.
  *
  * Read off the live agents rather than the persisted sessions: "running" means an

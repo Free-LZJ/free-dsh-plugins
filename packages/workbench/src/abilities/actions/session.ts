@@ -7,8 +7,8 @@
  *
  * 两条硬约束（沿用内核的判断，这里只是不允许绕过）：
  *
- * 1. **顺序不能换**：建会话 → 登记工作区 → 改名 → 投递。投递一进去，这一轮就已经
- *    按当时的权限在跑了。
+ * 1. **顺序不能换**：建会话（归属随建会话一并定下）→ 改名 → 投递。投递一进去，
+ *    这一轮就已经按当时的权限在跑了。
  * 2. **会话永不回滚**。建出来就可能已经干了活，失败只如实报告并带回 id。
  *
  * `scope` 是「两类会话」的落点：`workspace`（默认）出现在侧边栏工作区，见
@@ -82,10 +82,14 @@ function truncateUtf8(text: string, limit: number): string {
   return `${cut}…`
 }
 
-/** 解析工作目录：模板先查缺值，再填。 */
+/**
+ * 解析工作目录：模板先查缺值，再填；两者都没写时落到工作台专属工作区。
+ * @param defaultPath - 专属工作区目录，派单这类工作台自己分配的活用它。
+ */
 export function resolveWorkspace(
   spec: { readonly workspace?: string; readonly workspacePath?: string; readonly workspaceTemplate?: string },
   vars: Readonly<Record<string, string>>,
+  defaultPath?: string,
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly outcome: ActionOutcome } {
   if (spec.workspaceTemplate !== undefined) {
     // 缺值要在填之前查：`fillTemplate` 把未知占位符填成空串，填完再看什么都看不出来，
@@ -100,6 +104,8 @@ export function resolveWorkspace(
   }
   const fixed = spec.workspace ?? spec.workspacePath
   if (fixed === undefined || fixed.trim() === '') {
+    const fallback = defaultPath?.trim()
+    if (fallback !== undefined && fallback !== '') return { ok: true, path: fallback }
     return { ok: false, outcome: failure('session 动作缺少 workspace：新建会话必须写明目录', 'config') }
   }
   return { ok: true, path: fixed.trim() }
@@ -158,7 +164,7 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
       }
     }
     const ports = portsOf(context)
-    const workspace = resolveWorkspace(spec, context.vars)
+    const workspace = resolveWorkspace(spec, context.vars, ports.defaultWorkspace?.())
     if (!workspace.ok) return workspace.outcome
     const prompt = await resolvePrompt(spec, context)
     if (!prompt.ok) return prompt.outcome

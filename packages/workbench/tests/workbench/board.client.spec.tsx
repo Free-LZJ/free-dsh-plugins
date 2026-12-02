@@ -14,8 +14,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it } from 'vitest'
 import { zh, type Translate } from '../../src/client/locales.ts'
 import {
-  BoardView, buildTasks, dimensionLabel, groupArchived, kindLabel, remedyOf, zoneOf,
-  type BoardFace,
+  BoardPage, BoardView, buildTasks, dimensionLabel, groupArchived, kindLabel, remedyOf, zoneOf,
+  type BoardFace, type BoardSource,
 } from '../../src/client/workbench/board.tsx'
 import type { FailureKind, Handling, RunPhase, Task, TaskNodeRecord, TaskProgress } from '../../src/protocol.ts'
 
@@ -130,10 +130,15 @@ function task(input: {
   }
 }
 
+/** 一份什么也不变的快照：用例不关心订阅时用它。 */
+function still(tasks: readonly Task[] = []): BoardFace['source'] {
+  return { getSnapshot: () => tasks, subscribe: () => () => {} }
+}
+
 /** A face whose only job is to answer what the view asks while rendering. */
 function face(overrides: Partial<BoardFace> = {}): BoardFace {
   return {
-    tasks: () => [],
+    source: still(),
     markSeen: async () => ({ ok: true }),
     snooze: async () => ({ ok: true }),
     close: async () => ({ ok: true }),
@@ -325,26 +330,51 @@ describe('看板画出来', () => {
       updatedAt: at,
       actions: [{ kind: 'markRead', ok: true, detail: '已标记为已读' }],
     })
-    const board = face({ tasks: () => [one] })
-    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }} />)
+    const board = face({ source: still([one]) })
+    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
     fireEvent.click(screen.getByLabelText('PROJ-1 崩了'))
     await waitFor(() => { expect(screen.getByText('已标记为已读')).toBeTruthy() })
   })
 
-  it('收起之后立刻重读，不等下一次轮询', async () => {
-    let reloaded = 0
-    let closed: string[] = []
+  /**
+   * 修 bug 的回归：点一下「收起」，看板必须当场换座。
+   *
+   * 旧实现是「写成功的回调里立刻重读一次 + 看板自己每五秒轮询一次」。那次重读跑在
+   * Host 写回之前，读到的还是旧快照；真正变样要等下一轮轮询，于是点下去要愣 0–5 秒
+   * （就是用户说的「点了要等好几秒」）。这里用一份可推送的快照钉住新契约：写成功后
+   * Host 发布新快照，订阅一响就重画——一个定时器都不必推进。
+   */
+  it('收起之后当场换座，不等下一次轮询', async () => {
+    const closed: string[] = []
+    const parked: Handling = { kind: 'closed', at: AT, by: 'human' }
     const one = task({ id: 't1', status: 'failed', failure: 'transient' })
+    let snapshot: readonly Task[] = [one]
+    const listeners = new Set<() => void>()
+    const source: BoardSource = {
+      getSnapshot: () => snapshot,
+      subscribe: (notify) => {
+        listeners.add(notify)
+        return () => { listeners.delete(notify) }
+      },
+    }
     const board = face({
-      tasks: () => [one],
-      close: async (taskId: string) => { closed = [...closed, taskId]; return { ok: true } },
+      source,
+      close: async (taskId: string) => {
+        closed.push(taskId)
+        // Host 的回执：写成功之后发布新快照，这正是 link.refresh 做的事。
+        snapshot = snapshot.map(item => (item.id === taskId ? { ...item, handling: parked } : item))
+        for (const notify of [...listeners]) notify()
+        return { ok: true }
+      },
     })
-    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], Date.now(), t), loaded: true, error: '' }} reload={() => { reloaded += 1 }} />)
-    fireEvent.click(screen.getByLabelText('PROJ-1 崩了'))
+    render(<BoardPage face={board} t={t} />)
+    expect(screen.getByLabelText('PROJ-1 崩了')).toBeTruthy()
     // 卡片上和详情里各有一个「收起」，点哪个都是同一个动作。
     fireEvent.click((await screen.findAllByText('收起'))[0] as HTMLElement)
     await waitFor(() => { expect(closed).toEqual(['t1']) })
-    expect(reloaded).toBeGreaterThan(0)
+    // 收起的卡进了「已收」（默认折叠），所以「要我处理」里那张卡必须已经不见了。
+    // 旧实现要等五秒轮询，waitFor 默认只等一秒，会红在这里。
+    await waitFor(() => { expect(screen.queryByLabelText('PROJ-1 崩了')).toBeNull() })
   })
 
   it('卡片上有会话时就地给一个「打开会话」，点了交给 face.openSession', async () => {
@@ -358,11 +388,11 @@ describe('看板画出来', () => {
       actions: [{ kind: 'session', ok: true, detail: '开了会话', sessionId: 'session-abc' }],
     })
     const board = face({
-      tasks: () => [one],
+      source: still([one]),
       canOpenSession: () => true,
       openSession: (id: string) => { opened.push(id); return { ok: true } },
     })
-    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }} />)
+    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
     fireEvent.click(await screen.findByRole('button', { name: '打开会话' }))
     expect(opened).toEqual(['session-abc'])
   })
@@ -376,8 +406,8 @@ describe('看板画出来', () => {
       updatedAt: at,
       actions: [{ kind: 'session', ok: true, detail: '开了会话', sessionId: 'session-abc' }],
     })
-    const board = face({ tasks: () => [one], canOpenSession: () => false })
-    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }} />)
+    const board = face({ source: still([one]), canOpenSession: () => false })
+    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
     expect(screen.queryByRole('button', { name: '打开会话' })).toBeNull()
   })
 
@@ -392,7 +422,7 @@ describe('看板画出来', () => {
       status: 'running',
       progress: { done: [], satisfied: [], ready: ['call-jira'], running: ['route'], suspends: 0 },
     })
-    render(<BoardView face={face()} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }} />)
+    render(<BoardView face={face()} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
     // 「在途」列的说明文字也叫「在途」，所以按 class 找链路里的标记。
     await waitFor(() => { expect(document.querySelectorAll('.dshc-chain-mark').length).toBe(2) })
     const marks = Array.from(document.querySelectorAll('.dshc-chain-mark'), el => el.textContent)
@@ -414,20 +444,21 @@ describe('看板画出来', () => {
         { id: 'n2', kind: 'end', at: later, ok: true, detail: '结束' },
       ],
     })
-    render(<BoardView face={face()} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }} />)
+    render(<BoardView face={face()} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
     fireEvent.click(screen.getByLabelText('PROJ-1 崩了'))
     await waitFor(() => { expect(screen.getByText('耗时 2.0s')).toBeTruthy() })
     expect(document.querySelector('.dshc-chain-data')?.textContent).toContain('"status": 200')
   })
 
   it('没有任务时只说一句话，不画三个空框', () => {
-    render(<BoardView face={face()} t={t} data={{ tasks: [], loaded: true, error: '' }} />)
+    render(<BoardView face={face()} t={t} data={{ tasks: [], loaded: true }} />)
     expect(screen.queryAllByRole('button')).toHaveLength(0)
   })
 
-  it('引擎读不到时说清是没数据，而不是空看板', () => {
-    render(<BoardView face={face()} t={t} data={{ tasks: [], loaded: true, error: '看板读不到' }} />)
-    expect(screen.getByText('看板读不到')).toBeTruthy()
+  it('快照还没到手时说在等，而不是空看板', () => {
+    render(<BoardView face={face()} t={t} data={{ tasks: [], loaded: false }} />)
+    expect(screen.getByText(t('boardLoading'))).toBeTruthy()
+    expect(screen.queryByText(t('boardEmpty'))).toBeNull()
   })
 })
 
@@ -447,7 +478,7 @@ describe('复制任务 ID', () => {
     const now = Date.now()
     const at = new Date(now).toISOString()
     const one = task({ id: 'tsk-42', at, updatedAt: at })
-    render(<BoardView face={face()} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }} />)
+    render(<BoardView face={face()} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
     fireEvent.click(screen.getByRole('button', { name: t('copyTaskId') }))
     await waitFor(() => { expect(written).toEqual(['tsk-42']) })
     expect(await screen.findByText(t('copyTaskIdDone'))).toBeTruthy()

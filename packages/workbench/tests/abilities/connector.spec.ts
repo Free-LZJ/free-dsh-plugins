@@ -28,8 +28,8 @@ function contextOf(services: Map<string, unknown>): never {
 /** 一个记账的会话服务。 */
 function controller(calls: string[]): Map<string, unknown> {
   return new Map([['sessionController', {
-    async create(request: { cwd: string; prompt?: string }) {
-      calls.push(`create:${request.cwd}`)
+    async create(request: { cwd?: string; workspaceId?: string; agentPreset?: string; prompt?: string }) {
+      calls.push(`create:${request.workspaceId ?? request.cwd ?? ''}`)
       if (typeof request.prompt === 'string') calls.push(`prompt:${request.prompt}`)
       return { sessionId: 'session-1' }
     },
@@ -53,6 +53,7 @@ function controller(calls: string[]): Map<string, unknown> {
 /** 一个记账的工作区表。 */
 function registry(calls: string[], existing: boolean): Map<string, unknown> {
   const workspace = {
+    id: 'ws-1',
     title: 'existing',
     async attachSession(sessionId: string) {
       calls.push(`attach:${sessionId}`)
@@ -130,7 +131,7 @@ describe('会话端口：工作区登记', () => {
   it('没有工作区表时安静跳过', async () => {
     const calls: string[] = []
     const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
-    await expect(port.attachSession('/tmp/none', 'session-3')).resolves.toBeUndefined()
+    await expect(port.attachSession(mkdtempSync(join(tmpdir(), 'dsh-session-')), 'session-3')).resolves.toBeUndefined()
   })
 
   it('工作区登记失败只记日志，不把动作搞崩', async () => {
@@ -140,8 +141,26 @@ describe('会话端口：工作区登记', () => {
       async create() { throw new Error('目录不存在') },
     }]])
     const port = createDshSessionPort(contextOf(services), line => { lines.push(line) })
-    await expect(port.attachSession('/tmp/none', 'session-4')).resolves.toBeUndefined()
+    const missing = join(mkdtempSync(join(tmpdir(), 'dsh-session-')), 'gone')
+    await expect(port.attachSession(missing, 'session-4')).resolves.toBeUndefined()
     expect(lines.join('\n')).toContain('没能登记到工作区')
+  })
+
+  it('派单没写目录时落到工作台专属工作区', async () => {
+    const calls: string[] = []
+    const home = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const services = controller(calls)
+    for (const [name, service] of registry(calls, false)) services.set(name, service)
+    const port = createDshSessionPort(contextOf(services), () => undefined, undefined, { workspace: () => home })
+    const outcome = await sessionAction.run(
+      { kind: 'session' },
+      taskContext({ ports: { sessions: port, defaultWorkspace: () => home }, vars: { prompt: '干活' } }),
+    )
+    expect(outcome).toMatchObject({ ok: true, sessionId: 'session-1' })
+    // 先按专属工作区取/建，再用 workspaceId 建会话：平台建完即登记，不做事后挂。
+    expect(calls).toContain(`workspace:${home}`)
+    expect(calls).toContain('create:ws-1')
+    expect(calls).not.toContain('attach:session-1')
   })
 
   it('没有会话服务时如实失败', async () => {
@@ -163,8 +182,10 @@ describe('session 动作', () => {
     )
     expect(outcome).toMatchObject({ ok: true, sessionId: 'session-1' })
     expect(outcome.data).toMatchObject({ scope: 'workspace', mode: 'create' })
-    expect(calls).toContain(`create:${cwd}`)
-    expect(calls).toContain('attach:session-1')
+    // 归属随建会话一并定下：用 workspaceId 建，不再事后 attach。
+    expect(calls).toContain(`resolve:${cwd}`)
+    expect(calls).toContain('create:ws-1')
+    expect(calls).not.toContain('attach:session-1')
   })
 
   it('缺 workspace 是配置错，不建会话', async () => {

@@ -1,15 +1,15 @@
 /**
  * 工作台自己发起的一次执行，作为可查看、可管理的一行。
  *
- * 会话只是其中一种：一封邮件触发的分类调用（llm）、按预设跑起来的一个 agent，
- * 与派单会话一样都是「工作台让它跑起来的东西」。三者共用一行记录，因为它们
- * 在界面上的位置、状态与可做的动作是同一套：打开、停止、归档。
+ * 会话只是其中一种：一封邮件触发的分类调用（llm）与派单会话一样都是「工作台
+ * 让它跑起来的东西」。两者共用一行记录，因为它们在界面上的位置、状态与可做的
+ * 动作是同一套：打开、停止、归档。
  *
  * @module @free-lzj/dsh-workbench/runs/types
  */
 
-/** 执行体的三种形态。 */
-export type RunKind = 'session' | 'llm' | 'agent'
+/** 执行体的两种形态。 */
+export type RunKind = 'session' | 'llm'
 
 /** 一行执行体当下的状态。 */
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
@@ -37,7 +37,7 @@ export interface RunOrigin {
 export interface RunRecord {
   readonly id: string
   readonly kind: RunKind
-  /** 行标题：会话标题、调用用途或 agent 名。 */
+  /** 行标题：会话标题或调用用途。 */
   readonly title: string
   readonly state: RunState
   /** 开始时间（ISO）。 */
@@ -56,8 +56,10 @@ export interface RunRecord {
   readonly detail?: string
   /** 失败原因；有它时列表层必须能看见。 */
   readonly failure?: string
-  /** 是否由工作台隐藏（不进侧边栏）。 */
+  /** 是否由工作台隐藏（不进侧边栏）；权威在 runs-hidden.json，这里只是快照。 */
   readonly hidden?: boolean
+  /** 该工作区是否属于工作台专属根；只有它为真时整块工作区才随行隐藏。 */
+  readonly hideWorkspace?: boolean
   readonly origin: RunOrigin
 }
 
@@ -67,5 +69,33 @@ export interface RunsFile {
   readonly runs: readonly RunRecord[]
 }
 
-/** 台账保留的最大行数；超出按开始时间淘汰最旧的。 */
+/** 台账保留的最大行数；超出按开始时间淘汰最旧的已落定行，活跃行不受淘汰。 */
 export const RUNS_LIMIT = 500
+
+/** 一行刚发起时调用方提供的部分。 */
+export interface RunStart {
+  readonly kind: RunKind
+  readonly title: string
+  /** 缺省 running。 */
+  readonly state?: RunState
+  readonly sessionId?: string
+  readonly workspace?: string
+  readonly cwd?: string
+  readonly model?: string
+  readonly detail?: string
+  readonly hidden?: boolean
+  readonly hideWorkspace?: boolean
+  readonly origin: RunOrigin
+}
+
+/** 对已有行的改动；只有给出的字段会变。 */
+export interface RunPatch {
+  readonly state?: RunState
+  readonly title?: string
+  readonly detail?: string
+  readonly failure?: string
+  readonly sessionId?: string
+  readonly workspace?: string
+  readonly hidden?: boolean
+  readonly hideWorkspace?: boolean
+}

@@ -2,9 +2,9 @@
 /**
  * 执行体页：一张卡片是一个执行体，按归属分组，失败在列表层就能看见。
  *
- * 这一页存在的理由是「会话只是其中一种」。所以回归点都落在**混合**上：一次派单会话、
- * 一次模型调用、一个预设 agent 同时在一屏里，各自带自己的归属与状态；筛选不会把它们
- * 混成一个桶；失败原因不用点开就能看到。
+ * 这一页存在的理由是「会话只是其中一种」。所以回归点都落在**混合**上：一次派单会话与
+ * 一次模型调用同时在一屏里，各自带自己的归属与状态；筛选不会把它们混成一个桶；失败
+ * 原因不用点开就能看到。
  *
  * @module @free-lzj/dsh-workbench/tests/runs-page
  */
@@ -41,7 +41,7 @@ function run(overrides: Partial<RunRecord> & Pick<RunRecord, 'id' | 'kind' | 'st
   }
 }
 
-/** 三行混合台账：同一个任务下的会话与模型调用，再加一个无归属的 agent。 */
+/** 三行混合台账：同一个任务下的会话与模型调用，再加一次无归属的模型调用。 */
 function ledger(): RunRecord[] {
   return [
     run({
@@ -67,13 +67,13 @@ function ledger(): RunRecord[] {
       origin: { source: 'mail', taskId: 'task-1', nodeId: 'classify' },
     }),
     run({
-      id: 'r-agent',
-      kind: 'agent',
+      id: 'r-llm-2',
+      kind: 'llm',
       state: 'done',
       title: '早报',
       at: ago(20),
       updatedAt: ago(15),
-      sessionId: 'session-2',
+      model: 'deepseek-chat',
       origin: { source: 'schedule' },
     }),
   ]
@@ -106,14 +106,14 @@ function mount(rows: readonly RunRecord[], actOnRun?: (id: string, op: RunOp) =>
 afterEach(cleanup)
 
 describe('执行体页', () => {
-  it('一屏里分清会话、模型调用和 agent', () => {
+  it('一屏里分清会话与模型调用', () => {
     mount(ledger())
     expect(screen.getByText('派单会话')).toBeDefined()
     expect(screen.getByText('邮件分诊')).toBeDefined()
     expect(screen.getByText('早报')).toBeDefined()
-    // 类别标签各自出现一次，不合并成「会话」。
+    // 类别标签各自出现，不合并成「会话」；模型调用是独立类别而不是会话的子类。
     expect(screen.getAllByText('模型调用').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Agent').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('会话').length).toBeGreaterThan(0)
   })
 
   it('按归属分组，而不是一整列排下来', () => {
@@ -146,8 +146,8 @@ describe('执行体页', () => {
     mount(ledger())
     fireEvent.click(screen.getByRole('tab', { name: '模型调用' }))
     expect(screen.getByText('邮件分诊')).toBeDefined()
+    expect(screen.getByText('早报')).toBeDefined()
     expect(screen.queryByText('派单会话')).toBeNull()
-    expect(screen.queryByText('早报')).toBeNull()
   })
 
   it('时间窗过滤掉昨天的行', () => {
