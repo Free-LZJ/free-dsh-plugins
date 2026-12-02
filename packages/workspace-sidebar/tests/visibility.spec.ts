@@ -74,6 +74,50 @@ describe('工作台给出的隐藏集合', () => {
     stop()
   })
 
+  it('工作台卸载返回 404 时清空旧隐藏集合，重新加载后继续跟随', async () => {
+    vi.useFakeTimers()
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ hiddenSessionIds: ['s1'], hiddenWorkspaceIds: ['w1'] })))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ hiddenSessionIds: ['s2'], hiddenWorkspaceIds: ['w2'] })))
+    const source = new WorkbenchHiddenSource({ fetch, openStream: () => undefined })
+    const listener = vi.fn()
+    const stop = source.subscribe(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect([...source.getSnapshot().sessions]).toEqual(['s1'])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(source.getSnapshot().sessions.size).toBe(0)
+      expect(source.getSnapshot().workspaces.size).toBe(0)
+      expect(listener).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect([...source.getSnapshot().sessions]).toEqual(['s2'])
+      expect([...source.getSnapshot().workspaces]).toEqual(['w2'])
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('网络故障与服务端错误保留已有隐藏集合', async () => {
+    vi.useFakeTimers()
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ hiddenSessionIds: ['s1'], hiddenWorkspaceIds: ['w1'] })))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+    const source = new WorkbenchHiddenSource({ fetch, openStream: () => undefined })
+    const stop = source.subscribe(() => {})
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      const snapshot = source.getSnapshot()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(source.getSnapshot()).toBe(snapshot)
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('不把非字符串或空串当成要藏的东西', async () => {
     const { fetch } = stubFetch({ hiddenSessionIds: ['s1', 7, '', null], hiddenWorkspaceIds: 'nope' })
     const source = new WorkbenchHiddenSource({ fetch })
