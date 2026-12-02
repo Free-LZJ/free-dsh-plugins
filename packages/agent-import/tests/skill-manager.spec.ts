@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildSkillCatalog, type SkillCatalog, type SkillReport } from '../src/skill-catalog.ts'
 import { importSkill, removeSkill, skillStatePathFor, syncSkills } from '../src/skill-import.ts'
-import { createSkillLink, readLinkTarget } from '../src/skill-links.ts'
+import { createSkillLink, readEntryKind, readLinkTarget } from '../src/skill-links.ts'
 import { resolveSkillRoots, type ResolvedSkillRoot } from '../src/skill-roots.ts'
 import { readSkillState, writeSkillState } from '../src/skill-state.ts'
 
@@ -122,6 +122,31 @@ describe('buildSkillCatalog', () => {
 })
 
 describe('syncSkills', () => {
+  it.each(['automatic', 'manual'] as const)('keeps a flat skill discoverable after %s import and removes only its link', async mode => {
+    const home = await tempHome()
+    const source = join(home, '.codex', 'skills', 'flat.md')
+    await mkdir(join(home, '.codex', 'skills'), { recursive: true })
+    await writeFile(source, '---\nname: flat\ndescription: Flat skill.\n---\n\nFlat body.\n')
+    const roots = rootsFor(home)
+    const outcome = mode === 'automatic'
+      ? await syncSkills(roots, OPTIONS)
+      : await importSkill(roots, OPTIONS, { name: 'flat' })
+    if (outcome.skipped.some(skip => skip.reason === 'unsupported')) {
+      expect(process.platform).toBe('win32')
+      expect(outcome.imported).toEqual([])
+      return
+    }
+    expect(outcome.imported).toEqual(['flat'])
+    const installed = row(await buildSkillCatalog(roots, OPTIONS), 'flat')
+    expect(installed.state).toBe('linked')
+    expect(installed.installedPath).toBe(join(home, '.dsh', 'skills', 'flat.md'))
+    expect(await readFile(installed.installedPath as string, 'utf8')).toContain('Flat body.')
+    expect((await syncSkills(roots, OPTIONS)).skipped).toEqual([{ name: 'flat', reason: 'already-installed' }])
+    expect((await removeSkill(roots, OPTIONS, 'flat')).removed).toEqual(['flat'])
+    expect(await readEntryKind(installed.installedPath as string)).toBeUndefined()
+    expect(await readFile(source, 'utf8')).toContain('Flat body.')
+  })
+
   it('links the winner of each name and leaves the sources alone', async () => {
     const home = await tempHome()
     const codexSkill = await writeSkill(join(home, '.codex', 'skills'), 'alpha')

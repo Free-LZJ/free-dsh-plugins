@@ -252,7 +252,7 @@ async function install(
     // Created only when the first import needs it, so a user who never imports
     // keeps a home directory dsh never wrote to.
     await mkdir(root.path, { recursive: true })
-    await createSkillLink(candidate.path, join(root.path, skill.name), kind)
+    await createSkillLink(candidate.path, join(root.path, kind === 'file' ? `${skill.name}.md` : skill.name), kind)
     return {}
   } catch (error: unknown) {
     if (error instanceof SkillLinkError && error.code === 'occupied') return { skip: { reason: 'occupied' } }
