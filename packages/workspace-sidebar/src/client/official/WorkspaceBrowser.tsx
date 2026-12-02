@@ -1515,7 +1515,7 @@ export function WorkspaceBrowser({
           side="right"
           onPick={(workspaceId) => {
             closeAddWorkspace()
-            startSession(workspaceId, { clearPreviousDraft: false })
+            startSession(workspaceId)
           }}
           onClose={() => { closeAddWorkspace() }}
         />
