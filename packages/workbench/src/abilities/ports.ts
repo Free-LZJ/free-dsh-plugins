@@ -10,58 +10,12 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { RunLedger } from '../runs/ledger.ts'
-import { titleFromPath } from '../runs/describe.ts'
+import type { RunPatch } from '../runs/types.ts'
+import { blocksText, type SessionSurfaceEventLike } from '../workbench/session-message.ts'
+import { createSessionOps, type ControllerAgentLike, type SessionProbe } from '../workbench/session-ops.ts'
 import type { ActionOutcome, ActionSpecLike, FailureKind, SessionPort, TaskConnector, TaskContext } from '@free-lzj/dsh-decision'
-
-/** 会话服务里本插件用得到的那部分。 */
-export interface SessionControllerLike {
-  create(request: { readonly cwd: string; readonly agentPreset?: string }): Promise<{ readonly sessionId: string }>
-  resolveAgent(sessionId: string): Promise<{ readonly agent: AgentLike } | { readonly error: unknown }>
-  rename?(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>
-  archive?(sessionId: string): Promise<unknown>
-}
-
-/** 一个活着的 agent；`session` 用来改名，`followup` 用来投话。 */
-export interface AgentLike {
-  readonly session?: {
-    readonly id?: string
-    append?(type: string, data: unknown): unknown
-  }
-  /**
-   * 宿主报的活状态：`running` 是正在跑一轮，`idle` 是没人在驱动它。
-   *
-   * 旧宿主没有这个字段，所以是可选的——没有它就只能按时间宽限判断（见 `probe`）。
-   */
-  readonly status?: 'idle' | 'running'
-  /** 等这个 agent 彻底静下来；宿主有就给，探针不阻塞地用它。 */
-  whenIdle?(): Promise<void>
-  followup(message: unknown): unknown
-  /**
-   * 往最近一步插一句话（宿主 `Agent.steer`）。
-   *
-   * 与 `followup` 的区别就是这个能力存在的理由：`followup` 要等这一轮跑完才轮到它，
-   * 而 `steer` 在当前步之前就把话递进去，正在跑偏的会话能当场改道。
-   * 旧宿主没有这个方法，调用方要退化成 `followup`。
-   */
-  steer?(message: unknown): unknown
-}
-
-/** 工作区表：本插件只用到「按路径取/建」与「挂会话」。 */
-export interface WorkspaceRegistryLike {
-  create(path: string, title?: string): Promise<WorkspaceLike>
-  resolveByPath(path: string): Promise<WorkspaceLike | undefined>
-}
-
-/** 一个工作区。 */
-export interface WorkspaceLike {
-  /** Host 给的工作区 id；旧实现没有这个字段时只是账上少一个 id。 */
-  readonly workspaceId?: string
-  readonly title?: string
-  attachSession(sessionId: string): Promise<void>
-}
 
 /** 子进程能力。 */
 export interface SubprocessLike {
@@ -154,12 +108,43 @@ export interface ConsoleLike {
   }): Promise<unknown>
 }
 
+/**
+ * 一次模型调用的归属。
+ *
+ * 只有调用点知道「这一下是谁让它调的」——端口层拿不到任务上下文，所以归属必须由
+ * 调用方随调用一起给出；没给时不算错，只是那一行会落在「工作台直接发起」里。
+ */
+export interface LlmCallMeta {
+  /** 发起方；缺省按连接器算。 */
+  readonly source?: string
+  /** 用途（例如 `mail-classify`），也用作缺省标题。 */
+  readonly purpose?: string
+  /** 覆盖行标题。 */
+  readonly title?: string
+  /** 归属任务。 */
+  readonly taskId?: string
+  /** 所属的图（事件流/子工作流）。 */
+  readonly flowId?: string
+  /** 图上的节点。 */
+  readonly nodeId?: string
+  /** 命中的规则。 */
+  readonly ruleId?: string
+}
+
 /** LLM 端口：宿主 `ctx.llm` 的实际形状（`prepareCall → stream` 的 text-delta）。 */
 export interface LlmLike {
+  /**
+   * 准备一次调用。
+   * @param route - 路由对象（`{ provider, model }` 等）。
+   * @param signal - 取消信号。
+   * @param controls - 宿主回调。
+   * @param meta - 归属；给了才记账（包装层据此写执行体台账）。
+   */
   prepareCall(
     route: unknown,
     signal: AbortSignal,
     controls: (current: unknown) => unknown,
+    meta?: LlmCallMeta,
   ): Promise<{
     readonly config: unknown
     stream(input: unknown): AsyncIterable<{ readonly type?: string; readonly text?: string }>
@@ -176,89 +161,7 @@ export interface SessionQueryLike {
   readSurface(sessionId: string): Promise<{ readonly events: readonly SessionSurfaceEventLike[] }>
 }
 
-/** 会话表层事件：只用得到类型判别与载荷。 */
-export interface SessionSurfaceEventLike {
-  readonly type?: string
-  readonly data?: unknown
-}
-
-/**
- * 补上会话消息的来源判别 `kind`。
- *
- * 宿主对每条消息的 `source.kind` 有硬校验（`assertMessageEventShape`）：缺了就抛
- * `message has invalid source`，**这条会话从此读不出来**——转述动作只是读一下别人的
- * 会话，就被我们自己投进去的那条非法消息炸掉了（`session event at seq 9 message has
- * invalid source`）。所以投递与插话都从这里过一遍，别各自拼 source。
- *
- * 我们自己的出处（哪个任务投的、是 followup 还是 steer）作为附加字段一起带上：宿主
- * 自己的 `user-rpc` 也是 `{ kind: 'user', ... }` 这个形状。调用方显式写了 `kind`
- * 就照它说的办（例如以后要投成 `agent-message`）。
- * @param source - 调用方想记的出处；可以什么都不写。
- * @returns 一定能通过宿主校验的来源对象。
- */
-export function messageSource(source?: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const copy: Record<string, unknown> = { ...(source ?? {}) }
-  const declared = copy['kind']
-  delete copy['kind']
-  return { kind: typeof declared === 'string' && declared !== '' ? declared : 'user', ...copy }
-}
-
-/** 一条投给会话的用户消息（宿主认的形状）。 */
-export interface UserMessageLike {
-  readonly id: string
-  readonly role: 'user'
-  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
-  readonly source: Readonly<Record<string, unknown>>
-}
-
-/**
- * 造一条宿主认得的用户消息。
- *
- * 宿主对日志里的每条 `user/message` 都做「已识别消息」校验：`data` 本身就是消息，
- * 必有非空字符串 `id`（`assertMessageEventShape`：`lacks an identified message`）。
- * 少了 id 投递当场不报错，但那条会话从此读不出来——转述只是读一下就炸。所以这里
- * 镜像宿主的 `createUserMessage`：id 用 `randomUUID`。
- * @param text - 要说的话。
- * @param source - 出处；经 {@link messageSource} 补 `kind`。
- * @returns 可以直接交给 `agent.followup` / `agent.steer` 的消息。
- */
-export function userMessage(text: string, source?: Readonly<Record<string, unknown>>): UserMessageLike {
-  return {
-    id: randomUUID(),
-    role: 'user',
-    content: [{ type: 'text', text }],
-    source: messageSource(source),
-  }
-}
-
-/** 把消息内容里的文本块拼起来（等价于宿主 `extractTextContent`，不引它的依赖）。 */
-export function blocksText(content: unknown): string {
-  if (!Array.isArray(content)) return ''
-  return content
-    .map(block => (typeof block === 'object' && block !== null && (block as { type?: unknown }).type === 'text'
-      ? (block as { text?: unknown }).text
-      : undefined))
-    .filter((text): text is string => typeof text === 'string')
-    .join('')
-}
-
-/**
- * 表层事件里最后一条助手回复。
- * @param events - `readSurface` 给的事件表。
- * @returns 文本；这一轮还没回复过就是 undefined。
- */
-export function lastAssistantText(events: readonly SessionSurfaceEventLike[]): string | undefined {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event?.type !== 'assistant/message') continue
-    const message = (event.data as { message?: { content?: unknown } } | undefined)?.message
-    const text = blocksText(message?.content).trim()
-    if (text !== '') return text
-  }
-  return undefined
-}
-
-/** 端口袋子。 */
+  /** 端口袋子。 */
 export interface DshPorts {
   readonly sessions: SessionPort
   readonly subprocess?: SubprocessLike
@@ -270,20 +173,14 @@ export interface DshPorts {
   readonly sessionQuery?: SessionQueryLike
   /** 执行体台账；没有台账时动作照跑，只是界面里看不到这一行。 */
   readonly runs?: RunLedger
+  /** 工作台专属工作区：动作没写工作目录时用它，派单这类工作台自己分配的活就落在这里。 */
+  readonly defaultWorkspace?: () => string | undefined
   readonly [key: string]: unknown
 }
 
 /** 动作实现里取端口：`portsOf(context).sessions`。 */
 export function portsOf(context: TaskContext): DshPorts {
   return context.ports as unknown as DshPorts
-}
-
-/** 一次「会话干完了吗」的探视结果。 */
-export interface SessionProbe {
-  readonly ready: boolean
-  readonly status?: 'idle' | 'running'
-  /** 一句给看板/记录看的说明。 */
-  readonly detail: string
 }
 
 /** 会话端口额外的动词（不在内核 `SessionPort` 里，但这个插件要用）。 */
@@ -295,7 +192,7 @@ export interface DshSessionPort extends SessionPort {
    * @param sessionId - 宿主会话 id。
    * @returns agent；会话不在了就是 undefined。
    */
-  agent(sessionId: string): Promise<AgentLike | undefined>
+  agent(sessionId: string): Promise<ControllerAgentLike | undefined>
   /**
    * 看一眼这个会话干完没有。**不阻塞**：到期扫描每隔几秒就问一遍所有在等的任务。
    * @param sessionId - 宿主会话 id。
@@ -305,15 +202,16 @@ export interface DshSessionPort extends SessionPort {
 }
 
 /**
- * 造会话端口：建会话、**登记工作区**、改名、投递。
+ * 造会话端口：连接器动作的那一份。
  *
- * 工作区登记是「类型 A 会话出现在它自己的工作区」的唯一实现点：
- * `resolveByPath(cwd)` 已有就复用，没有就 `create(cwd)`，再 `attachSession`。
- * 登记失败**只记日志**——会话已经建出来了，"永不回滚"是这套动作的既有判断；
- * 为了一次工作区登记把动作标失败，用户会以为会话没建。
- *
+ * 实现只有一份（`session-ops`），这里只标来源：连接器派出去的会话在执行体里记成
+ * `session`。工具侧的 `open_session` 走 `workbench/session-port.ts`，来源是
+ * `open_session`。两边共用同一份实现，差别只有两处：账上的出处标签，以及隐藏
+ * 的默认值——派单会话默认藏（它的家在执行体页），agent 替人开的会话默认露。
  * @param ctx - Host 上下文；服务在调用时取，可能比本插件晚挂载。
  * @param log - 一句日志出口。
+ * @param runs - 执行体台账。
+ * @param options - 隐藏策略与工作台专属工作区根。
  * @returns 会话端口。
  */
 export function createDshSessionPort(
@@ -322,147 +220,26 @@ export function createDshSessionPort(
   runs?: RunLedger,
   options: { readonly hidden?: () => boolean; readonly workspace?: () => string | undefined } = {},
 ): DshSessionPort {
-  const controller = (): SessionControllerLike | undefined =>
-    ctx.get('sessionController') as SessionControllerLike | undefined
-  const registry = (): WorkspaceRegistryLike | undefined =>
-    ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
-  /** 本端口建过的会话（改名与投递要能找到那只 agent）。 */
-  const agents = new Map<string, AgentLike>()
-  /** 本端口建过的会话集合。 */
-  const created = new Set<string>()
-  /** 建出来的时刻：刚建好的会话也是 idle，得靠它区分「还没开跑」与「已经干完」。 */
-  const bornAt = new Map<string, number>()
-  /** 见过它 running 的会话：之后再看到 idle 才算真的干完了。 */
-  const sawRunning = new Set<string>()
-  /** 会话 → 台账行：改名、挂工作区、落定状态都要回到同一行。 */
-  const runOf = new Map<string, string>()
-
-  /** 把一个会话挂到它 cwd 对应的工作区；失败只说一句。 */
-  const attach = async (cwd: string, sessionId: string): Promise<void> => {
-    const table = registry()
-    if (table === undefined) return
-    // 与 open_session 端口同一条纪律：会话在自己目录里跑，归属可以是工作台自己的工作区。
-    const home = options.workspace?.()?.trim()
-    const target = home === undefined || home === '' ? cwd : home
-    try {
-      const existing = await table.resolveByPath(target).catch(() => undefined)
-      const workspace = existing ?? await table.create(target)
-      await workspace.attachSession(sessionId)
-      const row = runOf.get(sessionId)
-      if (row !== undefined) runs?.settle(row, { workspace: String(workspace.workspaceId) })
-    } catch (error: unknown) {
-      // 截头 8 位只剩 `session-`，日志里看不出是哪个会话；留前缀 + id 前 8 位。
-      log(`会话 ${sessionId.slice(0, 16)} 没能登记到工作区 ${cwd}：${describe(error)}`)
-    }
-  }
-
+  const ops = createSessionOps({
+    ctx,
+    log,
+    ...(runs === undefined ? {} : { runs }),
+    options: {
+      ...(options.hidden === undefined ? {} : { hidden: options.hidden }),
+      ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+      origin: { source: 'session' },
+    },
+  })
   return {
-    async createSession(request) {
-      const service = controller()
-      if (service === undefined) throw new Error('这个部署没有会话服务（sessionController），无法新建会话')
-      // 宿主不会替我们建目录，而一个不存在的 cwd 会让建会话直接失败。
-      try {
-        mkdirSync(request.cwd, { recursive: true })
-      } catch {
-        // 目录已经存在或没权限：交给 create 自己报错，比在这里吞掉更清楚。
-      }
-      const created_ = await service.create(request)
-      created.add(created_.sessionId)
-      bornAt.set(created_.sessionId, Date.now())
-      const entry = runs?.record({
-        kind: 'session',
-        title: titleFromPath(request.cwd),
-        sessionId: created_.sessionId,
-        cwd: request.cwd,
-        // 工作台起的会话默认不进侧边栏：它们的家是执行体页。
-        ...(options.hidden?.() === false ? {} : { hidden: true }),
-        origin: { source: 'session' },
-      })
-      if (entry !== undefined) runOf.set(created_.sessionId, entry.id)
-      return { sessionId: created_.sessionId }
-    },
-
-    async attachSession(cwd, sessionId) {
-      await attach(cwd, sessionId)
-    },
-
-    async rename(sessionId, title) {
-      const service = controller()
-      if (service === undefined) throw new Error('这个部署没有会话服务（sessionController）')
-      if (service.rename !== undefined) {
-        await service.rename({ sessionId, title })
-      } else {
-        const resolved = await service.resolveAgent(sessionId)
-        if ('error' in resolved) throw new Error(`会话 ${sessionId} 不可用`)
-        resolved.agent.session?.append?.('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
-      }
-      const row = runOf.get(sessionId)
-      if (row !== undefined) runs?.settle(row, { title })
-    },
-
-    setPermission() {
-      // 权限是会话上的 `permission/*` 事件，而规则里的动作只带一个 id：这一版
-      // 不假装挂上，也不失败——记录里不会说谎。
-    },
-
-    async followup(sessionId, text, source) {
-      const service = controller()
-      if (service === undefined) throw new Error('这个部署没有会话服务（sessionController）')
-      // 消息要带 id 与 source.kind：少任何一个，宿主记下的都是它读不回来的日志
-      // （`lacks an identified message` / `has invalid source`），投递当场却不报错。
-      const message = userMessage(text, source)
-      const known = agents.get(sessionId)
-      if (known !== undefined) {
-        known.followup(message)
-        return
-      }
-      const resolved = await service.resolveAgent(sessionId)
-      if ('error' in resolved) throw new Error(`会话 ${sessionId} 不可用：${describe(resolved.error)}`)
-      agents.set(sessionId, resolved.agent)
-      resolved.agent.followup(message)
-    },
-
-    knows: sessionId => created.has(sessionId),
-
-    async agent(sessionId) {
-      const known = agents.get(sessionId)
-      if (known !== undefined) return known
-      const service = controller()
-      if (service === undefined) return undefined
-      const resolved = await service.resolveAgent(sessionId).catch(() => undefined)
-      if (resolved === undefined || 'error' in resolved) return undefined
-      agents.set(sessionId, resolved.agent)
-      return resolved.agent
-    },
-
-    async probe(sessionId) {
-      const service = controller()
-      if (service === undefined) return { ready: false, detail: '这个部署没有会话服务，判不了会话状态' }
-      let agent = agents.get(sessionId)
-      if (agent === undefined) {
-        const resolved = await service.resolveAgent(sessionId)
-        if ('error' in resolved) return { ready: false, detail: '会话已经不在了' }
-        agent = resolved.agent
-        agents.set(sessionId, agent)
-      }
-      const status = agent.status
-      // 不是本进程建的会话（重启后接着等的那种）：从第一次看见它开始算宽限，
-      // 否则 `age` 永远是 0，这条链会一直等到超时。
-      const born = bornAt.get(sessionId) ?? Date.now()
-      bornAt.set(sessionId, born)
-      const age = (Date.now() - born) / 1000
-      if (status === 'running') {
-        sawRunning.add(sessionId)
-        return { ready: false, status, detail: '会话还在跑' }
-      }
-      if (status === 'idle') {
-        // 刚建出来的会话也是 idle：没见过它跑就先宽限一分钟，别把「还没开跑」当成「干完了」。
-        if (sawRunning.has(sessionId) || age >= 60) return { ready: true, status, detail: '会话跑完了' }
-        return { ready: false, status, detail: '会话还没开跑' }
-      }
-      // 旧宿主不报状态：按时间放行，别让整条链永远挂着（超时那条会给出更准确的原因）。
-      return { ready: age >= 120, detail: '宿主没报会话状态，按 2 分钟宽限放行' }
-    },
+    // 内核契约只要 id；工作区与隐藏状态是工作台自己的事，不外泄。
+    createSession: async (request) => ({ sessionId: (await ops.createSession(request)).sessionId }),
+    attachSession: (cwd, sessionId) => ops.attachSession(cwd, sessionId),
+    rename: (sessionId, title) => ops.rename(sessionId, title),
+    setPermission: (sessionId, preset) => ops.setPermission(sessionId, preset),
+    followup: (sessionId, text, source) => ops.followup(sessionId, text, source),
+    knows: (sessionId) => ops.knows(sessionId),
+    agent: (sessionId) => ops.agent(sessionId),
+    probe: (sessionId) => ops.probe(sessionId),
   }
 }
 
@@ -568,18 +345,119 @@ export function createDshPorts(
   const ports: Record<string, unknown> = {
     sessions: createDshSessionPort(ctx, log, runs, options),
     fetch: globalThis.fetch.bind(globalThis),
+    ...(options.workspace === undefined ? {} : { defaultWorkspace: options.workspace }),
   }
   const lazy = (name: string, read: () => unknown): void => {
     Object.defineProperty(ports, name, { enumerable: true, get: read })
   }
   lazy('subprocess', () => subprocessPortOf(ctx.get('subprocess')))
   lazy('tools', () => toolsPortOf(ctx.get('tools')))
-  lazy('llm', () => ctx.get('llm'))
+  lazy('llm', () => llmPortOf(ctx.get('llm'), runs))
   lazy('sessionQuery', () => ctx.get('sessionQuery'))
   lazy('workbench', () => ctx.get('workbench'))
   // 台账是同步的：动作拿到它就立刻能记一行，不必再等一个异步服务。
   if (runs !== undefined) ports.runs = runs
   return ports as DshPorts
+}
+
+/** 从路由对象里取模型名；形状不对时不给，别在标题里写 `undefined`。 */
+function modelOf(route: unknown): string | undefined {
+  if (typeof route !== 'object' || route === null) return undefined
+  const model = (route as Record<string, unknown>)['model']
+  return typeof model === 'string' && model !== '' ? model : undefined
+}
+
+/**
+ * 把一次模型调用的收尾落进台账：正常读完算 done，抛错算 failed。
+ *
+ * 消耗方中途 `break` 也会走到收尾（生成器的 finally 语义），否则那一行会永远停在
+ * running——这正是执行体页面最容易骗人的状态。
+ */
+function settleStream(
+  inner: AsyncIterable<{ readonly type?: string; readonly text?: string }>,
+  settle: (patch: RunPatch) => void,
+  options: { readonly detailFromStream: boolean },
+): AsyncIterable<{ readonly type?: string; readonly text?: string }> {
+  return (async function* () {
+    let text = ''
+    let settled = false
+    const finish = (patch: RunPatch): void => {
+      if (settled) return
+      settled = true
+      settle(patch)
+    }
+    try {
+      for await (const chunk of inner) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+        yield chunk
+      }
+      finish(donePatch(text, '模型没有返回文本'))
+    } catch (error: unknown) {
+      finish({ state: 'failed', failure: `调用模型失败：${describe(error)}` })
+      throw error
+    } finally {
+      // 中途 break：调用确实发生了，但没读到底，按完成收口并说明。
+      finish(donePatch(text, '调用方提前结束了读取'))
+    }
+
+    /**
+     * 行上已有用途（`detail`）时就不该拿返回文本盖掉它——一行是「干什么活」，
+     * 不是模型说了什么。没给用途时才用返回文本补一句，聊胜于无。
+     */
+    function donePatch(seen: string, empty: string): RunPatch {
+      if (!options.detailFromStream) return { state: 'done' }
+      return { state: 'done', detail: seen.trim() === '' ? empty : seen.trim().slice(0, 200) }
+    }
+  })()
+}
+
+/**
+ * 把宿主的 `llm` 包成「会记账」的端口。
+ *
+ * 连接器（邮件分类这类）直接调模型时不会自己写执行体台账；包装层在调用方给出
+ * `meta`（taskId/nodeId 等归属）时替它记一行，并把流结束/失败落定。没给 `meta`
+ * 的调用原样透传——工作台自己的 `llm` 动作走 `ports.runs` 自记账，不能被记两遍。
+ * @param service - 宿主的 `ctx.llm`。
+ * @param runs - 执行体台账；没有台账时退化成原样透传。
+ * @returns 端口；宿主没挂模型服务时给 undefined，由动作层说「未挂载」。
+ */
+export function llmPortOf(service: unknown, runs?: RunLedger): LlmLike | undefined {
+  if (typeof service !== 'object' || service === null) return undefined
+  if (typeof (service as { prepareCall?: unknown }).prepareCall !== 'function') return undefined
+  const real = service as LlmLike
+  return {
+    prepareCall: async (route, signal, controls, meta) => {
+      if (meta === undefined || runs === undefined) return real.prepareCall(route, signal, controls)
+      const model = modelOf(route)
+      const entry = runs.record({
+        kind: 'llm',
+        title: meta.title ?? meta.purpose ?? model ?? '模型调用',
+        ...(model === undefined ? {} : { model }),
+        ...(meta.purpose === undefined ? {} : { detail: meta.purpose }),
+        origin: {
+          source: meta.source ?? 'connector',
+          ...(meta.taskId === undefined ? {} : { taskId: meta.taskId }),
+          ...(meta.flowId === undefined ? {} : { flowId: meta.flowId }),
+          ...(meta.nodeId === undefined ? {} : { nodeId: meta.nodeId }),
+          ...(meta.ruleId === undefined ? {} : { ruleId: meta.ruleId }),
+        },
+      })
+      let call: Awaited<ReturnType<LlmLike['prepareCall']>>
+      try {
+        call = await real.prepareCall(route, signal, controls)
+      } catch (error: unknown) {
+        // 连准备都没过（路由无效、适配器未注册）：这一行也要在，否则只有日志里有。
+        runs.settle(entry.id, { state: 'failed', failure: `调用模型失败：${describe(error)}` })
+        throw error
+      }
+      const settle = (patch: RunPatch): void => { runs.settle(entry.id, patch) }
+      return {
+        config: call.config,
+        stream: (input) =>
+          settleStream(call.stream(input), settle, { detailFromStream: meta.purpose === undefined }),
+      }
+    },
+  }
 }
 
 /** 一个动作的失败结果。 */

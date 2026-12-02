@@ -31,7 +31,7 @@
  * @module @free-dsh-plugins/dsh-workbench/client/workbench/board
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Button, DisclosureRow, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCopyOutlineRegular, Modal,
@@ -469,10 +469,27 @@ export function buildTasks(
 
 /* ─────────────────────────────── 端口 ─────────────────────────────── */
 
+/**
+ * 看板读任务的那一份。
+ *
+ * 是一个可订阅的快照，不是一次一次地问：谁改了任务（自己点的、别人点的、引擎自己
+ * 跑的）都从这条线推过来，页面当场重画，不必等到下一次轮询。
+ */
+export interface BoardSource {
+  /**
+   * 最近一次读到的任务；`undefined` 表示还没读到过。
+   *
+   * 引用必须稳定：同一次快照反复调用要回同一个数组，否则订阅方会一直重画。
+   */
+  getSnapshot(): readonly Task[] | undefined
+  /** 快照变了就叫一声；返回退订函数。 */
+  subscribe(fn: () => void): () => void
+}
+
 /** What the board needs from the page it is drawn on. */
 export interface BoardFace {
   /** 任务链——看板唯一的真相（Host 折好的一份，页面不再聚合）。 */
-  readonly tasks: () => readonly Task[]
+  readonly source: BoardSource
   /** 记下「这一条我看过了」：它从「待一看」挪进「已收」。 */
   readonly markSeen: (taskId: string) => Promise<ActionResult>
   /** 推迟到某个时刻：到点之前不占任何一列，到点自动回列。 */
@@ -520,71 +537,47 @@ export function WorkbenchUnavailable({ t }: { readonly t: Translate }): ReactNod
 /** Everything one board read produced. */
 interface BoardData {
   readonly tasks: readonly TaskChain[]
+  /** 读到过快照没有：没读到是「还在等」，不是「一条都没有」。 */
   readonly loaded: boolean
-  readonly error: string
-}
-
-/** How often the page re-reads the hit records while the board is open. */
-const POLL_MS = 5000
-
-/** 一次读的结果加上「现在再读一次」。 */
-export interface BoardRead {
-  readonly data: BoardData
-  /**
-   * 立刻重读，不等下一次轮询。
-   *
-   * 一次点击改了数据以后必须用它：轮询是给「别人做的事」看的，自己刚做的事要当场
-   * 看见，否则按钮点下去到页面变样之间那几秒就是「卡住了」。
-   */
-  readonly reload: () => void
 }
 
 /**
- * Read the tasks and seat them.
+ * How often "now" advances while the board is open.
  *
- * A poll rather than a stream: the engine writes a task when a node finishes, so
- * the page only ever needs "what has changed since I last looked". Five seconds
- * is short enough to watch a chain grow — and, because a snooze comes due on the
- * clock, short enough that a parked card returns to its column on time without a
- * separate timer. A write the page itself made re-reads immediately through
- * {@link BoardRead.reload}.
+ * 这不是取数节拍：任务的变化由 {@link BoardSource} 推过来。定时器只负责让「现在」
+ * 往前走，好让一条到点的 snooze 回到列里——否则它要等下一次数据变化才回来。
+ */
+const TICK_MS = 5000
+
+/**
+ * 订阅任务链，再把卡片摆到座位上。
+ *
+ * 数据面只有一条线：{@link BoardSource}。自己点的、别人点的、引擎自己跑的，快照一变
+ * 订阅就响，页面当场重画——不再有「点击后先重读一次、再等五秒轮询」的第二套节拍，
+ * 那种写法读得比写回来得早，读到的还是旧快照，点击于是要等一整轮才看得见。
+ *
+ * 定时器退化成时钟：只推进「现在」，让一条到点的 snooze 回到列里。
  * @param face - the task engine.
  * @param t - the translate seat.
- * @returns the snapshot, plus whether a read has ever landed.
+ * @returns the seated cards, plus whether a read has ever landed.
  */
-export function useBoardData(face: BoardFace, t: Translate): BoardRead {
-  const [data, setData] = useState<BoardData>({ tasks: [], loaded: false, error: '' })
-  /** 每加一次就跑一遍读：手动刷新走它，不必等定时器。 */
-  const [generation, setGeneration] = useState(0)
-  // 读经 ref 走：新渲染的闭包不该重开定时器。座位只随「现在」变，而每轮 poll 自带新的「现在」。
-  const faceRef = useRef(face)
-  faceRef.current = face
-  const tRef = useRef(t)
-  tRef.current = t
+export function useBoardData(face: BoardFace, t: Translate): BoardData {
+  const source = face.source
+  const subscribe = useCallback((notify: () => void) => source.subscribe(notify), [source])
+  const read = useCallback(() => source.getSnapshot(), [source])
+  const tasks = useSyncExternalStore(subscribe, read, read)
+  const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    let disposed = false
-    const read = (): void => {
-      try {
-        const tasks = faceRef.current.tasks()
-        if (disposed) return
-        setData({ tasks: buildTasks(tasks, Date.now(), tRef.current), loaded: true, error: '' })
-      } catch {
-        // 读不到与「还没有任何任务」是两件事：前者是故障，后者是正常的空。
-        if (disposed) return
-        setData(current => ({ ...current, loaded: true, error: tRef.current('boardMissing') }))
-      }
-    }
-    read()
-    const timer = setInterval(read, POLL_MS)
-    return () => {
-      disposed = true
-      clearInterval(timer)
-    }
-  }, [generation])
-  return {
-    data,
-    reload: () => { setGeneration(current => current + 1) },
-  }
+    const timer = setInterval(() => { setNow(Date.now()) }, TICK_MS)
+    return () => { clearInterval(timer) }
+  }, [])
+  return useMemo(
+    () => ({
+      tasks: tasks === undefined ? [] : buildTasks(tasks, now, t),
+      loaded: tasks !== undefined,
+    }),
+    [tasks, now, t],
+  )
 }
 
 /**
@@ -604,8 +597,6 @@ export function BoardView(props: {
   readonly face: BoardFace
   readonly t: Translate
   readonly data: BoardData
-  /** 自己刚改过数据时立刻重读；不传就只跟轮询（spec 面用得上）。 */
-  readonly reload?: () => void
 }): ReactNode {
   const { t, data } = props
   const [openKey, setOpenKey] = useState<string | undefined>(undefined)
@@ -619,7 +610,6 @@ export function BoardView(props: {
   const [busyKey, setBusyKey] = useState<string | undefined>(undefined)
   const [failure, setFailure] = useState('')
   if (!data.loaded) return <p className={CLS.empty}>{t('boardLoading')}</p>
-  if (data.error !== '') return <p className={CLS.empty}>{data.error}</p>
   if (data.tasks.length === 0) return <p className={CLS.empty}>{t('boardEmpty')}</p>
 
   const open = data.tasks.find(task => task.key === openKey)
@@ -630,18 +620,15 @@ export function BoardView(props: {
   const done = seat('done')
 
   /**
-   * 跑一次写操作：按钮锁住、回执放同一处、成功才重读。
+   * 跑一次写操作：按钮锁住、回执放同一处。
    *
-   * 重读是必须的：不然按钮点下去到页面变样之间要等下一次轮询（最多五秒），
-   * 那五秒就是用户说的「卡」。
+   * 不在这里重读：写成功的 Host 回执之后，数据面自己会把新快照推过来，看板跟着
+   * {@link BoardSource} 换座。页面不必知道「什么时候该再问一次」。
    */
   const run = (task: TaskChain, action: (face: BoardFace) => Promise<ActionResult>): void => {
     setBusyKey(task.key)
     void action(props.face)
-      .then((result) => {
-        setFailure(result.ok ? '' : result.message ?? t('boardActionFailed'))
-        if (result.ok) props.reload?.()
-      })
+      .then((result) => { setFailure(result.ok ? '' : result.message ?? t('boardActionFailed')) })
       .finally(() => { setBusyKey(undefined) })
   }
 
@@ -1569,15 +1556,15 @@ function TaskDetail(props: {
  * The board page: the read, then the draw.
  *
  * A component rather than a hook called inside the shell, because a hook at the
- * shell's top level would poll the engine even while the user is on another
- * view. Mounting is the thing that turns the poll on.
+ * shell's top level would stay subscribed to the engine even while the user is on
+ * another view. Mounting is the thing that turns the feed on.
  * @param props.face - the engine and the session roster.
  * @param props.t - the translate seat.
  * @returns the board.
  */
 export function BoardPage(props: { readonly face: BoardFace; readonly t: Translate }): ReactNode {
-  const { data, reload } = useBoardData(props.face, props.t)
-  return <BoardView face={props.face} t={props.t} data={data} reload={reload} />
+  const data = useBoardData(props.face, props.t)
+  return <BoardView face={props.face} t={props.t} data={data} />
 }
 
 /** One figure in the strip: dot, number, name. */

@@ -76,7 +76,7 @@ function task(): Task {
 /** 一个只管回答渲染所问的 face。 */
 function face(): BoardFace {
   return {
-    tasks: () => [],
+    source: { getSnapshot: () => [], subscribe: () => () => {} },
     markSeen: async () => ({ ok: true }),
     snooze: async () => ({ ok: true }),
     close: async () => ({ ok: true }),
@@ -100,7 +100,7 @@ async function openDetail(): Promise<void> {
     <BoardView
       face={face()}
       t={t}
-      data={{ tasks: buildTasks([one], now, t), loaded: true, error: '' }}
+      data={{ tasks: buildTasks([one], now, t), loaded: true }}
     />,
   )
   fireEvent.click(screen.getByLabelText('EXEPD-1 崩了'))

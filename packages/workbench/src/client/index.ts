@@ -203,7 +203,14 @@ export function apply(ctx: ClientContext): void {
     return ok ? { ok: true } : { ok: false, message: '操作没有生效' }
   }
   const boardFace: BoardFace = {
-    tasks: () => workbenchLink.getSnapshot()?.tasks ?? [],
+    /**
+     * 看板读的就是工作台那一份已折好的快照：同一条线既供它读，也供它被通知。
+     * 写成功之后 refresh 会 publish 新快照，订阅跟着响，看板当场换座。
+     */
+    source: {
+      getSnapshot: () => workbenchLink.getSnapshot()?.tasks,
+      subscribe: (notify) => workbenchLink.subscribe(notify),
+    },
     canOpenSession,
     openSession,
     markSeen: async (taskId) => await actOnTask('mark-seen', taskId),

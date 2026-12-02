@@ -17,7 +17,7 @@ import { useSyncExternalStore } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
-  ChannelInfo, WorkbenchLogEntry, WorkbenchNoticeRecord, WorkbenchView, RunningSession,
+  ChannelInfo, Task, WorkbenchLogEntry, WorkbenchNoticeRecord, WorkbenchView, RunningSession,
 } from '../src/protocol.ts'
 import { WorkbenchShell, mergeNotices } from '../src/client/shell.tsx'
 import type { BoardFace } from '../src/client/workbench/board.tsx'
@@ -451,8 +451,10 @@ describe('the workbench on screen', () => {
     // 通知队列搬去「通知」页以后，看板这一页只剩它自己的一句话：空态不再和队列
     // 的空卡叠在一起说同一件事。
     const { face } = shellFace([])
+    // 快照的引用必须稳定：每次都回一个新的空数组，会让 useSyncExternalStore 一直重画。
+    const noTasks: readonly Task[] = []
     const boards = {
-      tasks: () => [],
+      source: { getSnapshot: () => noTasks, subscribe: () => () => {} },
       markSeen: async () => ({ ok: true }),
       snooze: async () => ({ ok: true }),
       close: async () => ({ ok: true }),

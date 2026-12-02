@@ -12,9 +12,25 @@
  * @module @free-lzj/dsh-workbench/tests/ports
  */
 
-import { homedir } from 'node:os'
-import { describe, expect, it } from 'vitest'
-import { createDshSessionPort, subprocessPortOf, toolsPortOf } from '../src/abilities/ports.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createDshSessionPort, llmPortOf, subprocessPortOf, toolsPortOf } from '../src/abilities/ports.ts'
+import { RunLedger } from '../src/runs/ledger.ts'
+
+const roots: string[] = []
+
+/** 一次性的 home；台账落盘用。 */
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-workbench-ports-'))
+  roots.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 /** 一次 spawn 收到的启动描述（测试里要回看）。 */
 interface SeenSpawn {
@@ -196,5 +212,98 @@ describe('toolsPortOf', () => {
     const service = { execute: async () => ({ results: [] }) }
     const port = toolsPortOf(service)!
     await expect(port.call!('t', {})).rejects.toThrow('没有返回结果')
+  })
+})
+
+describe('llmPortOf', () => {
+  /** 一台只说一句话的假宿主模型服务。 */
+  function fakeLlm(behaviour: 'ok' | 'stream-throw' | 'prepare-throw', answer = 'done'): unknown {
+    return {
+      async prepareCall() {
+        if (behaviour === 'prepare-throw') throw new Error('no adapter registered for provider "undefined"')
+        return {
+          config: { model: 'm' },
+          async *stream() {
+            if (behaviour === 'stream-throw') throw new Error('boom')
+            yield { type: 'text-delta', text: answer }
+          },
+        }
+      },
+    }
+  }
+
+  const meta = {
+    source: 'connector',
+    purpose: 'mail-classify',
+    title: '邮件分类',
+    taskId: 'task-1',
+    flowId: 'flow-1',
+    nodeId: 'node-1',
+  }
+
+  it('服务没挂或没有 prepareCall 时给 undefined，由动作层说「未挂载」', () => {
+    expect(llmPortOf(undefined)).toBeUndefined()
+    expect(llmPortOf({ run: () => undefined })).toBeUndefined()
+  })
+
+  it('给了归属就记账：标题、模型、用途与 taskId/nodeId 都落行，读完算 done', async () => {
+    const ledger = new RunLedger({ home: scratch(), debounceMs: 0 })
+    const port = llmPortOf(fakeLlm('ok', 'todo'), ledger)!
+    const controller = new AbortController()
+    const call = await port.prepareCall({ provider: 'p', model: 'm' }, controller.signal, current => current, meta)
+
+    const chunks: unknown[] = []
+    for await (const chunk of call.stream({})) chunks.push(chunk)
+
+    expect(chunks).toEqual([{ type: 'text-delta', text: 'todo' }])
+    const rows = ledger.list()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      kind: 'llm',
+      title: '邮件分类',
+      model: 'm',
+      detail: 'mail-classify',
+      state: 'done',
+      origin: { source: 'connector', taskId: 'task-1', flowId: 'flow-1', nodeId: 'node-1' },
+    })
+    expect(rows[0]?.detail).toBe('mail-classify')
+  })
+
+  it('流里抛错：行落 failed 并把异常继续抛给调用方', async () => {
+    const ledger = new RunLedger({ home: scratch(), debounceMs: 0 })
+    const port = llmPortOf(fakeLlm('stream-throw'), ledger)!
+    const call = await port.prepareCall({ provider: 'p', model: 'm' }, new AbortController().signal, current => current, meta)
+
+    await expect(async () => {
+      for await (const _chunk of call.stream({})) {
+        // 消费到抛错为止
+      }
+    }).rejects.toThrow('boom')
+
+    const row = ledger.list()[0]
+    expect(row?.state).toBe('failed')
+    expect(row?.failure).toContain('boom')
+  })
+
+  it('连准备都没过：也要留一行 failed，不能只活在日志里', async () => {
+    const ledger = new RunLedger({ home: scratch(), debounceMs: 0 })
+    const port = llmPortOf(fakeLlm('prepare-throw'), ledger)!
+    await expect(
+      port.prepareCall({ provider: 'p', model: 'm' }, new AbortController().signal, current => current, meta),
+    ).rejects.toThrow('no adapter registered')
+
+    const row = ledger.list()[0]
+    expect(row?.state).toBe('failed')
+    expect(row?.failure).toContain('no adapter registered')
+  })
+
+  it('没给归属就原样透传、不记账——工作台自己的 llm 动作不能记两遍', async () => {
+    const ledger = new RunLedger({ home: scratch(), debounceMs: 0 })
+    const port = llmPortOf(fakeLlm('ok'), ledger)!
+    const call = await port.prepareCall({ provider: 'p', model: 'm' }, new AbortController().signal, current => current)
+    for await (const _chunk of call.stream({})) {
+      // 读完
+    }
+    expect(ledger.list()).toHaveLength(0)
   })
 })

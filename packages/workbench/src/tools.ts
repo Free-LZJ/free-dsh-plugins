@@ -140,12 +140,14 @@ export function registerAgentTools(ctx: Context, host: WorkbenchHost): () => voi
           sessionId: { type: 'string' },
           cwd: { type: 'string' },
           workspace: { type: 'string' },
+          hidden: { type: 'boolean' },
         },
         additionalProperties: false,
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `已在 ${value.cwd} 新建会话 ${value.sessionId}（工作区：${value.workspace}）`,
+        // 默认隐藏是新会话的常态：回执必须说出它去哪儿了，否则用户找不到自己刚建的会话。
+        text: `已在 ${value.cwd} 新建会话 ${value.sessionId}（工作区：${value.workspace}）${value.hidden === true ? '，已从侧边栏隐藏，可在工作台「执行体」页打开' : ''}`,
       }],
     },
     async execute(args, exec) {
@@ -156,13 +158,13 @@ export function registerAgentTools(ctx: Context, host: WorkbenchHost): () => voi
         throw new Error('这个部署没有提供建会话的能力（sessionController），无法新建会话')
       }
 
-      // 顺序不能换：先建会话，再挂工作区（宿主用 header 里的 cwd 做 realpath 比对），
-      // 起名，最后才投递第一条消息——一投进去，这一轮就已经开始了。
+      // 会话在它自己的目录里建，归属也落在那个目录的工作区；起名，最后才投递第一条
+      // 消息——一投进去，这一轮就已经开始了。
       const created = await sessions.createSession({
         cwd: args.cwd,
         ...(args.agentPreset === undefined ? {} : { agentPreset: args.agentPreset }),
       })
-      await sessions.attachSession(args.cwd, created.sessionId)
+      const workspace = created.workspace ?? args.cwd
       await sessions.rename(created.sessionId, args.title)
       await sessions.followup(created.sessionId, args.prompt, {
         kind: 'plugin:dsh-workbench',
@@ -178,10 +180,10 @@ export function registerAgentTools(ctx: Context, host: WorkbenchHost): () => voi
           kind: 'session',
           detail: `会话 ${shortSessionId(created.sessionId)}`,
           sessionId: created.sessionId,
-          data: { title: args.title, workspace: args.cwd },
+          data: { title: args.title, workspace },
         })
       }
-      return { sessionId: created.sessionId, cwd: args.cwd, workspace: args.cwd }
+      return { sessionId: created.sessionId, cwd: args.cwd, workspace, ...(created.hidden === true ? { hidden: true } : {}) }
     },
   })
 

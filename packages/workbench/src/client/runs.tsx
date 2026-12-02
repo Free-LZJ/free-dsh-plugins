@@ -1,10 +1,9 @@
 /**
  * The executions page — everything the workbench set in motion.
  *
- * A session is only one shape here. A mail rule calling a model, a preset agent
- * started on a schedule, a dispatched session: they share a row because they
- * answer the same three questions — did it run, can I still open it, and which
- * node of which flow does it belong to.
+ * A session is only one shape here. A mail rule calling a model and a dispatched
+ * session share a row because they answer the same three questions — did it run,
+ * can I still open it, and which node of which flow does it belong to.
  *
  * Layout: a state strip, two filters, then **cards grouped by origin** rather
  * than one long column. The selected row opens in a detail panel beside the
@@ -34,7 +33,7 @@ interface Outcome {
 }
 
 /** Which kinds the page shows. */
-type KindFilter = 'all' | 'session' | 'llm' | 'agent'
+type KindFilter = 'all' | 'session' | 'llm'
 
 /** How far back the page looks. */
 type RangeFilter = 'today' | 'week' | 'all'
@@ -52,7 +51,6 @@ const STATE_LOOK: Readonly<Record<RunStateView, { readonly dot: StateDotState; r
 function kindKey(kind: RunRecord['kind']): WorkbenchLocaleKey {
   switch (kind) {
     case 'llm': return 'runsKindLlm'
-    case 'agent': return 'runsKindAgent'
     default: return 'runsKindSession'
   }
 }
@@ -188,7 +186,6 @@ export function RunsPage(props: {
                 { value: 'all', label: t('runsFilterAll') },
                 { value: 'session', label: t('runsKindSession') },
                 { value: 'llm', label: t('runsKindLlm') },
-                { value: 'agent', label: t('runsKindAgent') },
               ]}
             />
             <SegmentedControl<RangeFilter>

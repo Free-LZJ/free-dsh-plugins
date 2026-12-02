@@ -19,9 +19,10 @@ import { defineAction, shortSessionId } from '@free-lzj/dsh-decision'
 import type { ActionNode, ActionOutcome, ActionSpecLike, SuspendSpec, TaskContext, WaitProbe } from '@free-lzj/dsh-decision'
 import { SESSION_WAIT_PREFIX } from '../actions/session.ts'
 import {
-  describe, failure, lastAssistantText, portsOf, userMessage,
+  describe, failure, portsOf,
   type DshPorts, type DshSessionPort, type SessionQueryLike,
 } from '../ports.ts'
+import { lastAssistantText, userMessage } from '../../workbench/session-message.ts'
 
 /** 等会话的默认超时（分钟），与 `session` 动作保持一致。 */
 const DEFAULT_WAIT_MINUTES = 240

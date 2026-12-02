@@ -31,10 +31,13 @@ async function tempDir(): Promise<string> {
   return directory
 }
 
-/** 一个已注册的工具形状：测试只关心名字、参数与执行。 */
+/** 一个已注册的工具形状：测试只关心名字、参数、执行与回执。 */
 interface RegisteredTool {
   readonly name: string
   readonly parameters: unknown
+  readonly output?: {
+    readonly render?: (args: unknown, value: unknown) => readonly { readonly type: string; readonly text?: string }[]
+  }
   execute(args: unknown, exec?: unknown): Promise<unknown>
 }
 
@@ -132,13 +135,19 @@ describe('workbench_notify', () => {
 
 describe('open_session', () => {
   /** 造一套记账的会话端口（工作台提供），工具注册结果收进 `opened`。 */
-  function sessionHost(calls: string[]): WorkbenchHost {
+  function sessionHost(calls: string[], options: { readonly hidden?: boolean } = {}): WorkbenchHost {
     return {
       notify: async () => ({}),
       sessions: {
         async createSession(request: { readonly cwd: string; readonly agentPreset?: string }) {
           calls.push(`create:${request.cwd}:${request.agentPreset ?? ''}`)
-          return { sessionId: 'session-9' }
+          // 端口建会话时就把归属定下来，工具不需要再挂一次；隐藏与否也由端口决定，
+          // 工具只负责把结果原样说出来。
+          return {
+            sessionId: 'session-9',
+            workspace: request.cwd,
+            ...(options.hidden === true ? { hidden: true } : {}),
+          }
         },
         async attachSession(_cwd: string, sessionId: string) {
           calls.push(`attach:${sessionId}`)
@@ -169,28 +178,11 @@ describe('open_session', () => {
     }]])
   }
 
-  /** 一个记账的工作区表：`create` 记一行，`attachSession` 记一行。 */
-  function workspaceTable(calls: string[]): Map<string, unknown> {
-    return new Map([['workspaceRegistry', {
-      async create(path: string) {
-        calls.push(`workspace:${path}`)
-        return {
-          title: 'EXEPD-229676',
-          async attachSession(sessionId: string) {
-            calls.push(`attach:${sessionId}`)
-          },
-        }
-      },
-    }]])
-  }
-
-  it('按「建会话 → 挂工作区 → 起标题 → 投递」的顺序做完', async () => {
+  it('按「建会话 → 起标题 → 投递」的顺序做完，归属随建会话一并完成', async () => {
     const calls: string[] = []
     const opened: RegisteredTool[] = []
     const cwd = await tempDir()
-    const services = toolsOnly(opened)
-    for (const [name, service] of workspaceTable(calls)) services.set(name, service)
-    registerAgentTools(contextOf(services), sessionHost(calls))
+    registerAgentTools(contextOf(toolsOnly(opened)), sessionHost(calls))
 
     const tool = opened.find(entry => entry.name === 'open_session') as RegisteredTool
     const value = await tool.execute({ cwd, title: 'Jira EXEPD-229676', prompt: '加载 skill jira-bugfix' })
@@ -198,18 +190,43 @@ describe('open_session', () => {
     expect(value).toEqual({ sessionId: 'session-9', cwd, workspace: cwd })
     expect(calls).toEqual([
       `create:${cwd}:`,
-      'attach:session-9',
       'rename:session-9:Jira EXEPD-229676',
       'followup:session-9:加载 skill jira-bugfix',
     ])
   })
 
+  it('默认隐藏的会话要在回执里说清去哪儿找', async () => {
+    const calls: string[] = []
+    const opened: RegisteredTool[] = []
+    const cwd = await tempDir()
+    registerAgentTools(contextOf(toolsOnly(opened)), sessionHost(calls, { hidden: true }))
+
+    const tool = opened.find(entry => entry.name === 'open_session') as RegisteredTool
+    const args = { cwd, title: 'Jira EXEPD-229676', prompt: 'x' }
+    const value = await tool.execute(args) as { readonly hidden?: boolean }
+    expect(value.hidden).toBe(true)
+
+    const rendered = (tool.output?.render?.(args, value) ?? [])
+    expect(rendered[0]?.text).toContain('已从侧边栏隐藏')
+  })
+
+  it('没有被隐藏时回执不提隐藏', async () => {
+    const calls: string[] = []
+    const opened: RegisteredTool[] = []
+    const cwd = await tempDir()
+    registerAgentTools(contextOf(toolsOnly(opened)), sessionHost(calls))
+
+    const tool = opened.find(entry => entry.name === 'open_session') as RegisteredTool
+    const args = { cwd, title: 'x', prompt: 'y' }
+    const value = await tool.execute(args)
+    const rendered = (tool.output?.render?.(args, value) ?? [])
+    expect(rendered[0]?.text).not.toContain('已从侧边栏隐藏')
+  })
+
   it('目录不存在时直接失败，不建半成品会话', async () => {
     const calls: string[] = []
     const opened: RegisteredTool[] = []
-    const services = toolsOnly(opened)
-    for (const [name, service] of workspaceTable(calls)) services.set(name, service)
-    registerAgentTools(contextOf(services), sessionHost(calls))
+    registerAgentTools(contextOf(toolsOnly(opened)), sessionHost(calls))
 
     const tool = opened.find(entry => entry.name === 'open_session') as RegisteredTool
     await expect(tool.execute({ cwd: join(tmpdir(), 'dsh-workbench-missing-dir'), title: 'x', prompt: 'y' })).rejects.toThrow('工作目录不存在')
@@ -225,7 +242,7 @@ describe('open_session', () => {
     await expect(tool.execute({ cwd, title: 'x', prompt: 'y' })).rejects.toThrow('没有提供建会话的能力')
   })
 
-  it('没有工作区表时照样建会话：登记是端口的事，缺了只是不归组', async () => {
+  it('没有工作区表时照样建会话：登记是端口的事，工具不依赖它', async () => {
     const calls: string[] = []
     const opened: RegisteredTool[] = []
     const cwd = await tempDir()
