@@ -111,7 +111,12 @@ export class WorkbenchHiddenSource {
         signal: controller.signal,
         headers: { accept: 'application/json' },
       })
-      if (!response.ok) return
+      if (!response.ok) {
+        // A removed workbench no longer owns hidden rows; transient failures
+        // keep the last snapshot until its next successful response.
+        if (response.status === 404) this.accept({})
+        return
+      }
       this.accept(await response.json())
     } catch {
       // No workbench installed, or it is still starting: keep the last answer.
