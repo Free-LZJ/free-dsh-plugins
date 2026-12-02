@@ -22,7 +22,7 @@ import { spawn as nodeSpawn, execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { homedir as osHomedir, tmpdir as osTmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { promisify } from 'node:util'
 import { bskEnv } from '../bsk-command.ts'
 import type { BrowserChannel, BrowserProfileInstance, BrowserProfileLaunchRequest } from './contract.ts'
@@ -92,35 +92,48 @@ const spawnDetached: SpawnBrowser = (executable, args) => {
   return child.pid === undefined ? { unref: () => undefined } : { pid: child.pid, unref: () => undefined }
 }
 
-/**
- * 默认：先按 pid 连子进程一起杀，再按 profile 目录补刀——Edge / Chrome 的
- * 重新 exec 会让 pid 失去意义（见 `KillBrowser` 的注释）。
- */
+/** 只认完整的用户数据目录；重启后的旧 PID 与目录尾名都不能证明进程归属。 */
 const killTree: KillBrowser = async (pid, profileDir) => {
   if (process.platform === 'win32') {
-    await runQuietly('taskkill', ['/PID', String(pid), '/T', '/F'])
-    const name = basename(profileDir)
-    await runQuietly('powershell', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='msedge.exe' or Name='chrome.exe' or Name='chromium.exe'" | Where-Object { $_.CommandLine -like '*${name}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
-    ])
+    const { stdout } = await execFileAsync('powershell', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name='msedge.exe' or Name='chrome.exe' or Name='chromium.exe'" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`,
+    ], { windowsHide: true })
+    const processes: unknown = stdout.trim() === '' ? [] : JSON.parse(stdout)
+    for (const ownedPid of ownedBrowserProcessIds(processes, profileDir)) {
+      await runQuietly('taskkill', ['/PID', String(ownedPid), '/T', '/F'])
+    }
     return
   }
+  if (pid <= 0) return
   try {
     process.kill(-pid, 'SIGTERM')
   } catch {
     // 进程已经没了就是想要的结果。
   }
-  await runQuietly('pkill', ['-f', profileDir])
+}
+
+/** Match the actual Chromium switch, never a URL, executable name or path prefix. */
+export function ownedBrowserProcessIds(processes: unknown, profileDir: string): readonly number[] {
+  const target = win32.resolve(profileDir).toLowerCase()
+  return (Array.isArray(processes) ? processes : [processes]).flatMap((entry: unknown) => {
+    if (typeof entry !== 'object' || entry === null) return []
+    const { ProcessId: pid, CommandLine: commandLine } = entry as { ProcessId?: unknown; CommandLine?: unknown }
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || typeof commandLine !== 'string') return []
+    const args = (commandLine.match(/(?:[^\s"]+|"[^"]*")+/g) ?? []).map(arg => arg.replace(/"/g, ''))
+    const index = args.findIndex(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))
+    if (index < 0) return []
+    const arg = args[index] as string
+    const path = arg === '--user-data-dir' ? args[index + 1] : arg.slice('--user-data-dir='.length)
+    return path !== undefined && win32.isAbsolute(path) && win32.resolve(path).toLowerCase() === target ? [pid] : []
+  })
 }
 
 /** 跑一个辅助命令，忽略任何失败（收尸是尽力而为，且没有别的可退路）。 */
 function runQuietly(command: string, args: readonly string[]): Promise<void> {
   return new Promise(resolve => {
     try {
-      const child = nodeSpawn(command, [...args], { stdio: 'ignore' })
+      const child = nodeSpawn(command, [...args], { stdio: 'ignore', windowsHide: true })
       child.on('error', () => resolve())
       child.on('exit', () => resolve())
     } catch {
