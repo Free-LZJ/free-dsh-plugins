@@ -714,11 +714,7 @@ export class TaskEngine {
     if (phase.phase !== 'settled' || phase.outcome.kind !== 'failed') {
       return { ok: false, message: '这条没有失败，不用重试' }
     }
-    // 失败的性质决定重试有没有意义：配置没配好、输入缺东西，重跑一百遍还是同一个结果，
-    // 那不是「再试一次」能解决的，得先把原因改掉。
-    const kind = phase.outcome.failure.kind
-    if (kind === 'config') return { ok: false, message: '这条失败是配置问题，改完配置再重试' }
-    if (kind === 'input') return { ok: false, message: '这条失败缺人给的信息，补上再重试' }
+    // 人可能已经修正配置或补全外部信息；旧失败类型不能永久封死新一轮执行。
     await this.runner.runChain(taskId)
     this.bump()
     return { ok: true }

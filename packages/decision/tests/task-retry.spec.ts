@@ -14,24 +14,24 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { TaskEngine } from '../src/task/engine.ts'
 import type { TaskConnector } from '../src/task/connector.ts'
-import type { FlowNode } from '../src/flow/types.ts'
+import type { FailureKind, FlowNode } from '../src/flow/types.ts'
 import { outcomeKind } from './support/phase.ts'
 
 /** 第一次跑必失败、`state.ok` 翻过来就成功的动作。 */
-function boomNode(state: { ok: boolean }): FlowNode {
+function boomNode(state: { ok: boolean; failure?: FailureKind }): FlowNode {
   return {
     type: 'boom',
     label: '会失败的动作',
     group: 'action',
     async run() {
       if (state.ok) return { ok: true, detail: '这次成了' }
-      return { ok: false, failure: 'transient', detail: '网络抽风' }
+      return { ok: false, failure: state.failure ?? 'transient', detail: '网络抽风' }
     },
   }
 }
 
 /** 一台假连接器，只带一个触发器和一个会失败的动作。 */
-function connector(state: { ok: boolean }): TaskConnector {
+function connector(state: { ok: boolean; failure?: FailureKind }): TaskConnector {
   return {
     id: 'fake',
     label: '假连接器',
@@ -68,7 +68,7 @@ function connector(state: { ok: boolean }): TaskConnector {
 }
 
 /** 起一台引擎，写一张「一个动作」的事件流。 */
-async function boot(state: { ok: boolean }): Promise<TaskEngine> {
+async function boot(state: { ok: boolean; failure?: FailureKind }): Promise<TaskEngine> {
   const home = mkdtempSync(join(tmpdir(), 'dsh-task-retry-'))
   mkdirSync(join(home, 'events'), { recursive: true })
   writeFileSync(join(home, 'events', 'a.yml'), [
@@ -87,6 +87,21 @@ async function boot(state: { ok: boolean }): Promise<TaskEngine> {
 }
 
 describe('重跑失败的任务（引擎层）', () => {
+  it.each(['config', 'input'] as const)('allows retry after fixing a %s failure', async failure => {
+    const state = { ok: false, failure }
+    const engine = await boot(state)
+    try {
+      await engine.emit({ type: 'fake.a', source: 'fake', payload: {} })
+      await engine.flush()
+      const failed = engine.view().tasks[0]!
+      expect(failed.phase).toMatchObject({ phase: 'settled', outcome: { kind: 'failed', failure: { kind: failure } } })
+      state.ok = true
+      expect((await engine.retry(failed.id)).ok).toBe(true)
+      expect(outcomeKind(engine.view().tasks[0])).toBe('succeeded')
+      expect(engine.view().tasks[0]?.activeRunId).not.toBe(failed.activeRunId)
+    } finally { engine.stop() }
+  })
+
   it('重试换一轮再跑，上一轮的记录留着', async () => {
     const state = { ok: false }
     const engine = await boot(state)
