@@ -298,8 +298,8 @@ export type TaskStoreKind = 'sqlite' | 'json'
 /**
  * 打开任务仓：能上 SQLite 就上，拿不到就回落 JSON。
  *
- * 探测走**变量路径的动态 import**：`node:sqlite` 是实验特性，不同 Node/Electron
- * 运行时不一定有，而实现文件可能还没打包进这一版。任何失败都只是回落，绝不抛——
+ * 只动态探测运行时驱动；本地实现静态引入，保证随单文件 npm 产物一起发布。
+ * `node:sqlite` 在不同 Node/Electron 运行时不一定有，拿不到时回落——
  * 一个跑不起来的数据层比慢一点的数据层好得多。
  * @param input - 目录、兼容用文件路径、日志出口。
  * @returns 仓储实例与它实际用的实现。
@@ -312,7 +312,6 @@ export async function openTaskStore(input: {
   try {
     // 先探驱动再建实现：驱动缺失时连模块都不必求值。
     await import('node:sqlite')
-    const { createSqliteTaskStore } = await import('./sqlite-store.ts')
     return { store: await createSqliteTaskStore(input.dir, input.log), kind: 'sqlite' }
   } catch {
     // 运行时没有 node:sqlite（版本差、Electron 裁剪）——回落，绝不抛。
