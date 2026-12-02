@@ -217,13 +217,13 @@ export async function createSqliteTaskStore(dir: string, log: (line: string) => 
     async trim({ limit, days }, now) {
       if (days > 0) {
         const floor = new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString()
-        db.prepare('DELETE FROM tasks WHERE updated_at < ?').run(floor)
+        db.prepare("DELETE FROM tasks WHERE phase = 'settled' AND updated_at < ?").run(floor)
       }
       if (limit > 0) {
         // 留**最新**的 limit 条：顺序由 SQL 决定，不靠数组次序。
         db.prepare(`
-          DELETE FROM tasks WHERE id NOT IN (
-            SELECT id FROM tasks ORDER BY updated_at DESC LIMIT ?
+          DELETE FROM tasks WHERE phase = 'settled' AND id NOT IN (
+            SELECT id FROM tasks WHERE phase = 'settled' ORDER BY updated_at DESC LIMIT ?
           )
         `).run(limit)
       }

@@ -194,11 +194,12 @@ export function createTaskStore(path: string): TaskStore {
       const floor = days > 0 ? now.getTime() - days * 24 * 60 * 60 * 1000 : Number.NEGATIVE_INFINITY
       // 顺序不能依赖数组现有次序：文件若是「旧在前」，`slice` 裁掉的就是**最新**的
       // （2026-11-11 真机踩到：44 条被裁成 2 条）。一律按 `updatedAt` 由新到旧再截。
+      const active = tasks.filter(task => task.phase.phase !== 'settled')
       const ordered = tasks
-        .filter(task => Date.parse(task.updatedAt) >= floor)
+        .filter(task => task.phase.phase === 'settled' && Date.parse(task.updatedAt) >= floor)
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
       // limit: 0 同样是「不限条数」，不是「全删」。
-      const kept = limit > 0 ? ordered.slice(0, limit) : ordered
+      const kept = [...active, ...(limit > 0 ? ordered.slice(0, limit) : ordered)]
       if (kept.length === tasks.length) return
       tasks = kept
       await persist()
