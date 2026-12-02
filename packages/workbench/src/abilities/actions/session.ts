@@ -327,8 +327,8 @@ export const followupAction: ActionNode<FollowupSpec, TaskContext> = defineActio
     if (sessionId === undefined || sessionId === '') {
       return failure('followup 动作缺少 sessionId：投递到已有会话必须写明目标会话', 'config')
     }
-    const text = spec.prompt ?? context.vars['prompt'] ?? ''
-    if (text === '') {
+    const text = fillTemplate(spec.prompt ?? '{prompt}', context.vars)
+    if (text.trim() === '') {
       return failure('followup 没有可投递的内容（规则里没写 prompt，事件投影里也没有）', 'config')
     }
     try {
