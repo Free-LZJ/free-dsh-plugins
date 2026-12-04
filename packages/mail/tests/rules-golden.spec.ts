@@ -22,7 +22,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Flow } from '@free-lzj/dsh-decision'
 
-import { acts, boot, mailEvent, SENDER } from './rules-harness.ts'
+import { acts, boot, identityOfUid, mailEvent, SENDER } from './rules-harness.ts'
 
 describe('生产规则文件能被解析', () => {
   it('四张图全都加载成功', async () => {
@@ -36,7 +36,7 @@ describe('生产规则文件能被解析', () => {
 describe('按来源分层：订阅与营销不进模型', () => {
   it('订阅刊物：已读 + 归档到订阅文件夹', async () => {
     const { engine, mailLog } = await boot()
-    await engine.emit(mailEvent({ uid: 11, from: { address: SENDER.subscribe } }))
+    await engine.emit(mailEvent(identityOfUid(11), { from: { address: SENDER.subscribe } }))
     await engine.flush()
     expect(mailLog).toEqual(['markRead', 'ensure:其他文件夹/订阅', 'move→其他文件夹/订阅'])
     engine.stop()
@@ -44,8 +44,7 @@ describe('按来源分层：订阅与营销不进模型', () => {
 
   it('营销邮件：precedence 与 list-unsubscribe 都在才认，已读 + 移到推广', async () => {
     const { engine, mailLog } = await boot()
-    await engine.emit(mailEvent({
-      uid: 12,
+    await engine.emit(mailEvent(identityOfUid(12), {
       from: { address: SENDER.promo },
       headers: { precedence: 'bulk', 'list-unsubscribe': '<mailto:u@example.com>' },
     }))
@@ -58,8 +57,7 @@ describe('按来源分层：订阅与营销不进模型', () => {
 describe('GitHub 通知：要动手的建会话，其余只推通知', () => {
   it('CI 挂了（实验）：markRead → 会话（worker）→ notify → 归档', async () => {
     const { engine, mailLog, actionLog } = await boot()
-    await engine.emit(mailEvent({
-      uid: 21,
+    await engine.emit(mailEvent(identityOfUid(21), {
       from: { address: SENDER.github },
       subject: 'Run failed: CI - main (3b5d6d8)',
       headers: {
@@ -76,8 +74,7 @@ describe('GitHub 通知：要动手的建会话，其余只推通知', () => {
 
   it('有人评论：只推状态通知，也归档', async () => {
     const { engine, mailLog, actionLog } = await boot()
-    await engine.emit(mailEvent({
-      uid: 22,
+    await engine.emit(mailEvent(identityOfUid(22), {
       from: { address: SENDER.github },
       subject: '[dsh-sidenote] 有人评论了',
       headers: {
@@ -96,8 +93,7 @@ describe('GitHub 通知：要动手的建会话，其余只推通知', () => {
 describe('Jira 转发：正文有单号才当工单', () => {
   it('发件人是 jira、正文带单号：读正文 → 抽单号 → 标已读 → 派单会话 → notify', async () => {
     const { engine, mailLog, actionLog } = await boot({ bodies: { 31: '请处理 PROJ-123456，谢谢。' } })
-    await engine.emit(mailEvent({
-      uid: 31,
+    await engine.emit(mailEvent(identityOfUid(31), {
       from: { address: SENDER.jira },
       subject: 'PROJ-123456 登录失败',
     }))
@@ -112,9 +108,9 @@ describe('Jira 转发：正文有单号才当工单', () => {
   it('同一张单同一轮又来一封：不再派单，只留一行跳过通知', async () => {
     const body = '请处理 PROJ-123456。'
     const { engine, actionLog } = await boot({ bodies: { 33: body, 34: body } })
-    await engine.emit(mailEvent({ uid: 33, from: { address: SENDER.jira }, subject: 'PROJ-123456 登录失败' }))
+    await engine.emit(mailEvent(identityOfUid(33), { from: { address: SENDER.jira }, subject: 'PROJ-123456 登录失败' }))
     await engine.flush()
-    await engine.emit(mailEvent({ uid: 34, from: { address: SENDER.jira }, subject: 'PROJ-123456 登录失败' }))
+    await engine.emit(mailEvent(identityOfUid(34), { from: { address: SENDER.jira }, subject: 'PROJ-123456 登录失败' }))
     await engine.flush()
     expect(actionLog.map(item => item.kind)).toEqual(['session', 'notify', 'notify'])
     expect(actionLog[2]?.title).toBe('Jira PROJ-123456：同一轮已派过单，跳过')
@@ -125,9 +121,9 @@ describe('Jira 转发：正文有单号才当工单', () => {
     const { engine, actionLog } = await boot({
       bodies: { 35: '请处理 PROJ-123456。', 36: 'PROJ-123456 登录失败\n状态\n已解决,待测 In progress\n退回次数:\n4 5\n解决结果\n完成' },
     })
-    await engine.emit(mailEvent({ uid: 35, from: { address: SENDER.jira }, subject: 'Jira-System (PROJ-123456) 登录失败' }))
+    await engine.emit(mailEvent(identityOfUid(35), { from: { address: SENDER.jira }, subject: 'Jira-System (PROJ-123456) 登录失败' }))
     await engine.flush()
-    await engine.emit(mailEvent({ uid: 36, from: { address: SENDER.jira }, subject: 'Jira-System (PROJ-123456) 登录失败' }))
+    await engine.emit(mailEvent(identityOfUid(36), { from: { address: SENDER.jira }, subject: 'Jira-System (PROJ-123456) 登录失败' }))
     await engine.flush()
     expect(actionLog.map(item => item.kind)).toEqual(['session', 'notify', 'session', 'notify'])
     engine.stop()
@@ -135,8 +131,7 @@ describe('Jira 转发：正文有单号才当工单', () => {
 
   it('发件人是 jira 但正文没有单号：落到兜底，按模型分类处理', async () => {
     const { engine, mailLog, actionLog } = await boot({ answer: 'other', bodies: { 32: '系统自动通知，无单号。' } })
-    await engine.emit(mailEvent({
-      uid: 32,
+    await engine.emit(mailEvent(identityOfUid(32), {
       from: { address: SENDER.jira },
       subject: '自动通知',
     }))
@@ -150,7 +145,7 @@ describe('Jira 转发：正文有单号才当工单', () => {
 describe('其余邮件：问一次模型，五类各有去处', () => {
   it('security：已读 + 红色通知', async () => {
     const { engine, mailLog, actionLog } = await boot({ answer: 'security', bodies: { 41: '异地登录提醒' } })
-    await engine.emit(mailEvent({ uid: 41, subject: '登录提醒' }))
+    await engine.emit(mailEvent(identityOfUid(41), { subject: '登录提醒' }))
     await engine.flush()
     expect(mailLog[0]).toBe('fetch:41')
     expect(acts(mailLog)).toEqual(['markRead'])
@@ -161,7 +156,7 @@ describe('其余邮件：问一次模型，五类各有去处', () => {
 
   it('dev：只推开发通知', async () => {
     const { engine, mailLog, actionLog } = await boot({ answer: 'dev', bodies: { 42: '构建成功' } })
-    await engine.emit(mailEvent({ uid: 42, subject: '构建通知' }))
+    await engine.emit(mailEvent(identityOfUid(42), { subject: '构建通知' }))
     await engine.flush()
     expect(acts(mailLog)).toEqual([])
     expect(actionLog[0]?.title).toBe('开发系统通知：构建通知')
@@ -170,7 +165,7 @@ describe('其余邮件：问一次模型，五类各有去处', () => {
 
   it('todo：推待办通知', async () => {
     const { engine, actionLog } = await boot({ answer: 'todo', bodies: { 43: '请提交周报' } })
-    await engine.emit(mailEvent({ uid: 43, subject: '周报' }))
+    await engine.emit(mailEvent(identityOfUid(43), { subject: '周报' }))
     await engine.flush()
     expect(actionLog[0]?.title).toBe('需要你处理：周报')
     engine.stop()
@@ -178,7 +173,7 @@ describe('其余邮件：问一次模型，五类各有去处', () => {
 
   it('newsletter：已读 + 移到推广', async () => {
     const { engine, mailLog } = await boot({ answer: 'newsletter', bodies: { 44: '本周精选' } })
-    await engine.emit(mailEvent({ uid: 44, subject: '本周精选' }))
+    await engine.emit(mailEvent(identityOfUid(44), { subject: '本周精选' }))
     await engine.flush()
     expect(acts(mailLog)).toEqual(['markRead', 'ensure:推广', 'move→推广'])
     engine.stop()
@@ -186,7 +181,7 @@ describe('其余邮件：问一次模型，五类各有去处', () => {
 
   it('other：推一条带发件人的通知', async () => {
     const { engine, actionLog } = await boot({ answer: 'other', bodies: { 45: '随便什么' } })
-    await engine.emit(mailEvent({ uid: 45, from: { address: SENDER.person }, subject: '闲聊' }))
+    await engine.emit(mailEvent(identityOfUid(45), { from: { address: SENDER.person }, subject: '闲聊' }))
     await engine.flush()
     expect(actionLog[0]?.title).toBe('其他邮件 · ' + SENDER.person + '：闲聊')
     engine.stop()
@@ -196,7 +191,7 @@ describe('其余邮件：问一次模型，五类各有去处', () => {
 describe('什么都没命中时的兜底', () => {
   it('模型答不出来：label 落到 uncertain，仍推一条通知', async () => {
     const { engine, actionLog } = await boot({ answer: '我不确定', bodies: { 51: '正文' } })
-    await engine.emit(mailEvent({ uid: 51, subject: '四不像' }))
+    await engine.emit(mailEvent(identityOfUid(51), { subject: '四不像' }))
     await engine.flush()
     expect(actionLog.map(item => item.kind)).toEqual(['notify'])
     expect(actionLog[0]?.title).toBe('其他邮件 · ' + SENDER.person + '：四不像')
@@ -207,7 +202,7 @@ describe('什么都没命中时的兜底', () => {
 describe('子工作流里的等待：挂起一次，醒来不重做', () => {
   it('派单会话挂起 → 唤醒 → 会话只建一次、通知照发、任务收场', async () => {
     const { engine, actionLog } = await boot({ bodies: { 61: '请处理 PROJ-123456。' }, waitForSession: true })
-    await engine.emit(mailEvent({ uid: 61, from: { address: SENDER.jira }, subject: 'PROJ-123456 挂了' }))
+    await engine.emit(mailEvent(identityOfUid(61), { from: { address: SENDER.jira }, subject: 'PROJ-123456 挂了' }))
     await engine.flush()
 
     const started = engine.view().tasks
@@ -272,8 +267,7 @@ describe('门禁：规则文件里的每条出边都得被走到', () => {
           ? {}
           : { bodies: run.again === undefined ? { [run.uid]: run.body } : { [run.uid]: run.body, [run.again]: run.body } }),
       })
-      const built = mailEvent({
-        uid: run.uid,
+      const built = mailEvent(identityOfUid(run.uid), {
         from: { address: run.from },
         subject: run.subject,
         ...(run.headers === undefined ? {} : { headers: run.headers }),
@@ -282,8 +276,7 @@ describe('门禁：规则文件里的每条出边都得被走到', () => {
       await engine.emit(built)
       await engine.flush()
       if (run.again !== undefined) {
-        await engine.emit(mailEvent({
-          uid: run.again,
+        await engine.emit(mailEvent(identityOfUid(run.again), {
           from: { address: run.from },
           subject: run.subject,
           ...(run.headers === undefined ? {} : { headers: run.headers }),

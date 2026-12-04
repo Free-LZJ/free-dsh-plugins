@@ -27,9 +27,10 @@
 
 import { ImapFlow, type ImapFlowOptions } from 'imapflow'
 import type {
-  AccountStatus, DraftAccount, FolderResult, MailAccount, MailAction, MailAttachment, MailDetail, MailboxView,
-  MovedMessage, NormalizedMessage, RouteResult,
+  AccountStatus, DraftAccount, FolderResult, MailAccount, MailAction, MailAttachment, MailDetail, MailLocator,
+  MailboxView, MovedMessage, NormalizedMessage, RouteResult,
 } from './types.ts'
+import { bareMessageIdOf } from './identity/types.ts'
 import { TRIAGE_HEADERS } from './headers.ts'
 import { type MailPart, parseDetail, previewOf, snippetOf, toSummary, addressesOf } from './message.ts'
 
@@ -947,6 +948,32 @@ export interface MailConnection {
    */
   scan(options: Omit<ScanOptions, 'account' | 'password' | 'timeoutSeconds'>): Promise<ScanOutcome>
   fetchDetail(folder: string, uid: number): Promise<MailDetail | undefined>
+  /**
+   * Every folder-and-UID location one Message-ID occupies.
+   *
+   * This is the only way back to a message whose UID changed: a Message-ID is
+   * assigned by the sender and survives every move, while a UID is the folder's
+   * own counter. Every folder is searched, because the move may have landed
+   * anywhere; a folder this session cannot select is skipped rather than
+   * failing the whole lookup, but a dead connection is reported (an empty
+   * answer must mean 'not here', never 'could not ask').
+   * @param messageId - the bare id, without angle brackets.
+   * @returns every location holding it; empty when no folder does.
+   */
+  searchByMessageId(messageId: string): Promise<readonly MailLocator[]>
+  /**
+   * Which of the given UIDs a folder still holds.
+   *
+   * Asked before writing, because a stale UID does not always make a server
+   * complain: some answer OK to a STORE or MOVE that matched nothing, and the
+   * action would be reported as applied while touching another message (or no
+   * message at all). An undefined answer means the server did not answer --
+   * unknown, not gone.
+   * @param folder - the mailbox to look in.
+   * @param uids - the UIDs about to be acted on.
+   * @returns the UIDs still present, or undefined when the server refused.
+   */
+  uidsAlive(folder: string, uids: readonly number[]): Promise<number[] | undefined>
   downloadAttachment(folder: string, uid: number, part: string): Promise<{ filename: string; contentType: string; content: NodeJS.ReadableStream } | undefined>
   applyAction(action: MailAction): Promise<RouteResult>
 }
@@ -1257,6 +1284,46 @@ export function createConnection(
       }
     },
 
+    async searchByMessageId(messageId: string): Promise<readonly MailLocator[]> {
+      const current = requireClient()
+      // A failing list() is the connection's problem, not a 'not found': it
+      // must reach the caller so the answer is 'could not ask', not 'gone'.
+      const listed = await current.list()
+      const found: MailLocator[] = []
+      for (const entry of listed) {
+        let lock: { release(): void } | undefined
+        try {
+          lock = await current.getMailboxLock(entry.path)
+          const uidValidity = asCount(current.mailbox?.uidValidity) ?? 0
+          const answer = await current.search({ header: { 'message-id': messageId } }, { uid: true })
+          if (!Array.isArray(answer)) continue
+          for (const raw of answer) {
+            const uid = Number(raw)
+            if (Number.isSafeInteger(uid) && uid > 0) found.push({ folder: entry.path, uid, uidValidity })
+          }
+        } catch (error: unknown) {
+          if (isOffline(fieldOf(error, 'code'))) throw error
+          // One folder this session will not select proves nothing about the rest.
+        } finally {
+          lock?.release()
+        }
+      }
+      // The loop SELECTed other mailboxes, and IDLE only reports the selected one.
+      await reselectWatched(current)
+      return found
+    },
+
+    async uidsAlive(folder: string, uids: readonly number[]): Promise<number[] | undefined> {
+      if (uids.length === 0) return []
+      const current = requireClient()
+      const lock = await current.getMailboxLock(folder)
+      try {
+        return await liveUids(current, uids, { uid: true })
+      } finally {
+        lock.release()
+      }
+    },
+
     async downloadAttachment(folder: string, uid: number, part: string): Promise<{ filename: string; contentType: string; content: NodeJS.ReadableStream } | undefined> {
       // A token that is not an IMAP section (a content id, most likely) is
       // refused here: asking the server for `BODY[<abc@example>]` earns a BAD
@@ -1436,22 +1503,6 @@ async function liveUids(
 }
 
 /**
- * A Message-ID in the form a `SEARCH HEADER` matches.
- *
- * The envelope carries it with the angle brackets IMAP requires; the search
- * argument is a substring of the header value, so dropping them matches the same
- * message without depending on how the server stores the brackets.
- * @param value - the envelope's `messageId`.
- * @returns the bare id, or `undefined` when the header is missing or empty.
- */
-function bareMessageId(value: unknown): string | undefined {
-  const text = textOf(value)
-  if (text === undefined) return undefined
-  const bare = text.replace(/^</, '').replace(/>$/, '').trim()
-  return bare === '' ? undefined : bare
-}
-
-/**
  * The Message-ID of each message, read from the folder that still holds them.
  *
  * This has to run before the source folder's lock is released — the headers
@@ -1471,7 +1522,7 @@ async function messageIdsOf(
   const ids = new Map<number, string>()
   try {
     for await (const message of client.fetch([...uids], { envelope: true }, options)) {
-      const id = bareMessageId(fieldOf(fieldOf(message, 'envelope'), 'messageId'))
+      const id = bareMessageIdOf(fieldOf(fieldOf(message, 'envelope'), 'messageId'))
       if (id !== undefined && Number.isSafeInteger(message.uid)) ids.set(message.uid, id)
     }
   } catch {

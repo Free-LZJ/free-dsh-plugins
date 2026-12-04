@@ -13,11 +13,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import {
   MAX_BODY_BYTES, MUTATION_HEADER, isMutationRequest, isSameOrigin, readJsonBody, registerRoutes,
+  respond,
   type RouteHost,
 } from '../src/routes.ts'
 import {
-  ACTION_PATH, ATTACHMENT_PATH, CONFIG_PATH, MESSAGE_PATH, MORE_PATH, PANEL_PATH, REFRESH_PATH, STATE_PATH,
+  ACTION_PATH, ATTACHMENT_PATH, CONFIG_PATH, LOCATE_PATH, MESSAGE_PATH, MORE_PATH, PANEL_PATH, REFRESH_PATH, STATE_PATH,
 } from '../src/paths.ts'
+import { identityKeyOf } from '../src/identity/types.ts'
 import type { MailState, RouteResult } from '../src/types.ts'
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
@@ -126,6 +128,7 @@ function host(overrides: Partial<RouteHost> = {}): RouteHost {
       },
     }),
     detail: async () => undefined,
+    locate: async () => ({ state: 'gone', reason: 'deleted' }),
     attachment: async () => undefined,
     panelDocument: () => '<!doctype html><title>mail</title>',
     action: async () => ok,
@@ -191,15 +194,27 @@ describe('reading a body', () => {
   })
 })
 
+describe('writing a body', () => {
+  it('turns an unserializable payload into a readable 500', () => {
+    const res = new RecordedResponse()
+    respond(res as unknown as ServerResponse, 200, { value: 1n })
+    expect(res.status).toBe(500)
+    expect(res.json).toMatchObject({
+      code: 'unserializable',
+      error: expect.stringContaining('response could not be serialized'),
+    })
+  })
+})
+
 describe('the registered routes', () => {
   it('registers exactly the paths the panel uses, all as exact routes', () => {
     const { routes } = mounted()
     for (const path of [
-      PANEL_PATH, STATE_PATH, MESSAGE_PATH, ATTACHMENT_PATH, ACTION_PATH, CONFIG_PATH, REFRESH_PATH, MORE_PATH,
+      PANEL_PATH, STATE_PATH, MESSAGE_PATH, LOCATE_PATH, ATTACHMENT_PATH, ACTION_PATH, CONFIG_PATH, REFRESH_PATH, MORE_PATH,
     ]) {
       expect(routes.has(path)).toBe(true)
     }
-    expect(routes.size).toBe(8)
+    expect(routes.size).toBe(9)
   })
 
   it('runs an older page through the same mutation guards as a refresh', async () => {
@@ -342,6 +357,51 @@ describe('the registered routes', () => {
     await call(MESSAGE_PATH, request({ url: `${MESSAGE_PATH}?accountId=a&folder=INBOX&uid=7` }), res as unknown as ServerResponse)
     expect(res.status).toBe(503)
     expect(res.json).toMatchObject({ code: 'account_offline' })
+  })
+
+  it('needs a mail:v3 key to locate a message', async () => {
+    const { call } = mounted()
+    for (const url of [
+      LOCATE_PATH,
+      `${LOCATE_PATH}?key=mail:v2:acc-1:INBOX:9:42`,
+      `${LOCATE_PATH}?key=hello`,
+    ]) {
+      const res = new RecordedResponse()
+      await call(LOCATE_PATH, request({ url }), res as unknown as ServerResponse)
+      expect(res.status).toBe(400)
+    }
+  })
+
+  it('answers where the message is now, and which account it belongs to', async () => {
+    const identity = { accountId: 'acc-1', kind: 'message-id', value: 'm7@example.test' } as const
+    const { call } = mounted(host({
+      locate: async () => ({
+        state: 'moved',
+        via: 'search',
+        previous: { folder: 'INBOX', uid: 7, uidValidity: 1 },
+        locator: { folder: 'Archive', uid: 12, uidValidity: 1 },
+      }),
+    }))
+    const res = new RecordedResponse()
+    await call(LOCATE_PATH, request({ url: `${LOCATE_PATH}?key=${encodeURIComponent(identityKeyOf(identity))}` }), res as unknown as ServerResponse)
+    expect(res.status).toBe(200)
+    expect(res.json).toMatchObject({ state: 'moved', accountId: 'acc-1', locator: { folder: 'Archive', uid: 12 } })
+  })
+
+  it('answers 410 when the message is gone, and 503 when the account is offline', async () => {
+    const identity = { accountId: 'acc-1', kind: 'message-id', value: 'm7@example.test' } as const
+    const url = `${LOCATE_PATH}?key=${encodeURIComponent(identityKeyOf(identity))}`
+
+    const gone = new RecordedResponse()
+    await mounted().call(LOCATE_PATH, request({ url }), gone as unknown as ServerResponse)
+    expect(gone.status).toBe(410)
+    expect(gone.json).toMatchObject({ state: 'gone', reason: 'deleted', accountId: 'acc-1' })
+
+    const offline = new RecordedResponse()
+    await mounted(host({ locate: async () => ({ state: 'unreachable', reason: '这个账号当前没有连接' }) }))
+      .call(LOCATE_PATH, request({ url }), offline as unknown as ServerResponse)
+    expect(offline.status).toBe(503)
+    expect(offline.json).toMatchObject({ code: 'account_offline', reason: '这个账号当前没有连接' })
   })
 
   it('needs a part to download an attachment', async () => {

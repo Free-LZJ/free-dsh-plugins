@@ -8,9 +8,7 @@
  * @module @free-lzj/dsh-mail/triage/types
  */
 
-import type {
-  PendingRecord as CorePending, Rule as CoreRule, Run as CoreRun,
-} from '@free-lzj/dsh-decision'
+import type { Rule as CoreRule } from '@free-lzj/dsh-decision'
 
 /* ───────────────────────── 对 mail 插件的结构依赖 ───────────────────────── */
 
@@ -41,47 +39,6 @@ export interface MailSummaryLike {
    * 这里（不是空串），所以 `headers.x === undefined` 与 `=== ''` 意思不同。
    */
   readonly headers: Readonly<Record<string, string | undefined>>
-}
-
-/** 邮件插件能执行的动作；与它的 `MailAction` 同形。 */
-export type MailActionLike =
-  | {
-      readonly op: 'markRead' | 'markUnread' | 'flag' | 'unflag' | 'delete'
-      readonly accountId: string
-      readonly folder: string
-      readonly uids: readonly number[]
-    }
-  | {
-      readonly op: 'move'
-      readonly accountId: string
-      readonly folder: string
-      readonly uids: readonly number[]
-      readonly targetFolder: string
-    }
-
-/** 邮件插件暴露给别的插件的那几个动词。 */
-export interface MailLike {
-  accounts(): readonly { readonly id: string; readonly name: string; readonly address: string }[]
-  listMailboxes(accountId: string): Promise<readonly { readonly path: string; readonly specialUse?: string }[]>
-  ensureFolder(
-    accountId: string,
-    path: string,
-  ): Promise<{ ok: true; path: string } | { ok: false; code: string; message: string }>
-  applyAction(action: MailActionLike): Promise<{ ok: true; applied?: number } | { ok: false; code: string; message: string }>
-  fetchDetail(
-    accountId: string,
-    folder: string,
-    uid: number,
-  ): Promise<
-    | {
-        readonly text: string
-        readonly subject: string
-        readonly from: { readonly address: string; readonly name?: string }
-        readonly date: string
-        readonly snippet: string
-      }
-    | undefined
-  >
 }
 
 /* ───────────────────────────────── 条件 ────────────────────────────────── */
@@ -206,61 +163,6 @@ export interface ActionSpec {
  */
 export type Rule = CoreRule<ConditionSpec, ActionSpec>
 
-
-/* ──────────────────────────────── 命中记录 ─────────────────────────────── */
-
-/*
- * 命中记录本身归内核（`@free-lzj/dsh-decision`）：它只管「写下来、读回来、按天裁」，
- * 不认识邮件。这里只说明**一封邮件在这条记录里长什么样**。
- */
-
-/** 记录里那封邮件：够人读懂，也够重读它（`accountId` + `uid`）。 */
-export interface MailEvent {
-  readonly accountId: string
-  readonly folder: string
-  readonly uid: number
-  readonly uidValidity: number
-  readonly from: string
-  readonly subject: string
-}
-
-/** 一条以邮件为输入的命中记录。 */
-export type Run = CoreRun<MailEvent>
-
-export type { RunAction, RunStatus } from '@free-lzj/dsh-decision'
-
-
-
-/** 排着队等撤销窗口过去的动作。 */
-export interface PendingAction extends CorePending {
-  readonly runId: string
-  readonly action: ActionSpec
-  readonly ruleId: string
-  /**
-   * 它为什么在这里。
-   *
-   * `undo` 是「等撤销窗口过去再执行」；`suggest` 是「等人点同意，不点就永远不做」。
-   * 两者共用一份队列与一份持久化，但**只有 `undo` 会被到期扫描取走**——否则一条
-   * 建议会在两分钟后悄悄变成自动执行，那正是「建议」这个词不该有的意思。
-   */
-  readonly kind: 'undo' | 'suggest'
-  /** 建议对应的那个工作台条目 id（只有 `suggest` 有）：点按钮时拿它反查该做什么。 */
-  readonly itemId?: string
-  /** 它是 `rule.then` 里的第几个；执行完要回填那条命中记录的这一项。 */
-  readonly actionIndex: number
-  /** 记录里显示的那几个字段。 */
-  readonly message: Run['event']
-  /**
-   * 重放这次动作需要的邮件摘要。
-   *
-   * 存摘要而不是等 120 秒后再去 IMAP 读一遍：那时候邮件可能已被别的客户端移走或
-   * 删掉，而摘要在到达时就已在内存里。它**不含正文**——磁盘上不留邮件内容。
-   */
-  readonly summary: MailSummaryLike
-  /** 排队时的账号名：message 里只有 id，延迟执行时拿不到名字。旧记录没有它。 */
-  readonly accountName?: string
-}
-
 /* ──────────────────────────────── 插件配置 ─────────────────────────────── */
 
 /** 一条命中记录最多留几天。 */
@@ -271,13 +173,6 @@ export const DEFAULT_RUN_HISTORY_LIMIT = 500
 
 /** 有副作用的动作默认等多久才真正执行（秒）。 */
 export const DEFAULT_UNDO_WINDOW_SECONDS = 120
-
-/** 规则文件里能出现的一切；YAML 的顶层就是一个规则数组。 */
-export interface RulesFile {
-  /** 规则文件版本；不认识的值会拒绝加载而不是猜。 */
-  readonly version: 1
-  readonly rules: readonly Rule[]
-}
 
 /** Loader 行的配置。规则本身在文件里，不在这行。 */
 export interface Config {
@@ -307,45 +202,4 @@ export interface Config {
    * 而它本来就不该出现在工作区里。
    */
   readonly model: string
-}
-
-/** 解析或校验规则文件时的结构化错误；`line` 有值时页面能指到行。 */
-export interface RuleFileError {
-  readonly message: string
-  readonly line?: number
-}
-
-/* ───────────────────────── 面板要读的视图 ───────────────────────── */
-
-/** 一次写操作的结果。 */
-export interface TriageResult {
-  readonly ok: boolean
-  readonly message?: string
-}
-
-/**
- * 面板读规则时拿到的视图。
- *
- * `config` 一起带出来是因为页面要显示那几个只读的全局开关：它们属于 Loader 行，
- * 页面改不了，但「现在到底开着没有」必须看得见。
- */
-export interface RulesView {
-  readonly rules: readonly Rule[]
-  /** 解析失败时的错误；此时 `rules` 是上一份可用的。 */
-  readonly error?: RuleFileError
-  readonly source: 'file' | 'default'
-  readonly path: string
-  /** 文件原文，页面拿它做「复制给 agent 的修改指令」。 */
-  readonly raw: string
-  /** 被丢弃的条目说明（写歪的规则）。 */
-  readonly dropped: readonly string[]
-  readonly config: Config
-}
-
-/** 试跑的结果：会命中哪条规则、会做什么。 */
-export interface TestView {
-  readonly ruleId: string
-  readonly ruleName: string
-  readonly actions: readonly { readonly kind: string; readonly detail: string }[]
-  readonly reason: string
 }

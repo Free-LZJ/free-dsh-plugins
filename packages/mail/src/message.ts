@@ -18,6 +18,7 @@
 // `expect-error` rather than `ignore` so the day mailparser ships types, the build says so.
 import { simpleParser } from 'mailparser'
 import { parseTriageHeaders } from './headers.ts'
+import { bareMessageIdOf } from './identity/types.ts'
 import type { MailAddress, MailAttachment, MailDetail, MailSummary } from './types.ts'
 
 /** Length of the list preview, in characters. */
@@ -249,11 +250,13 @@ export function toSummary(input: {
    */
   headers?: string | Buffer | undefined
 }): MailSummary {
+  const messageId = bareMessageIdOf(fieldOf(input.envelope, 'messageId'))
   return {
     accountId: input.accountId,
     folder: input.folder,
     uid: input.uid,
     uidValidity: input.uidValidity,
+    ...(messageId === undefined ? {} : { messageId }),
     subject: textOf(fieldOf(input.envelope, 'subject')) ?? NO_SUBJECT,
     from: addressesOf(fieldOf(input.envelope, 'from'))[0] ?? { address: '' },
     date: isoDate(fieldOf(input.envelope, 'date'), input.internalDate),

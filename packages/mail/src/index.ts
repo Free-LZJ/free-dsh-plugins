@@ -39,9 +39,13 @@ import { createStore, messageKey, type MailStore } from './store.ts'
 import { registerRoutes, type AttachmentPayload, type RouteHost } from './routes.ts'
 import { createTriage, type TriageEngine } from './triage/mount.ts'
 import type {
-  AccountStatus, DraftAccount, MailAccount, MailAction, MailDetail, MailReceivedPayload,
-  MailService, MailState, MailSummary, MailboxView, NormalizedMessage, RouteResult, ScanCursor,
+  AccountStatus, DraftAccount, MailAccount, MailAction, MailDetail, MailIdentity, MailLocator, MailOp,
+  MailRead, MailReceivedPayload, MailResolution, MailService, MailState, MailSummary, MailboxView,
+  NormalizedMessage, RouteResult, ScanCursor,
 } from './types.ts'
+import { createIdentityStore, type IdentityStore } from './identity/store.ts'
+import { createResolver } from './identity/resolve.ts'
+import { identityOfSummary } from './identity/types.ts'
 
 export * from './paths.ts'
 export * from './types.ts'
@@ -174,6 +178,23 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   const config = normalizeConfig(rawConfig)
   const store: MailStore = createStore({ path: join(mailHome(), 'mail', 'state.json') })
   const connections = new Map<string, MailConnection>()
+  /**
+   * Where each message was last seen, keyed by identity.
+   *
+   * The panel's snapshot is the fast path for what is on screen; this is the
+   * fast path for everything else -- a task opened a day later, a rule that
+   * files mail and then acts on it again. It is a cache: losing it costs a
+   * search, never a message.
+   */
+  const identities: IdentityStore = createIdentityStore({
+    path: join(mailHome(), 'mail', 'identities.db'),
+    log: (line: string) => ctx.logger.info(line),
+  })
+  const resolver = createResolver({
+    identities,
+    connectionOf: (accountId: string) => connections.get(accountId),
+    log: (line: string) => ctx.logger.info(line),
+  })
   const snapshots = new Map<string, MailSummary[]>()
   const mailboxes = new Map<string, MailboxView[]>()
   const statuses = new Map<string, Status>()
@@ -522,7 +543,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
           maxMessages: config.maxListMessages,
         })
         if (history.uidValidity === cursor.uidValidity) {
-          mergeSnapshot(accountId, history.messages.map(message => message.summary))
+          const rows = history.messages.map(message => message.summary)
+          mergeSnapshot(accountId, rows)
+          await rememberScanned(accountId, rows, history.uidValidity)
         }
       }
       const outcome = await connection.scan({
@@ -555,7 +578,12 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         return
       }
       uidValidityOf.set(accountId, outcome.uidValidity)
-      mergeSnapshot(accountId, outcome.messages.map(message => message.summary))
+      // Every row here was just seen by a pass, so this is the moment its place is
+      // known for certain: recorded before the trigger so a task created below can
+      // find its message again even if the ledger is the only thing that survives.
+      const rows = outcome.messages.map(message => message.summary)
+      mergeSnapshot(accountId, rows)
+      await rememberScanned(accountId, rows, outcome.uidValidity)
       applyFlagUpdates(accountId, folder, outcome.refreshed)
       dropVanished(accountId, folder, outcome.vanished)
       updateMailboxCounters(accountId, folder, outcome.counters)
@@ -738,6 +766,65 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   }
 
   /**
+   * Run one action at a coordinate, which is the only way this plugin writes.
+   *
+   * Every caller goes through here: the panel's buttons because they act on a
+   * row they just drew, and the resolver because it looked the coordinate up
+   * moments ago. Keeping one write path is what makes the snapshot edit
+   * (`applyActionLocally`) happen exactly once per successful action.
+   * @param action - the coordinate-addressed action.
+   * @returns the server's answer.
+   */
+  async function runActionAt(action: MailAction): Promise<RouteResult> {
+    const connection = connections.get(action.accountId)
+    if (connection === undefined) {
+      return { ok: false, code: 'account_offline', message: '这个账号当前没有连接' }
+    }
+    const result = await connection.applyAction(action)
+    if (result.ok) applyActionLocally(action)
+    return result
+  }
+
+  /** Put one operation onto one coordinate, in the shape the HTTP route speaks. */
+  function actionAt(accountId: string, locator: MailLocator, op: MailOp): MailAction {
+    if (op.op === 'move') {
+      return { op: 'move', accountId, folder: locator.folder, uids: [locator.uid], targetFolder: op.targetFolder }
+    }
+    return { op: op.op, accountId, folder: locator.folder, uids: [locator.uid] }
+  }
+
+  /** Why a message cannot be acted on, in the panel's words. */
+  function goneMessage(reason: 'deleted' | 'weak' | 'unknown'): string {
+    switch (reason) {
+      case 'deleted': return '这封邮件已经不在任何目录里了'
+      case 'weak': return '这封邮件没有 Message-ID，移动之后无法再定位'
+      case 'unknown': return '无法确认这封邮件的位置'
+    }
+  }
+
+  /**
+   * Record where a scan just saw each row.
+   *
+   * Done for every row a pass returns, refreshed ones included: a message the
+   * account read on another client has not moved, and rewriting its recorded
+   * place is cheaper than discovering later that the old one was stale.
+   * @param accountId - the account scanned.
+   * @param rows - the summaries the pass returned.
+   * @param uidValidity - the folder generation they belong to.
+   */
+  async function rememberScanned(accountId: string, rows: readonly MailSummary[], uidValidity: number): Promise<void> {
+    for (const row of rows) {
+      try {
+        await identities.remember(identityOfSummary(accountId, row), { folder: row.folder, uid: row.uid, uidValidity }, 'scan')
+      } catch (error: unknown) {
+        // The ledger is a cache: a row that could not be written is found again
+        // by search, so this must never fail the pass that saw it.
+        ctx.logger.warn('mail: recording ' + row.folder + '/' + String(row.uid) + ' failed: ' + describe(error))
+      }
+    }
+  }
+
+  /**
    * The mail capabilities other plugins use.
    *
    * Registered as a service rather than read out of a module global so a
@@ -778,29 +865,26 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
       return created
     },
 
-    applyAction: async (action: MailAction): Promise<RouteResult> => {
-      const connection = connections.get(action.accountId)
-      if (connection === undefined) {
-        return { ok: false, code: 'account_offline', message: '这个账号当前没有连接' }
+    applyAction: async (identity: MailIdentity, op: MailOp): Promise<RouteResult> => {
+      const located = await resolver.locate(identity)
+      if (located.state === 'unreachable') return { ok: false, code: 'account_offline', message: located.reason }
+      if (located.state === 'gone') return { ok: false, code: 'message_gone', message: goneMessage(located.reason) }
+      const result = await runActionAt(actionAt(identity.accountId, located.locator, op))
+      if (!result.ok) return result
+      // Keep the ledger in step with the action: a delete leaves nothing to find,
+      // and a move's answer carries the new UID when the server supports it.
+      if (op.op === 'delete') {
+        await identities.markGone(identity)
+      } else if (op.op === 'move') {
+        const landed = result.moved?.[0]
+        if (landed !== undefined) {
+          await identities.markMoved(identity, located.locator, { folder: landed.folder, uid: landed.uid, uidValidity: 0 })
+        }
       }
-      const result = await connection.applyAction(action)
-      if (result.ok) applyActionLocally(action)
       return result
     },
 
-    fetchDetail: async (accountId: string, folder: string, uid: number): Promise<MailDetail | undefined> => {
-      const connection = connections.get(accountId)
-      if (connection === undefined) return undefined
-      try {
-        return await connection.fetchDetail(folder, uid)
-      } catch (error: unknown) {
-        // "No such message" is the shape the signature promises, so a session
-        // that died under it is reported as absent and logged rather than thrown
-        // at a caller that has no way to act on the difference.
-        ctx.logger.warn(`mail: reading uid ${String(uid)} of ${accountId} failed: ${describe(error)}`)
-        return undefined
-      }
-    },
+    readMail: async (identity: MailIdentity): Promise<MailRead> => resolver.read(identity),
   }
 
   // `provide` rather than a bare `set`: it is what makes the name a service a
@@ -811,9 +895,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
   /**
    * 规则分诊：本插件是**连接器**，规则状态归工作台持有的那台引擎。
    *
-   * 规则文件、命中记录、待确认、撤销与到期执行都在 `@free-lzj/dsh-decision` 的
-   * `DecisionEngine` 里；工作台（`@free-lzj/dsh-workbench`）持有唯一一份并通过
-   * `ctx.workbench.decision` 露出来。装了就注册上去，没装就自己建一个同类的、写同一个
+   * 事件流、任务链、任务记录、撤销与到期执行都在 `@free-lzj/dsh-decision` 的
+   * `TaskEngine` 里；工作台（`@free-lzj/dsh-workbench`）持有唯一一份并通过
+   * `ctx.workbench.tasks` 露出来。装了就注册上去，没装就自己建一个同类的、写同一个
    * 数据目录（`$DSH_HOME/dsh-workbench/rules`），所以两种装法都只有一份规则。
    *
    * 它拿到的邮件能力就是上面那个服务——同一个对象，所以面板里点的动作与规则打出的
@@ -938,14 +1022,18 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         : { filename: found.filename, contentType: found.contentType, content: found.content }
     },
 
+    locate: async (identity: MailIdentity): Promise<MailResolution> => resolver.locate(identity),
+
     panelDocument: (): string => readFileSync(panelDocumentPath(), 'utf8'),
 
     action: async (input: unknown): Promise<RouteResult> => {
       const parsed = normalizeAction(input)
       if (!parsed.ok) return { ok: false, code: parsed.code, message: parsed.message }
-      // The same call the service hands out, so the panel and another plugin
-      // cannot drift into two versions of "read a message".
-      return await service.applyAction(parsed.value)
+      // A coordinate the panel just drew, so it writes directly: the panel has
+      // no identity to resolve from and does not need one -- it is acting on a
+      // row it can see. Everything that outlives that row goes through the
+      // service instead.
+      return await runActionAt(parsed.value)
     },
 
     config: async (input: unknown): Promise<RouteResult> => {
@@ -1108,6 +1196,9 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
         if (fallback !== undefined) clearInterval(fallback)
         for (const connection of connections.values()) void connection.stop()
         connections.clear()
+        // The ledger is a cache on disk; flushing it is best-effort and must not
+        // keep the plugin alive.
+        void identities.close()
       }
     }, 'mail: connections')
   })
@@ -1158,6 +1249,7 @@ export async function handOver(message: NormalizedMessage, deps: HandoverDeps): 
   deps.emit({
     accountId: deps.accountId,
     accountName: deps.accountName,
+    identity: identityOfSummary(deps.accountId, summary),
     summary,
     readBody: read,
   })

@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { TaskEngine, type TaskConnector } from '@free-lzj/dsh-decision'
-import { createMailConnector, mailKeyOf, type LlmLike, type MailOpsLike } from '../connector.ts'
+import { createMailConnector, identityKeyOf, type LlmLike, type MailOpsLike } from '../connector.ts'
 import type { Config } from './types.ts'
 import type { MailReceivedPayload } from '../types.ts'
 
@@ -125,16 +125,17 @@ export function createTriage(ctx: Context, deps: TriageDeps): TriageEngine {
     decision: () => coreOf(),
     emit(payload) {
       const summary = payload.summary
+      // 弱身份是头部字段的指纹：同一封信换个主题就变一个值，拿它去重会把两封信
+      // 错误地合成一条，所以只有在有真 Message-ID 时才去重。
+      const dedupe = payload.identity.kind === 'weak' ? {} : { dedupeKey: identityKeyOf(payload.identity) }
       void coreOf().emit({
         type: 'mail.received',
         source: 'mail',
-        dedupeKey: mailKeyOf({ accountId: payload.accountId, folder: summary.folder, uid: summary.uid, uidValidity: summary.uidValidity }),
+        ...dedupe,
         payload: {
-          accountId: payload.accountId,
           accountName: payload.accountName,
-          folder: summary.folder,
-          uid: summary.uid,
-          uidValidity: summary.uidValidity,
+          identity: payload.identity,
+          origin: { folder: summary.folder, uid: summary.uid, uidValidity: summary.uidValidity },
           from: summary.from,
           subject: summary.subject,
           date: summary.date,

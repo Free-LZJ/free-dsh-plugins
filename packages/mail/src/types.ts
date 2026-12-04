@@ -38,6 +38,76 @@ export interface MailAccount {
   readonly secure: boolean
 }
 
+/* ─────────────────────────── message identity ─────────────────────────── */
+
+/**
+ * How a message is identified.
+ *
+ * `message-id` is the RFC 5322 header, which is stable for the life of the
+ * message wherever it is filed. `weak` is a content fingerprint (sender, date,
+ * subject) for the rare message whose server reported no Message-ID: it can
+ * identify a message in practice but not prove it, so it never takes part in
+ * de-duplication and never overwrites a real one.
+ */
+export type MailIdentityKind = 'message-id' | 'weak'
+
+/**
+ * A message, independent of where it currently sits.
+ *
+ * This is the only thing a task, an event or a rule may store about a message.
+ * IMAP's `uid` is a sequence number that is only valid inside one folder and
+ * one generation — moving a message gives it a new one, which is exactly why
+ * storing a `uid` as identity breaks the moment a rule files the mail.
+ */
+export interface MailIdentity {
+  readonly accountId: string
+  readonly kind: MailIdentityKind
+  /** The bare Message-ID, or the fingerprint for a `weak` identity. */
+  readonly value: string
+}
+
+/**
+ * Where a message sits right now.
+ *
+ * A cache, never an identity: any of these three numbers can change between two
+ * reads. The identity store remembers the last one it saw so a moved message can
+ * be found again without a full search.
+ */
+export interface MailLocator {
+  readonly folder: string
+  readonly uid: number
+  readonly uidValidity: number
+}
+
+/** How a lookup found the message; the panel and the log quote it. */
+export type ResolveVia = 'scan' | 'moved' | 'search' | 'weak'
+
+/**
+ * The answer to "where is this message now".
+ *
+ * The four states are deliberately distinct: a message that moved is not a
+ * message that was deleted, and neither is a session that could not ask. The
+ * old `MailDetail | undefined` collapsed all three into "not found", which is
+ * how a filed message started reading as a missing one.
+ */
+export type MailResolution =
+  | { readonly state: 'found'; readonly via: ResolveVia; readonly locator: MailLocator }
+  | {
+      readonly state: 'moved'
+      readonly via: ResolveVia
+      /** Where it was when the caller last knew about it. */
+      readonly previous: MailLocator
+      readonly locator: MailLocator
+    }
+  /**
+   * `deleted`: searched everywhere and found nowhere. `weak`: this message
+   * carries no Message-ID, so there is nothing to search by — all the store can
+   * say is that its old location is empty. `unknown`: the account is not
+   * connected, which is not the same as "the message is gone".
+   */
+  | { readonly state: 'gone'; readonly reason: 'deleted' | 'weak' | 'unknown' }
+  | { readonly state: 'unreachable'; readonly reason: string }
+
 /* ─────────────────────────────── messages ─────────────────────────────── */
 
 /**
@@ -57,8 +127,21 @@ export interface MailSummary {
   readonly accountId: string
   readonly folder: string
   readonly uid: number
-  /** With `uid` this is the stable identity of a message across reconnects. */
+  /**
+   * The generation a `uid` belongs to; a change invalidates every uid in the
+   * folder. Together with `folder` and `uid` it is the message's **location**,
+   * not its identity — see {@link MailSummary.messageId}.
+   */
   readonly uidValidity: number
+  /**
+   * RFC 5322 `Message-ID`, without the angle brackets.
+   *
+   * This is what identifies a message: a `uid` is only meaningful inside one
+   * folder, and moving a message gives it a new one. Absent when the server's
+   * envelope did not report it — a message without a Message-ID (some senders
+   * omit it) has no stable identity of this kind.
+   */
+  readonly messageId?: string
   readonly subject: string
   readonly from: MailAddress
   readonly date: string
@@ -110,6 +193,29 @@ export interface MailDetail extends MailSummary {
   /** True when one body part was itself past the per-part cap, so it was cut. */
   readonly truncated: boolean
 }
+
+/**
+ * A message read by identity, with whatever the lookup had to report.
+ *
+ * `moved` carries both locations: the reading pane needs the new one, and the
+ * panel wants to say "已在「归档」里" rather than silently jumping.
+ */
+export type MailRead =
+  | {
+      readonly state: 'found'
+      readonly via: ResolveVia
+      readonly locator: MailLocator
+      readonly detail: MailDetail
+    }
+  | {
+      readonly state: 'moved'
+      readonly via: ResolveVia
+      readonly previous: MailLocator
+      readonly locator: MailLocator
+      readonly detail: MailDetail
+    }
+  | { readonly state: 'gone'; readonly reason: 'deleted' | 'weak' | 'unknown' }
+  | { readonly state: 'unreachable'; readonly reason: string }
 
 /* ──────────────────────────── IMAP (host only) ─────────────────────────── */
 
@@ -258,7 +364,17 @@ export interface MailState {
   readonly config: MailConfigView
 }
 
-/** `POST /dsh-mail/action`. */
+/**
+ * One action, addressed by identity rather than by location.
+ *
+ * What a rule or a task says: "mark **this** message read". Where the message
+ * happens to live at execution time is the service's problem.
+ */
+export type MailOp =
+  | { readonly op: 'markRead' | 'markUnread' | 'flag' | 'unflag' | 'delete' }
+  | { readonly op: 'move'; readonly targetFolder: string }
+
+/** `POST /dsh-mail/action`: the panel's own route, over the rows it is showing. */
 export type MailAction =
   | {
       readonly op: 'markRead' | 'markUnread' | 'flag' | 'unflag' | 'delete'
@@ -384,10 +500,17 @@ export interface MailService {
   listMailboxes(accountId: string): Promise<readonly MailboxView[]>
   /** Create the folder unless it is already there; never throws. */
   ensureFolder(accountId: string, path: string): Promise<FolderResult>
-  /** Run one action (markRead / flag / move / delete) over a set of UIDs. */
-  applyAction(action: MailAction): Promise<RouteResult>
-  /** Read one message with its body; undefined when it cannot be read. */
-  fetchDetail(accountId: string, folder: string, uid: number): Promise<MailDetail | undefined>
+  /**
+   * Run one action on one message, addressed by identity.
+   *
+   * The service resolves the identity itself, so a rule that files a message and
+   * then acts on it again — or a task undone a day later — still reaches the
+   * right message after it moved. `message_moved` / `message_gone` in the
+   * failure code are the honest answers when it cannot.
+   */
+  applyAction(identity: MailIdentity, op: MailOp): Promise<RouteResult>
+  /** Read one message by identity; moved / gone / unreachable are distinct. */
+  readMail(identity: MailIdentity): Promise<MailRead>
 }
 
 /**
@@ -400,6 +523,15 @@ export interface MailService {
 export interface MailReceivedPayload {
   readonly accountId: string
   readonly accountName: string
+  /**
+   * The message's identity, which is what every consumer stores.
+   *
+   * Carried alongside `summary` rather than derived by each listener: the
+   * Message-ID lives in the summary, but the fallback for a message without one
+   * is a fingerprint of header fields, and every consumer computing it
+   * independently is how two of them end up disagreeing about one message.
+   */
+  readonly identity: MailIdentity
   readonly summary: MailSummary
   /** Read the message's text; at most one fetch, however often it is called. */
   readonly readBody: () => Promise<string>

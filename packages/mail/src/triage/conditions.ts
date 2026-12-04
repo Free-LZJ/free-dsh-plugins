@@ -146,7 +146,7 @@ export const headerCondition: Condition = {
 /**
  * `regex`：对指定字段做正则匹配。
  *
- * 正则的**编译放在加载期**（`src/rules.ts` 会预编译一遍），所以这里假定 pattern
+ * 正则的**编译放在迁移期**（`MAIL_VOCABULARY.validate` 会预编译一遍），所以这里假定 pattern
  * 已经能编译。运行期仍用 try/catch 兜一层：一个还没被校验过的规则不该让整封邮件
  * 的处理崩掉。
  */

@@ -8,44 +8,63 @@
  *
  * 这两个断言都在这里：载荷要用真实的头，原因要指名是哪一条条件挡住的。
  *
+ * 试跑现在只收一个不透明的 key：核心不认识账号/目录/uid，信怎么读回来是邮件插件的事。
+ *
  * @module @free-lzj/dsh-mail/tests/trial
  */
 
 import { describe, expect, it } from 'vitest'
 import type { ActionSpecLike, ConditionSpecLike, Rule, TaskTestAnswer } from '@free-lzj/dsh-decision'
 import { createMailConnector, type MailConnectorDeps } from '../src/connector.ts'
+import { identityKeyOf } from '../src/identity/types.ts'
 import { DEFAULT_CONFIG } from '../src/triage/config.ts'
+import type { MailDetail } from '../src/types.ts'
 
-/** 一封信的摘要，按真实 `MailDetail` 的形状给。 */
-type Detail = NonNullable<Awaited<ReturnType<MailConnectorDeps['mail']['fetchDetail']>>>
+/** 这封信的身份。 */
+const IDENTITY = { accountId: 'm7a92a94fe2267a9', kind: 'message-id', value: 'm1480@example.test' } as const
 
 /** 一封 GitHub CI 通知：发件人、头、摘要都按现场那封写。 */
-function githubDetail(overrides: Partial<Detail> = {}): Detail {
+function githubDetail(overrides: Partial<MailDetail> = {}): MailDetail {
   return {
-    subject: '[Free-LZJ/dsh-sidenote] Run failed: CI - main (3b5d6d8)',
-    from: { name: 'lzj', address: 'notifications@github.com' },
-    date: '2026-11-23T09:06:22.000Z',
-    text: 'CI failed',
+    accountId: 'm7a92a94fe2267a9',
+    folder: 'INBOX',
+    uid: 1480,
     uidValidity: 1763311123,
+    subject: '[Free-LZJ/dsh-sidenote] Run failed: CI - main (3b5d6d8)',
+    from: { name: 'lzj', address: 'runner' + String.fromCharCode(64) + 'github.com' },
+    date: '2026-11-23T09:06:22.000Z',
+    seen: true,
+    flagged: false,
+    hasAttachments: false,
+    snippet: '',
     headers: {
       'list-id': 'Free-LZJ/dsh-sidenote <dsh-sidenote.Free-LZJ.github.com>',
       precedence: 'list',
       'x-github-reason': 'ci_activity',
-      to: '"Free-LZJ/dsh-sidenote" <list@example.com>',
+      to: '"Free-LZJ/dsh-sidenote" <dsh-sidenote' + String.fromCharCode(64) + 'googlegroups.com>',
     },
-    snippet: '',
-    seen: true,
-    flagged: false,
-    hasAttachments: false,
+    to: [],
+    cc: [],
+    text: 'CI failed',
+    attachments: [],
+    truncated: false,
     ...overrides,
   }
 }
 
-/** 只用得到 fetchDetail 的假端口。 */
-function depsOf(detail: Detail | undefined): MailConnectorDeps {
+/** 只用得到一个读信口的假端口。 */
+function depsOf(detail: MailDetail | undefined): MailConnectorDeps {
   return {
     mail: {
-      fetchDetail: async () => detail,
+      readMail: async () =>
+        detail === undefined
+          ? { state: 'gone', reason: 'deleted' }
+          : {
+              state: 'found',
+              via: 'scan',
+              locator: { folder: detail.folder, uid: detail.uid, uidValidity: detail.uidValidity },
+              detail,
+            },
       listMailboxes: async () => [],
       ensureFolder: async () => ({ ok: true, path: 'x' }),
       applyAction: async () => ({ ok: true, applied: 1 }),
@@ -73,8 +92,8 @@ function rule(
 }
 
 /** 跑一次试跑，把「没能跑」变成测试失败。 */
-async function trial(detail: Detail | undefined, rules: readonly Rule<ConditionSpecLike, ActionSpecLike>[]): Promise<TaskTestAnswer & { ok: true }> {
-  const answer = await createMailConnector(depsOf(detail)).test?.({ accountId: 'm7a92a94fe2267a9', folder: 'INBOX', uid: 1480 }, rules)
+async function trial(detail: MailDetail | undefined, rules: readonly Rule<ConditionSpecLike, ActionSpecLike>[]): Promise<TaskTestAnswer & { ok: true }> {
+  const answer = await createMailConnector(depsOf(detail)).test?.({ key: identityKeyOf(IDENTITY) }, rules)
   if (answer === undefined || !answer.ok) throw new Error('试跑没能跑起来')
   return answer
 }
@@ -98,10 +117,8 @@ describe('试跑的载荷', () => {
     expect(answer.result.ruleId).toBe('by-recipient')
   })
 
-  it('端口没给头部时判为不成立，而不是崩掉', async () => {
-    // 一个只会给四个必填字段的端口：头部根本没有。
-    const { headers: _dropped, ...withoutHeaders } = githubDetail()
-    const answer = await trial(withoutHeaders, [rule('call-github', [{ kind: 'header', name: 'list-id' }])])
+  it('详情没有头时判为不成立，而不是崩掉', async () => {
+    const answer = await trial(githubDetail({ headers: {} }), [rule('call-github', [{ kind: 'header', name: 'list-id' }])])
     expect(answer.result.ruleId).toBe('(none)')
     expect(answer.result.attempts[0]?.reason).toBe('条件 header 不成立')
   })

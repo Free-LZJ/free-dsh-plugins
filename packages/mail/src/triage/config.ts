@@ -1,9 +1,8 @@
 /**
  * 邮件这一侧的词表：哪些条件、哪些动作存在，每个字段怎么收窄，以及三态的默认值。
  *
- * 「结构」那部分（顶层是不是数组、name 有没有、id 重不重复、priority 是不是整数）
- * 在 `@free-lzj/dsh-decision` 的 `config.ts` 里；这里只回答内核不知道的事：
- * **一封邮件的 `from` 条件该带什么字段、`move` 动作必须有文件夹**。
+ * 运行期结构归节点图；这里只回答内核不知道的事：**一封邮件的 `from` 条件该带
+ * 什么字段、`move` 动作必须有文件夹**。
  *
  * **丢弃而不整体失败**是刻意的：一份 20 条的文件里有一条写歪，用户要的是另外 19 条
  * 继续工作，而不是整个分诊停摆。
@@ -14,7 +13,7 @@
 import {
   DEFAULT_DECISION_CONFIG, DEFAULT_RUN_HISTORY_LIMIT, DEFAULT_RUN_RETENTION_DAYS, DEFAULT_UNDO_WINDOW_SECONDS,
   MAX_INSTRUCTIONS_LENGTH, MAX_NAME_LENGTH, MAX_PATTERN_LENGTH, MAX_UNDO_WINDOW_SECONDS, clamped, integer, named,
-  normalizeDecisionConfig, normalizeRules as normalizeRuleList, stringList, type RuleVocabulary,
+  normalizeDecisionConfig, stringList, type RuleVocabulary,
 } from '@free-lzj/dsh-decision'
 import { isRecord, text } from '@free-lzj/dsh-decision'
 import type {
@@ -153,15 +152,6 @@ export const MAIL_VOCABULARY: RuleVocabulary<ConditionSpec, ActionSpec> = {
   normalizeCondition,
   normalizeAction,
   validate: validateRegexes,
-}
-
-/**
- * 把一份规则数组收成可信、可用、有序的规则表。
- * @param input - YAML 解析出来的顶层值。
- * @returns 排好序的规则与被丢弃的条目。
- */
-export function normalizeRules(input: unknown): { readonly rules: readonly Rule[]; readonly dropped: readonly string[] } {
-  return normalizeRuleList(input, MAIL_VOCABULARY)
 }
 
 /** 发货默认的仓库根目录；发货规则里的 `{repoRoot}` 就是它。 */

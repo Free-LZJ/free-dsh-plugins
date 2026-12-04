@@ -54,11 +54,9 @@ describe('templateValuesOf', () => {
   /** The smallest payload the templates care about. */
   function payload(): MailEventPayload {
     return {
-      accountId: 'qq',
       accountName: '工作邮箱',
-      folder: 'INBOX',
-      uid: 229676,
-      uidValidity: 3,
+      identity: { accountId: 'qq', kind: 'message-id', value: 'm229676@example.test' },
+      origin: { folder: 'INBOX', uid: 229676, uidValidity: 3 },
       from: { address: 'notifications@github.com', name: 'GitHub' },
       subject: 'Run failed: E2E',
       date: '2026-11-10T00:00:00Z',

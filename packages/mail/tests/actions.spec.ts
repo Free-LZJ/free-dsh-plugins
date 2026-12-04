@@ -1,9 +1,9 @@
 /**
- * 邮件域的四个动作里会改坐标的那两个：move 与 archive。
+ * 邮件域的四个动作里会改位置的那两个：move 与 archive。
  *
- * 一个移动会给邮件在目标文件夹里**新的 UID**，所以「撤销」不能拿事件里的原坐标
- * 往回搬——那既不报错也不生效，界面会报「回滚成功」而邮件还在原处。这两个用例
- * 守的就是撤销必须使用移动答回来的新位置，拿不到就明确失败。
+ * 移动只是换了个座位——信还是那一封。所以撤销不需要服务器回什么新位置：拿同一个
+ * 身份搬回事件里记着的原目录就行。旧实现靠移动答回来的新 UID 往回搬，服务器不给
+ * （缺 UIDPLUS）就声称撤销失败；这两个用例钉住的是「身份不随移动而变」。
  *
  * @module @free-lzj/dsh-mail/tests/actions
  */
@@ -12,35 +12,38 @@ import { describe, expect, it } from 'vitest'
 import type { TaskContext } from '@free-lzj/dsh-decision'
 import { mailActions } from '../src/connector.ts'
 import type { MailOpsLike } from '../src/connector.ts'
+import type { MailIdentity, MailLocator, MailOp } from '../src/types.ts'
 
 /** 一次 applyAction 的入参，测试里直接比对。 */
-type Action = Record<string, unknown>
+interface Call {
+  readonly identity: MailIdentity
+  readonly op: MailOp
+}
+
+/** 测试里那封信：身份与座位都写死，好比对。 */
+const IDENTITY: MailIdentity = { accountId: 'acc', kind: 'message-id', value: 'm7@example.test' }
+const ORIGIN: MailLocator = { folder: 'INBOX', uid: 7, uidValidity: 1 }
 
 /** 一个记下每次改动、可以照脚本回答的邮件端口。 */
 function mailOps(options: {
-  /** 移动答回来的新位置；缺省表示服务器没给（缺 UIDPLUS）。 */
-  readonly moved?: readonly { readonly folder: string; readonly uid: number }[]
   /** 撤销时让服务器拒绝。 */
   readonly refuseBack?: boolean
   /** 账号声明的归档文件夹。 */
   readonly archive?: string
-} = {}): { mail: MailOpsLike; calls: Action[] } {
-  const calls: Action[] = []
+} = {}): { mail: MailOpsLike; calls: Call[] } {
+  const calls: Call[] = []
   const mail: MailOpsLike = {
-    fetchDetail: async () => undefined,
+    readMail: async () => ({ state: 'gone', reason: 'deleted' }),
     listMailboxes: async () => options.archive === undefined
       ? []
       : [{ path: options.archive, specialUse: '\\Archive' }],
     ensureFolder: async (_accountId, path) => ({ ok: true, path }),
-    applyAction: async (action) => {
-      const one = action as Action
-      calls.push(one)
-      if (options.refuseBack === true && one['targetFolder'] === 'INBOX') {
+    applyAction: async (identity, op) => {
+      calls.push({ identity, op })
+      if (options.refuseBack === true && op.op === 'move' && op.targetFolder === 'INBOX') {
         return { ok: false, code: 'imap_rejected', message: '服务器拒绝了' }
       }
-      return options.moved === undefined
-        ? { ok: true, applied: 1 }
-        : { ok: true, applied: 1, moved: options.moved }
+      return { ok: true, applied: 1 }
     },
   }
   return { mail, calls }
@@ -55,11 +58,17 @@ function contextOf(mail: MailOpsLike): TaskContext {
       kind: 'mail:new',
       at: '2026-01-01T00:00:00.000Z',
       payload: {
-        accountId: 'acc',
-        folder: 'INBOX',
-        uid: 7,
+        accountName: '工作邮箱',
+        identity: IDENTITY,
+        origin: ORIGIN,
         subject: 'Hi',
         from: { address: '[REDACTED]' },
+        date: '2026-01-01T00:00:00.000Z',
+        headers: {},
+        snippet: '',
+        seen: false,
+        flagged: false,
+        hasAttachments: false,
       },
     } as never,
     vars: {},
@@ -78,26 +87,27 @@ async function run(kind: 'move' | 'archive', spec: Record<string, unknown>, mail
 }
 
 describe('move 的撤销', () => {
-  it('用移动答回来的新坐标搬回去，而不是事件里的原坐标', async () => {
-    const { mail, calls } = mailOps({ moved: [{ folder: 'Trash', uid: 104 }] })
+  it('搬过去按身份 + 目标目录，搬回来按同一个身份 + 原目录', async () => {
+    const { mail, calls } = mailOps()
     const outcome = await run('move', { folder: 'Trash' }, mail)
     expect(outcome.ok).toBe(true)
     expect(outcome.detail).toBe('已移动到「Trash」')
-    expect(calls[0]).toMatchObject({ op: 'move', folder: 'INBOX', uids: [7], targetFolder: 'Trash' })
+    expect(calls[0]).toEqual({ identity: IDENTITY, op: { op: 'move', targetFolder: 'Trash' } })
 
     await outcome.undo?.()
-    // 邮件现在在 Trash 里 uid 104；拿 INBOX 的 7 去搬，服务器什么也找不到。
-    expect(calls[1]).toMatchObject({ op: 'move', folder: 'Trash', uids: [104], targetFolder: 'INBOX' })
+    expect(calls[1]).toEqual({ identity: IDENTITY, op: { op: 'move', targetFolder: 'INBOX' } })
   })
 
-  it('服务器没给新位置时明确失败，而不是假装搬回去了', async () => {
-    const { mail } = mailOps()
+  it('服务器不回新位置也不影响撤销——身份没变', async () => {
+    const { mail, calls } = mailOps()
     const outcome = await run('move', { folder: 'Trash' }, mail)
-    await expect(outcome.undo?.()).rejects.toThrow('缺 UIDPLUS')
+    await outcome.undo?.()
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.op).toEqual({ op: 'move', targetFolder: 'INBOX' })
   })
 
   it('撤销被服务器拒绝时把原因抛出去', async () => {
-    const { mail } = mailOps({ moved: [{ folder: 'Trash', uid: 104 }], refuseBack: true })
+    const { mail } = mailOps({ refuseBack: true })
     const outcome = await run('move', { folder: 'Trash' }, mail)
     await expect(outcome.undo?.()).rejects.toThrow('服务器拒绝了')
   })
@@ -112,15 +122,15 @@ describe('move 的撤销', () => {
 })
 
 describe('archive 的撤销', () => {
-  it('用账号声明的 \\Archive，撤销同样按新坐标搬回原文件夹', async () => {
-    const { mail, calls } = mailOps({ moved: [{ folder: 'Archive', uid: 200 }], archive: 'Archive' })
+  it('用账号声明的 \\Archive，撤销按同一个身份搬回原目录', async () => {
+    const { mail, calls } = mailOps({ archive: 'Archive' })
     const outcome = await run('archive', {}, mail)
     expect(outcome.ok).toBe(true)
     expect(outcome.detail).toBe('已归档到「Archive」')
-    expect(calls[0]).toMatchObject({ op: 'move', folder: 'INBOX', uids: [7], targetFolder: 'Archive' })
+    expect(calls[0]).toEqual({ identity: IDENTITY, op: { op: 'move', targetFolder: 'Archive' } })
 
     await outcome.undo?.()
-    expect(calls[1]).toMatchObject({ op: 'move', folder: 'Archive', uids: [200], targetFolder: 'INBOX' })
+    expect(calls[1]).toEqual({ identity: IDENTITY, op: { op: 'move', targetFolder: 'INBOX' } })
   })
 
   it('账号没有声明归档文件夹时判配置失败', async () => {
@@ -132,9 +142,9 @@ describe('archive 的撤销', () => {
   })
 
   it('规则里写了 folder 就用它，不去问账号', async () => {
-    const { mail, calls } = mailOps({ moved: [{ folder: '旧邮件', uid: 201 }] })
+    const { mail, calls } = mailOps()
     const outcome = await run('archive', { folder: '旧邮件' }, mail)
     expect(outcome.ok).toBe(true)
-    expect(calls[0]).toMatchObject({ targetFolder: '旧邮件' })
+    expect(calls[0]?.op).toEqual({ op: 'move', targetFolder: '旧邮件' })
   })
 })

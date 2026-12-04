@@ -18,6 +18,7 @@ import { defineAction, fillTemplate, TaskEngine } from '@free-lzj/dsh-decision'
 import type { FlowContext, FlowNode, FlowNodeSpec, TaskConnector } from '@free-lzj/dsh-decision'
 
 import { createMailConnector, MAIL_EVENT, type LlmLike, type MailEventPayload, type MailOpsLike } from '../src/connector.ts'
+import { identityKeyOf, type MailIdentity, type MailLocator } from '../src/identity/types.ts'
 import { DEFAULT_CONFIG } from '../src/triage/config.ts'
 
 /**
@@ -69,13 +70,70 @@ export const SENDER = {
   person: 'someone' + AT + 'example.org',
 } as const
 
+/**
+ * 造一个「这封信」的身份：Message-ID 里带着 uid，测试里一眼看得出是哪一封。
+ * @param uid - 测试给这封信编的号。
+ * @param accountId - 收件账号；默认就是台子里那个。
+ * @returns 带 Message-ID 的身份。
+ */
+export function identityOfUid(uid: number, accountId = 'qq'): MailIdentity {
+  return { accountId, kind: 'message-id', value: 'm' + String(uid) + '@example.test' }
+}
+
+/**
+ * 造一个「这封信现在在哪儿」：目录 + 目录内序号。
+ * @param uid - 目录内的序号。
+ * @param folder - 目录；默认收件箱。
+ * @returns 位置。
+ */
+export function originOfUid(uid: number, folder = 'INBOX'): MailLocator {
+  return { folder, uid, uidValidity: 1 }
+}
+
+/**
+ * 从身份里取回测试编的号。
+ * @param identity - 身份。
+ * @returns 编号；认不出来时是 0（正文自然是空的）。
+ */
+function uidOf(identity: MailIdentity): number {
+  const matched = /m(\d+)@/.exec(identity.value)
+  return matched === null ? 0 : Number(matched[1])
+}
+
+/**
+ * 一封读出来的正文。
+ * @param uid - 这封信的编号。
+ * @param text - 正文。
+ * @returns 详情；只填规则会读到的那几项。
+ */
+function detailOf(uid: number, text: string) {
+  return {
+    ...originOfUid(uid),
+    accountId: 'qq',
+    subject: '主题',
+    from: { address: SENDER.person },
+    date: '2026-11-10T00:00:00Z',
+    seen: false,
+    flagged: false,
+    hasAttachments: false,
+    snippet: text.slice(0, 80),
+    headers: {},
+    to: [],
+    cc: [],
+    text,
+    attachments: [],
+    truncated: false,
+  }
+}
+
 /** 一台记账的邮件服务：正文按 uid 给，动作按顺序进 log。 */
 export function ops(log: string[], bodies: Readonly<Record<number, string>>): MailOpsLike {
   return {
-    async fetchDetail(_accountId, _folder, uid) {
+    async readMail(identity) {
+      const uid = uidOf(identity)
       const text = bodies[uid] ?? ''
       log.push('fetch:' + String(uid))
-      return { subject: '主题', from: { address: SENDER.person }, date: '2026-11-10T00:00:00Z', text }
+      return { state: 'found', via: 'scan', locator: originOfUid(uid), detail: detailOf(uid, text) }
     },
     async listMailboxes() {
       return []
@@ -84,9 +142,8 @@ export function ops(log: string[], bodies: Readonly<Record<number, string>>): Ma
       log.push('ensure:' + path)
       return { ok: true, path }
     },
-    async applyAction(action) {
-      const spec = action as { op?: string; targetFolder?: string }
-      log.push(spec.op === 'move' ? 'move→' + String(spec.targetFolder) : String(spec.op))
+    async applyAction(_identity, op) {
+      log.push(op.op === 'move' ? 'move→' + op.targetFolder : op.op)
       return { ok: true, applied: 1 }
     },
   }
@@ -211,14 +268,20 @@ export function dshActions(log: ActionEntry[], options: { readonly waitForSessio
   }
 }
 
-/** 造一封邮件事件。 */
-export function mailEvent(over: Partial<MailEventPayload>): { type: string; source: string; dedupeKey: string; payload: MailEventPayload } {
+/**
+ * 造一封邮件事件。
+ * @param identity - 这封信是谁（不随移动而变）。
+ * @param over - 其余载荷字段，按需要盖。
+ * @returns 引擎能收的事件。
+ */
+export function mailEvent(
+  identity: MailIdentity,
+  over: Partial<MailEventPayload> = {},
+): { type: string; source: string; dedupeKey: string; payload: MailEventPayload } {
   const payload: MailEventPayload = {
-    accountId: 'qq',
     accountName: '工作邮箱',
-    folder: 'INBOX',
-    uid: 101,
-    uidValidity: 1,
+    identity,
+    origin: originOfUid(uidOf(identity)),
     from: { address: SENDER.person },
     subject: '一封邮件',
     date: '2026-11-10T00:00:00Z',
@@ -232,7 +295,7 @@ export function mailEvent(over: Partial<MailEventPayload>): { type: string; sour
   return {
     type: MAIL_EVENT,
     source: 'mail',
-    dedupeKey: 'mail:' + payload.accountId + ':' + payload.folder + ':' + String(payload.uid),
+    dedupeKey: identityKeyOf(payload.identity),
     payload,
   }
 }

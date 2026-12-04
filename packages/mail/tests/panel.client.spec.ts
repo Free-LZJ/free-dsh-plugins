@@ -164,6 +164,29 @@ const JUNK_EMPTY: MailState = {
   messages: [...STATE.messages],
 }
 
+/**
+ * The message a task points at, as the Host reports where it lives now.
+ *
+ * The task holds an identity (`mail:v3:…`), never a seat: the message moved to
+ * another folder, so its uid there is a different number.
+ */
+const FOCUS_KEY = 'mail:v3:message-id:acc-1:m11@example.test'
+const MOVED_RESOLUTION = {
+  state: 'moved',
+  via: 'search',
+  accountId: 'acc-1',
+  previous: { folder: 'INBOX', uid: MESSAGE.uid, uidValidity: MESSAGE.uidValidity },
+  locator: { folder: '已归档', uid: 31, uidValidity: 9 },
+}
+
+/** The same message, fetched at the seat the Host just reported. */
+const MOVED_DETAIL: MailDetail = {
+  ...DETAIL,
+  folder: '已归档',
+  uid: 31,
+  uidValidity: 9,
+}
+
 /* ──────────────────────────────── harness ─────────────────────────────── */
 
 /** The same mailbox, with a different answer to "may remote images load". */
@@ -189,6 +212,13 @@ interface Routes {
    */
   readonly afterWrite?: Reply
   readonly message?: Reply
+  /**
+   * The answer to `/locate`: where the message a task points at lives now.
+   *
+   * It is asked before `/message` whenever the panel is opened with a `key`,
+   * because the address carries an identity and the panel needs a seat.
+   */
+  readonly locate?: Reply
 }
 
 /** One mutating request the panel made, so a test can assert on the body. */
@@ -205,46 +235,69 @@ const settle = (window: DOMWindow, ms = 40): Promise<void> =>
  * @param routes - canned Host answers.
  * @param bodyAttributes - extra attributes for the panel's own `<body>`, which
  * stands in for the Host shell's theme tokens (the bridge reads them off a body).
- * @returns the window and every uncaught error the document raised.
+ * @param panelUrl - the address the panel is loaded from; a `?key=` here is how
+ * the workbench asks it to open one particular message.
+ * @returns the window, every uncaught error the document raised, and every
+ * request it made (mutations separately, so a body can be asserted).
  */
 async function renderPanel(
   routes: Routes,
   bodyAttributes = '',
-): Promise<{ window: DOMWindow; errors: readonly string[]; writes: readonly WriteCall[] }> {
+  panelUrl = 'http://localhost/dsh-mail/panel',
+): Promise<{
+  window: DOMWindow
+  errors: readonly string[]
+  writes: readonly WriteCall[]
+  reads: readonly string[]
+}> {
   const errors: string[] = []
   const writes: WriteCall[] = []
+  const reads: string[] = []
   const virtualConsole = new VirtualConsole()
   virtualConsole.on('jsdomError', (error: Error) => errors.push(error.message))
   const html = readFileSync(PANEL_FILE, 'utf8').replace('<body>', `<body${bodyAttributes}>`)
   const dom = new JSDOM(html, {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
-    url: 'http://localhost/dsh-mail/panel',
+    url: panelUrl,
     virtualConsole,
     beforeParse(window) {
       // jsdom ships no fetch; the panel reads through it and writes when it marks
       // a message read, which is the one mutating call the list makes by itself.
       window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input)
+        const requested = String(input)
         if (init?.method === 'POST') {
-          writes.push({ url, body: JSON.parse(String(init.body)) as unknown })
+          writes.push({ url: requested, body: JSON.parse(String(init.body)) as unknown })
           // Every write says `{ok:true}`; the panel reads the effect back through
           // the GET routes rather than guessing it.
-          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true }),
+            json: async () => ({ ok: true }),
+          }
         }
-        const reply = url.startsWith('/dsh-mail/message')
+        reads.push(requested)
+        const reply = requested.startsWith('/dsh-mail/message')
           ? routes.message
-          : writes.length > 0 ? routes.afterWrite ?? routes.state : routes.state
+          : requested.startsWith('/dsh-mail/locate')
+            ? routes.locate
+            : writes.length > 0 ? routes.afterWrite ?? routes.state : routes.state
         const status = reply?.status ?? (reply ? 200 : 404)
-        const body = reply ? reply.body : { error: 'no fixture for ' + url }
-        return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) }
+        const body = reply ? reply.body : { error: 'no fixture for ' + requested }
+        return {
+          ok: status >= 200 && status < 300,
+          status,
+          text: async () => JSON.stringify(body),
+          json: async () => body,
+        }
       }) as unknown as typeof window.fetch
       // Deleting asks before it deletes, and jsdom does not implement the question.
       window.confirm = () => true
     },
   })
   await settle(dom.window)
-  return { window: dom.window, errors, writes }
+  return { window: dom.window, errors, writes, reads }
 }
 
 /* ───────────────────────────────── tests ──────────────────────────────── */
@@ -596,6 +649,57 @@ describe('the mail panel document', () => {
     expect(root.style.getPropertyValue('--mail-fg')).toBe('#e8eaee')
     expect(root.dataset.mailTokens).toBe('')
     expect(root.dataset.mailScheme).toBe('dark')
+  })
+
+  it('opens the message a task points at, wherever it lives now', async () => {
+    // 看板点到邮件节点时，地址里只有身份：位置是现问的，所以邮件被移动过也照样打得开。
+    const panel = await renderPanel(
+      {
+        state: { body: STATE },
+        locate: { body: MOVED_RESOLUTION },
+        message: { body: MOVED_DETAIL },
+      },
+      '',
+      'http://localhost/dsh-mail/panel?key=' + encodeURIComponent(FOCUS_KEY),
+    )
+    await settle(panel.window, 80)
+    const doc = panel.window.document
+    expect(panel.reads.some((one) => one.startsWith('/dsh-mail/locate?key=' + encodeURIComponent(FOCUS_KEY)))).toBe(true)
+    // 正文按问出来的座位取（新目录、新 uid），不是任务里记下的旧座位。
+    expect(panel.reads.some((one) => one.startsWith('/dsh-mail/message?')
+      && one.includes('folder=' + encodeURIComponent('已归档'))
+      && one.includes('uid=31'))).toBe(true)
+    expect(doc.querySelector('.m-subject')?.textContent).toBe('季度评审纪要')
+    expect(doc.querySelector<HTMLElement>('.m-read-content')?.hidden).toBe(false)
+    expect(doc.querySelector<HTMLElement>('.m-read-empty')?.hidden).toBe(true)
+  })
+
+  it('says the message is gone instead of blaming the body', async () => {
+    const panel = await renderPanel(
+      { state: { body: STATE }, locate: { status: 410, body: { state: 'gone', reason: 'deleted' } } },
+      '',
+      'http://localhost/dsh-mail/panel?key=' + encodeURIComponent(FOCUS_KEY),
+    )
+    await settle(panel.window, 80)
+    const empty = panel.window.document.querySelector<HTMLElement>('.m-read-empty')
+    expect(empty?.hidden).toBe(false)
+    expect(empty?.textContent).toBe('这封邮件已经不在邮箱里了（可能已被删除）。')
+    // 问不到位置就不去按旧座位读正文，否则用户看到的是「读取正文失败」。
+    expect(panel.reads.some((one) => one.startsWith('/dsh-mail/message'))).toBe(false)
+  })
+
+  it('names the account that is offline instead of guessing', async () => {
+    const panel = await renderPanel(
+      {
+        state: { body: STATE },
+        locate: { status: 503, body: { error: 'account offline', code: 'account_offline', reason: '这个账号当前没有连接' } },
+      },
+      '',
+      'http://localhost/dsh-mail/panel?key=' + encodeURIComponent(FOCUS_KEY),
+    )
+    await settle(panel.window, 80)
+    expect(panel.window.document.querySelector('.m-read-empty')?.textContent)
+      .toBe('读不到这封邮件：这个账号当前没有连接')
   })
 
 })

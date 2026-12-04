@@ -17,11 +17,19 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import {
+  isMutationRequest as sharedMutationRequest,
+  isSameOrigin,
+  readJsonBody as readBoundedJsonBody,
+  respondJsonText,
+} from '@free-lzj/dsh-host-http'
 // Type-only: the `ctx.webServer` service merge these routes register on.
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type { MailDetail, MailState, RouteResult } from './types.ts'
+import type { MailDetail, MailIdentity, MailResolution, MailState, RouteResult } from './types.ts'
+import { identityOfKey } from './identity/types.ts'
 import {
-  ACTION_PATH, ATTACHMENT_PATH, CONFIG_PATH, MESSAGE_PATH, MORE_PATH, PANEL_PATH, REFRESH_PATH, STATE_PATH,
+  ACTION_PATH, ATTACHMENT_PATH, CONFIG_PATH, LOCATE_PATH, MESSAGE_PATH, MORE_PATH, PANEL_PATH, REFRESH_PATH,
+  STATE_PATH,
 } from './paths.ts'
 
 /** Header a mutating request must carry, together with a JSON content type. */
@@ -54,10 +62,8 @@ export const PANEL_CSP = [
   "form-action 'none'",
 ].join('; ')
 
-/** What reading a request body produced. */
-export type BodyResult =
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly status: number; readonly error: string }
+export type { BodyResult } from '@free-lzj/dsh-host-http'
+export { isSameOrigin }
 
 /** One attachment as it is streamed back to the browser. */
 export interface AttachmentPayload {
@@ -72,6 +78,15 @@ export interface RouteHost {
   state(): MailState
   /** One message body, or undefined when it is gone. */
   detail(accountId: string, folder: string, uid: number): Promise<MailDetail | undefined>
+  /**
+   * Where a message is now, by identity.
+   *
+   * Answers the question the one above cannot: a place it no longer occupies is
+   * not a 404 but a `moved` answer carrying the place it does occupy.
+   * @param identity - the message to find.
+   * @returns where it is, or why it could not be found.
+   */
+  locate(identity: MailIdentity): Promise<MailResolution>
   /** One attachment, or undefined when it is gone. */
   attachment(accountId: string, folder: string, uid: number, part: string): Promise<AttachmentPayload | undefined>
   /** The panel document, read from disk. */
@@ -102,39 +117,12 @@ export interface RouteHost {
 }
 
 /**
- * Whether a request came from the page this server sent, so a document on
- * another origin cannot read a route through the user's browser.
- *
- * A browser states the relationship in `Sec-Fetch-Site`; a request that carries
- * no such header is not a cross-site document request (a local client, or an
- * older browser), and one that states `same-origin` or `none` is the harness's
- * own page or a direct navigation. Any stated `Origin` must still name the host
- * the request was addressed to.
- * @param req - the incoming request.
- * @returns true when the request comes from this server's own page.
- */
-export function isSameOrigin(req: IncomingMessage): boolean {
-  const site = req.headers['sec-fetch-site']
-  if (typeof site === 'string' && site !== 'same-origin' && site !== 'none') return false
-  const origin = req.headers.origin
-  if (typeof origin !== 'string') return true
-  try {
-    return new URL(origin).host === req.headers.host
-  } catch {
-    // An unparseable Origin is not this server's own page.
-    return false
-  }
-}
-
-/**
  * Whether a mutating request carries the marks only this page makes.
  * @param req - the incoming request.
  * @returns true when the request may change message state or configuration.
  */
 export function isMutationRequest(req: IncomingMessage): boolean {
-  if (req.headers[MUTATION_HEADER] !== '1') return false
-  const type = req.headers['content-type']
-  return typeof type === 'string' && type.toLowerCase().startsWith('application/json')
+  return sharedMutationRequest(req, MUTATION_HEADER)
 }
 
 /**
@@ -142,29 +130,8 @@ export function isMutationRequest(req: IncomingMessage): boolean {
  * @param req - the incoming request.
  * @returns the parsed value, or the status and message to answer with.
  */
-export async function readJsonBody(req: IncomingMessage): Promise<BodyResult> {
-  const chunks: Buffer[] = []
-  let size = 0
-  try {
-    for await (const chunk of req) {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
-      size += buffer.byteLength
-      if (size > MAX_BODY_BYTES) {
-        req.resume()
-        return { ok: false, status: 413, error: 'request body too large' }
-      }
-      chunks.push(buffer)
-    }
-  } catch (error: unknown) {
-    return { ok: false, status: 400, error: `unreadable request body: ${describe(error)}` }
-  }
-  const raw = Buffer.concat(chunks).toString('utf8')
-  if (raw.trim().length === 0) return { ok: false, status: 400, error: 'request body must be JSON' }
-  try {
-    return { ok: true, value: JSON.parse(raw) }
-  } catch {
-    return { ok: false, status: 400, error: 'request body must be JSON' }
-  }
+export function readJsonBody(req: IncomingMessage) {
+  return readBoundedJsonBody(req, { maxBytes: MAX_BODY_BYTES, drainOnTooLarge: true })
 }
 
 /**
@@ -213,18 +180,13 @@ export function respond(res: ServerResponse, status: number, payload: unknown): 
     // every poll would fail the same way. Answer with what went wrong, and where,
     // instead of throwing into the guard, which could only say "state failed".
     const where = bigintPaths(payload)
-    status = 500
     body = JSON.stringify({
       error: `response could not be serialized: ${describe(error)}${where.length === 0 ? '' : ` at ${where.join(', ')}`}`,
       code: 'unserializable',
     })
+    status = 500
   }
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
-  })
-  res.end(body)
+  respondJsonText(res, status, body)
 }
 
 /**
@@ -333,6 +295,30 @@ export function registerRoutes(ctx: Context, host: RouteHost): void {
       }
       respond(res, 200, detail)
     }, 'reading a message'), 'mail.message-route')
+
+    register(LOCATE_PATH, guard(async (req, res) => {
+      const key = queryOf(req).get('key')
+      const identity = key === null ? undefined : identityOfKey(key)
+      if (identity === undefined) {
+        respond(res, 400, { error: 'a mail:v3 key is required' })
+        return
+      }
+      const resolution = await host.locate(identity)
+      // Three answers, three statuses: the panel decides whether to follow the
+      // message, to say it is gone, or to say the account is offline, and
+      // putting that decision in the status keeps the panel's handling flat.
+      if (resolution.state === 'unreachable') {
+        respond(res, 503, { error: 'account offline', code: 'account_offline', reason: resolution.reason })
+        return
+      }
+      // The panel has to switch its folder rail to where the message is now, so
+      // the answer carries the account alongside the place.
+      if (resolution.state === 'gone') {
+        respond(res, 410, { ...resolution, accountId: identity.accountId })
+        return
+      }
+      respond(res, 200, { ...resolution, accountId: identity.accountId })
+    }, 'locating a message'), 'mail.locate-route')
 
     register(ATTACHMENT_PATH, guard(async (req, res) => {
       const query = queryOf(req)

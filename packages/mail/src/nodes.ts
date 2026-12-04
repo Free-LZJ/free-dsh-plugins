@@ -19,15 +19,13 @@
 import type { FlowNode, FlowNodeSpec } from '@free-lzj/dsh-decision'
 import { routeOf } from './model-route.ts'
 import type { MailConnectorDeps } from './connector.ts'
+import { asMailPayload } from './payload.ts'
 
 /** 默认正文字节上限：够做匹配与分类，又不至于把内存吃光。 */
 const DEFAULT_MAX_BYTES = 32 * 1024
 
 /** 从事件投影里取一个必填字段。 */
-function required(context: { readonly event: Readonly<Record<string, string>> }, key: string): string | undefined {
-  const value = context.event[key]
-  return value === undefined || value === '' ? undefined : value
-}
+// （`mail.fetch` 已改为只认身份：见 `run` 里对 `asMailPayload` 的使用。）
 
 /**
  * `mail.fetch`：把正文读进 `memory`。
@@ -48,23 +46,19 @@ function fetchNode(deps: MailConnectorDeps): FlowNode {
     },
     outputs: [{ key: 'body', persist: false, label: '正文纯文本' }],
     async run(spec: FlowNodeSpec, context) {
-      const accountId = required(context, 'accountId')
-      const folder = required(context, 'folder')
-      const rawUid = required(context, 'uid')
-      if (accountId === undefined || folder === undefined || rawUid === undefined) {
-        return { ok: false, detail: '事件里缺 accountId / folder / uid，读不了正文', failure: 'config' }
-      }
-      const uid = Number(rawUid)
-      if (!Number.isInteger(uid) || uid < 0) {
-        return { ok: false, detail: `事件里的 uid「${rawUid}」不是正整数`, failure: 'config' }
+      // 节点只认身份：位置由邮件插件自己解析，所以规则先把它移到别处、再读正文也读得到。
+      const event = context.task?.event
+      const payload = event === undefined ? undefined : asMailPayload(event.payload)
+      if (payload === undefined) {
+        return { ok: false, detail: '事件里找不到这封邮件的身份，读不了正文', failure: 'config' }
       }
       const limit = typeof spec.config?.['maxBytes'] === 'number'
         ? Math.max(1, spec.config['maxBytes'])
         : DEFAULT_MAX_BYTES
 
-      let detail
+      let reading
       try {
-        detail = await deps.mail.fetchDetail(accountId, folder, uid)
+        reading = await deps.mail.readMail(payload.identity)
       } catch (error: unknown) {
         return {
           ok: false,
@@ -72,12 +66,16 @@ function fetchNode(deps: MailConnectorDeps): FlowNode {
           failure: 'transient',
         }
       }
-      if (detail === undefined) {
-        return { ok: false, detail: '这封邮件已经不在原目录了', failure: 'transient' }
+      if (reading.state !== 'found' && reading.state !== 'moved') {
+        return {
+          ok: false,
+          detail: reading.state === 'unreachable' ? `读不到这封邮件：${reading.reason}` : '这封邮件已经不在邮箱里了',
+          failure: 'transient',
+        }
       }
 
-      const text = detail.text.slice(0, limit)
-      const truncated = detail.text.length > limit ? `（截断自 ${String(detail.text.length)} 字）` : ''
+      const text = reading.detail.text.slice(0, limit)
+      const truncated = reading.detail.text.length > limit ? `（截断自 ${String(reading.detail.text.length)} 字）` : ''
       return { ok: true, detail: `读到 ${String(text.length)} 字${truncated}`, output: { body: text } }
     },
   }

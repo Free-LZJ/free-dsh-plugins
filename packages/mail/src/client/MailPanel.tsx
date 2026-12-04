@@ -15,10 +15,10 @@
  * @module @free-lzj/dsh-mail/client/MailPanel
  */
 
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import { currentFocus, subscribeFocus, type MailFocus } from './focus.ts'
+import { clearFocus, currentFocus, subscribeFocus } from './focus.ts'
 
 /** Route the Host half serves the panel document on. */
 const PANEL_SRC = '/dsh-mail/panel'
@@ -41,12 +41,19 @@ export type MailPanelProps = PropsRuntime<'main'> & PropsLocale<'panel.mail'>
  * @returns the framed panel document.
  */
 export function MailPanel({ t }: MailPanelProps): ReactNode {
-  // 看板跳过来时带着「哪一封」；地址是外部唯一能决定这份文档看什么的东西。
-  const focus = useSyncExternalStore(subscribeFocus, currentFocus, currentFocus)
+  // 看板跳过来时带着「哪一封」的身份；地址是外部唯一能决定这份文档看什么的东西。
+  const pending = useSyncExternalStore(subscribeFocus, currentFocus, currentFocus)
+  // 引信只该点一次：把最后打开的那一封留在本地，之后清掉待办，地址不会跟着变回去。
+  const [opened, setOpened] = useState<string | undefined>(pending)
+  useEffect(() => {
+    if (pending === undefined) return
+    setOpened(pending)
+    clearFocus()
+  }, [pending])
   return (
     <div style={{ display: 'flex', height: '100%', minHeight: 0, minWidth: 0 }}>
       <iframe
-        src={srcOf(focus)}
+        src={srcOf(pending ?? opened)}
         title={t('title')}
         style={{ flex: 1, width: '100%', border: 0, display: 'block', background: 'transparent' }}
       />
@@ -54,8 +61,8 @@ export function MailPanel({ t }: MailPanelProps): ReactNode {
   )
 }
 
-/** 面板文档的地址：指定了哪一封就多带三个参数，文档自己会打开它。 */
-function srcOf(focus: MailFocus | undefined): string {
-  if (focus === undefined) return PANEL_SRC
-  return `${PANEL_SRC}?${new URLSearchParams({ accountId: focus.accountId, folder: focus.folder, uid: focus.uid }).toString()}`
+/** 面板文档的地址：点名了某一封就带上它的身份，位置由文档自己问 Host。 */
+function srcOf(key: string | undefined): string {
+  if (key === undefined) return PANEL_SRC
+  return `${PANEL_SRC}?${new URLSearchParams({ key }).toString()}`
 }

@@ -10,17 +10,37 @@ import { describe, expect, it } from 'vitest'
 import { executeFlow, FlowNodeRegistry, createControlNodes } from '@free-lzj/dsh-decision'
 import type { Flow, FlowContext } from '@free-lzj/dsh-decision'
 import { createMailFlowNodes, pickLabel } from '../src/nodes.ts'
-import type { LlmLike, MailConnectorDeps, MailOpsLike } from '../src/connector.ts'
+import type { LlmLike, MailConnectorDeps, MailEventPayload, MailOpsLike } from '../src/connector.ts'
+
+/** 测试里那封信：身份与座位写死，好比对。 */
+const IDENTITY = { accountId: 'acc', kind: 'message-id', value: 'm7' + String.fromCharCode(64) + 'example.test' } as const
+const ORIGIN = { folder: 'INBOX', uid: 7, uidValidity: 1 } as const
+
+/** 一份按真实形状写的详情；正文由调用方给。 */
+function detailOf(text: string) {
+  return {
+    ...ORIGIN,
+    accountId: 'acc',
+    subject: 'Hi',
+    from: { address: 'someone' + String.fromCharCode(64) + 'example.org' },
+    date: '2026-11-15T00:00:00.000Z',
+    seen: false,
+    flagged: false,
+    hasAttachments: false,
+    snippet: '',
+    headers: {},
+    to: [],
+    cc: [],
+    text,
+    attachments: [],
+    truncated: false,
+  }
+}
 
 /** 一封读得到的邮件。 */
 function mailOps(text = '这是一封邮件的正文'): MailOpsLike {
   return {
-    fetchDetail: async () => ({
-      subject: 'Hi',
-      from: { address: 'a@example.com' },
-      date: '2026-11-15T00:00:00.000Z',
-      text,
-    }),
+    readMail: async () => ({ state: 'found', via: 'scan', locator: ORIGIN, detail: detailOf(text) }),
     listMailboxes: async () => [],
     ensureFolder: async (_accountId, path) => ({ ok: true, path }),
     applyAction: async () => ({ ok: true }),
@@ -55,6 +75,27 @@ function deps(overrides: Partial<MailConnectorDeps> = {}): MailConnectorDeps {
 /** 事件投影。 */
 const event = { accountId: 'acc', folder: 'INBOX', uid: '7', from: 'a@example.com', subject: 'Hi', snippet: '摘要' }
 
+
+/** 事件载荷：节点读正文时只认它里面的身份。 */
+const payload: MailEventPayload = {
+  accountName: '工作邮箱',
+  identity: { ...IDENTITY },
+  origin: { ...ORIGIN },
+  from: { address: 'someone' + String.fromCharCode(64) + 'example.org' },
+  subject: 'Hi',
+  date: '2026-11-15T00:00:00.000Z',
+  headers: {},
+  snippet: '摘要',
+  seen: false,
+  flagged: false,
+  hasAttachments: false,
+}
+
+/** 一个带着这封邮件全量视图的流程上下文。 */
+function taskOf(eventPayload: unknown): never {
+  // 节点只读 `task.event.payload`；完整的 Task 不是这里要证明的东西。
+  return { event: { payload: eventPayload } } as never
+}
 describe('mail.fetch', () => {
   it('正文进 memory，不进 vars', async () => {
     const nodes = createMailFlowNodes(deps({ mail: mailOps('很长的正文') }))
@@ -67,6 +108,7 @@ describe('mail.fetch', () => {
       taskId: 't',
       flowId: 'f',
       runId: 'r',
+      task: taskOf(payload),
       record: () => {},
       log: () => {},
     } as FlowContext
@@ -76,15 +118,16 @@ describe('mail.fetch', () => {
     expect('output' in result && result.output?.['body']).toBe('很长的正文')
   })
 
-  it('事件缺 uid 时记 config 失败，不去读邮箱', async () => {
+  it('事件里没有身份时记 config 失败，不去读邮箱', async () => {
     let called = false
     const nodes = createMailFlowNodes(deps({
-      mail: { ...mailOps(), fetchDetail: async () => { called = true; return undefined } },
+      mail: { ...mailOps(), readMail: async () => { called = true; return { state: 'gone', reason: 'deleted' } } },
     }))
     const fetchNode = nodes.find(node => node.type === 'mail.fetch')!
     const result = await fetchNode.run({ id: 'n', type: 'mail.fetch' }, {
       event: { accountId: 'acc', folder: 'INBOX' },
       vars: {}, memory: {}, facts: {}, taskId: 't', flowId: 'f', runId: 'r',
+      task: taskOf({ subject: 'Hi' }),
       record: () => {}, log: () => {},
     } as FlowContext)
     expect(result.ok).toBe(false)
@@ -93,10 +136,11 @@ describe('mail.fetch', () => {
   })
 
   it('邮件已经不在了记 transient', async () => {
-    const nodes = createMailFlowNodes(deps({ mail: { ...mailOps(), fetchDetail: async () => undefined } }))
+    const nodes = createMailFlowNodes(deps({ mail: { ...mailOps(), readMail: async () => ({ state: 'gone', reason: 'deleted' }) } }))
     const fetchNode = nodes.find(node => node.type === 'mail.fetch')!
     const result = await fetchNode.run({ id: 'n', type: 'mail.fetch' }, {
       event, vars: {}, memory: {}, facts: {}, taskId: 't', flowId: 'f', runId: 'r',
+      task: taskOf(payload),
       record: () => {}, log: () => {},
     } as FlowContext)
     expect('failure' in result && result.failure).toBe('transient')
@@ -254,7 +298,6 @@ describe('classify', () => {
     )
     expect('failure' in result && result.failure).toBe('config')
   })
-
   it('把 provider/model 拆开交给宿主，而不是整串塞进 model', async () => {
     const routes: unknown[] = []
     const metas: unknown[] = []
@@ -327,7 +370,7 @@ describe('两个节点接进图里', () => {
       ],
     }
     const records: string[] = []
-    const result = await executeFlow(flow, { taskId: 't', runId: 'r', event, evaluate: async () => true }, {
+    const result = await executeFlow(flow, { taskId: 't', runId: 'r', event, task: taskOf(payload), evaluate: async () => true }, {
       registry,
       record: entry => { records.push(`${entry.nodeId}:${entry.detail}`) },
       log: () => {},

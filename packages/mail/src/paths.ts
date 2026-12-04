@@ -20,6 +20,15 @@ export const STATE_PATH = `${ROUTE_PREFIX}/state`
 /** Route the panel reads one message body from. */
 export const MESSAGE_PATH = `${ROUTE_PREFIX}/message`
 
+/**
+ * Route the panel asks where a message is *now* through.
+ *
+ * Separate from `MESSAGE_PATH` because the two questions are different: that one
+ * names a place and answers with a body or a 404, this one names a message and
+ * answers with a place — the panel needs the place because it navigates by it.
+ */
+export const LOCATE_PATH = `${ROUTE_PREFIX}/locate`
+
 /** Route the panel downloads one attachment from. */
 export const ATTACHMENT_PATH = `${ROUTE_PREFIX}/attachment`
 

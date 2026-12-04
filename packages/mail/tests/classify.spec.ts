@@ -14,7 +14,7 @@ import { DEFAULT_CONFIG } from '../src/triage/config.ts'
 
 /** 分类计划用不到真正的 IMAP，给一个什么都不做的实现。 */
 const mail: MailOpsLike = {
-  async fetchDetail() { return undefined },
+  async readMail() { return { state: 'gone', reason: 'deleted' } },
   async listMailboxes() { return [] },
   async ensureFolder(_accountId, path) { return { ok: true, path } },
   async applyAction() { return { ok: true, applied: 0 } },
@@ -111,11 +111,9 @@ describe('pickLabel：模型回答 → 标签', () => {
 
 describe('run：交给模型的请求形状', () => {
   const payload: MailEventPayload = {
-    accountId: 'a',
     accountName: 'a',
-    folder: 'INBOX',
-    uid: 1,
-    uidValidity: 1,
+    identity: { accountId: 'a', kind: 'message-id', value: 'm1@example.test' },
+    origin: { folder: 'INBOX', uid: 1, uidValidity: 1 },
     subject: '关于下周评审',
     from: { address: 'wang@example.com' },
     date: '2026-11-13T02:00:00Z',

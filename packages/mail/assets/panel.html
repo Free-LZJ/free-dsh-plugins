@@ -327,40 +327,55 @@ body{margin:0;background:var(--mail-page);color:var(--mail-fg);font:14px/1.5 'Se
     data: null, loaded: false, error: '',
     accountId: '', folder: '', query: '',
     open: null, detail: null, detailError: '', showImages: false,
-    editing: null, formOpen: false, drawerSignature: '',
+    editing: null, formOpen: false, drawerSignature: '', focusError: '',
     loadingMore: false, loadError: '',
   };
   // 最近一次渲染的邮件行，按 `data-i` 下标索引（下标不会被 HTML 属性转义弄坏）。
   let rows = [];
 
+  /** 读信区没有选中时的那句话；被点名的那封不在了会换成原因。 */
+  const READ_EMPTY_TEXT = '在左侧选择一封邮件查看正文。';
+
   /**
    * 地址里点名的那一封。
    *
-   * 看板的执行流程图点到邮件节点时，靠 iframe 的地址把「账号 / 目录 / uid」带
-   * 过来：面板没有对外 API，地址是外部唯一能决定它看什么的东西。只认一次——
-   * 用户随后切去别处，不该每轮轮询又被拽回来。
+   * 看板的执行流程图点到邮件节点时，靠 iframe 的地址把「身份」带过来：
+   * `?key=mail:v3:...`（见 `identity/types.ts` 的 `identityKeyOf`）。面板没有
+   * 对外 API，地址是外部唯一能决定它看什么的东西，而地址里只有身份——这封邮件
+   * 现在在哪个目录、uid 是多少，由 `GET /dsh-mail/locate` 现算。所以它被移动过
+   * 也找得到，真删了也会说清「不在了」，而不是把「读取正文失败」丢给用户。
+   * 只认一次：用户随后切去别处，不该每轮轮询又被拽回来。
    */
-  const focusMail = (() => {
+  const focusKey = (() => {
     const search = new URLSearchParams(location.search);
-    const accountId = search.get('accountId') || '';
-    const folder = search.get('folder') || '';
-    const uid = Number(search.get('uid') || '');
-    if (!accountId || !folder || !Number.isInteger(uid) || uid <= 0) return null;
-    return { accountId, folder, uid };
+    return search.get('key') || '';
   })();
   let focusDone = false;
 
-  /** 打开指定的那一封；列表窗口里还没有它的，正文照样能开。 */
+  /** 打开点名的那一封：先问它在哪，再按问到的位置读正文。 */
   async function applyFocus() {
-    if (focusDone || !focusMail || !view.data) return;
+    if (focusDone || !focusKey || !view.data) return;
     focusDone = true;
-    view.accountId = focusMail.accountId;
-    view.folder = focusMail.folder;
+    let where = null;
+    try {
+      const response = await fetch('/dsh-mail/locate?key=' + encodeURIComponent(focusKey));
+      const body = await response.json().catch(() => null);
+      if (response.ok && body && body.locator) where = body;
+      else if (response.status === 410) view.focusError = '这封邮件已经不在邮箱里了（可能已被删除）。';
+      else if (response.status === 503) view.focusError = '读不到这封邮件：' + ((body && body.reason) || '账号当前没有连接');
+      else view.focusError = '找不到这封邮件：' + ((body && (body.reason || body.error)) || ('HTTP ' + response.status));
+    } catch (error) {
+      view.focusError = '找不到这封邮件：' + message(error);
+    }
+    if (!where) { renderRead(); return; }
+    // 位置是服务端刚算出来的：它可能已经不在原来的目录里了，列表跟着切过去。
+    view.accountId = where.accountId;
+    view.folder = where.locator.folder;
     renderFolders();
     renderTop();
-    const known = view.data.messages.find((one) => one.accountId === focusMail.accountId
-      && one.folder === focusMail.folder && one.uid === focusMail.uid);
-    await openMessage(known || { ...focusMail, seen: true, flagged: false });
+    const known = view.data.messages.find((one) => one.accountId === where.accountId
+      && one.folder === where.locator.folder && one.uid === where.locator.uid);
+    await openMessage(known || { accountId: where.accountId, folder: where.locator.folder, uid: where.locator.uid, seen: true, flagged: false });
   }
 
   const esc = (value) => String(value == null ? '' : value)
@@ -900,6 +915,7 @@ body{margin:0;background:var(--mail-page);color:var(--mail-fg);font:14px/1.5 'Se
   function renderRead() {
     const open = view.open;
     if (!open) {
+      el.readEmpty.textContent = view.focusError || READ_EMPTY_TEXT;
       el.readEmpty.hidden = false;
       el.readContent.hidden = true;
       return;
@@ -976,6 +992,7 @@ body{margin:0;background:var(--mail-page);color:var(--mail-fg);font:14px/1.5 'Se
     view.open = mail;
     view.detail = null;
     view.detailError = '';
+    view.focusError = '';
     view.showImages = false;
     el.actResult.textContent = '';
     delete el.actResult.dataset.error;

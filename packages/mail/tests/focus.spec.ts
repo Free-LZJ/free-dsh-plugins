@@ -1,27 +1,65 @@
 /**
  * 任务 key → 打开哪一封。
  *
- * 这条解析错了，看板上点「邮件」节点会跳到面板但停在上一封，或者干脆跳不进去。
+ * 看板点「打开来源」时只递一个任务 key；判得准不准，决定会不会跳到面板却停在上一封，
+ * 或者干脆跳不进去。key 里只有身份（`mail:v3:…`），没有目录和 uid——位置由面板自己问。
  *
  * @module @free-lzj/dsh-mail/tests/focus
  */
 
-import { describe, expect, it } from 'vitest'
-import { focusOfKey } from '../src/client/focus.ts'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearFocus, currentFocus, focusMail, isMailKey, subscribeFocus } from '../src/client/focus.ts'
 
-describe('任务 key 里的那一封', () => {
-  it('账号、目录、uid 都拆得出来', () => {
-    expect(focusOfKey('mail:v2:acc-1:INBOX:9:42')).toEqual({ accountId: 'acc-1', folder: 'INBOX', uid: '42' })
+/** 一封带 Message-ID 的邮件身份 key（值按 key 语法转义过）。 */
+const KEY = 'mail:v3:message-id:acc-1:m42%40example.test'
+
+beforeEach(() => {
+  clearFocus()
+})
+
+describe('任务 key 是不是一封邮件', () => {
+  it('认身份 key', () => {
+    expect(isMailKey(KEY)).toBe(true)
   })
 
-  it('目录里带冒号也照样拆', () => {
-    expect(focusOfKey('mail:v2:acc-1:[Gmail]:All Mail:unknown:7')).toEqual({ accountId: 'acc-1', folder: '[Gmail]:All Mail', uid: '7' })
+  it('弱身份也是身份', () => {
+    expect(isMailKey('mail:v3:weak:acc-1:0123456789abcdef')).toBe(true)
   })
 
-  it('不是邮件的 key、或缺了 uid 的，都不算', () => {
-    expect(focusOfKey('dsh:session:s-1:2')).toBeUndefined()
-    expect(focusOfKey('mail:acc-1:INBOX')).toBeUndefined()
-    expect(focusOfKey('mail:acc-1:INBOX:zero')).toBeUndefined()
-    expect(focusOfKey('mail:acc-1:INBOX:42')).toBeUndefined()
+  it('别的连接器的 key 不算', () => {
+    expect(isMailKey('dsh:session:s-1:2')).toBe(false)
+  })
+
+  it('旧的坐标 key（v2）不再认——那时身份还混在座位里', () => {
+    expect(isMailKey('mail:v2:acc-1:INBOX:9:42')).toBe(false)
+    expect(isMailKey('mail:acc-1:INBOX:42')).toBe(false)
+  })
+})
+
+describe('待打开的那一封', () => {
+  it('记下之后面板读得到，清掉之后就没了', () => {
+    expect(currentFocus()).toBeUndefined()
+    focusMail(KEY)
+    expect(currentFocus()).toBe(KEY)
+    clearFocus()
+    expect(currentFocus()).toBeUndefined()
+  })
+
+  it('变化会通知订阅者，退订之后不再通知', () => {
+    const listener = vi.fn()
+    const off = subscribeFocus(listener)
+    focusMail(KEY)
+    expect(listener).toHaveBeenCalledTimes(1)
+    off()
+    clearFocus()
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('已经空了再清不算一次变化', () => {
+    const listener = vi.fn()
+    const off = subscribeFocus(listener)
+    clearFocus()
+    expect(listener).not.toHaveBeenCalled()
+    off()
   })
 })

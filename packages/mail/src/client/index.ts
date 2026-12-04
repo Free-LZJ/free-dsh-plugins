@@ -2,7 +2,7 @@
  * The mail panel's entry, browser half of this package.
  *
  * The panel now goes through the workbench contract
- * (`@free-lzj/dsh-workbench/contract`): when a workbench is loaded, mail lists
+ * (`@free-lzj/dsh-workbench-contract`): when a workbench is loaded, mail lists
  * there and no longer takes a sidebar row of its own; when none is, it keeps the
  * classic credentials it always had. Both registration shapes are the contract's
  * job, so this file only declares what mail *is*.
@@ -22,8 +22,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
-import { useWorkbenchPanel, type WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench/contract'
-import { focusMail, focusOfKey } from './focus.ts'
+import { useWorkbenchPanel, type WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench-contract'
+import { focusMail, isMailKey } from './focus.ts'
 import { MailIcon } from './MailIcon.tsx'
 import { MailPanel } from './MailPanel.tsx'
 import { en, zh, type MailLocaleKey } from './locales.ts'
@@ -68,11 +68,11 @@ export function apply(ctx: ClientContext): void {
     // two seats it always did.
     render: MailPanel as unknown as WorkbenchPanelDescriptor['render'],
     icon: createElement(MailIcon, { size: 16 }),
-    // 看板的执行流程图点到邮件节点时，由本面板接手：把 iframe 指到那一封。
-    acceptsTask: task => task.connector === 'mail' && focusOfKey(task.key) !== undefined,
+    // 看板的执行流程图点到邮件节点时，由本面板接手：把 iframe 指到那一封。地址里
+    // 只放身份，位置由面板问 Host——任务记的是「哪封信」，不是「当时坐在哪个座位」。
+    acceptsTask: task => task.connector === 'mail' && isMailKey(task.key),
     openTask: (task) => {
-      const focus = focusOfKey(task.key)
-      if (focus !== undefined) focusMail(focus)
+      if (isMailKey(task.key)) focusMail(task.key)
     },
   }, {
     locale: NS,
