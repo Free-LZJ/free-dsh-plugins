@@ -1,7 +1,7 @@
 {
   "name": "@free-lzj/dsh-decision",
   "version": "0.2.2",
-  "description": "Source-agnostic decision core: a rule file, condition/action registries, hit records and the undo window — a library the connector plugins build on, not a plugin itself",
+  "description": "Source-agnostic workflow decision core: TaskEngine, flow execution, connector contracts and task persistence — a library the connector plugins build on, not a plugin itself",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Free-LZJ/free-dsh-plugins.git",

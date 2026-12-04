@@ -392,7 +392,8 @@ flows:
     expect(saved.ok === false ? saved.message : '').toContain('找不到节点')
     engine.stop()
   })
-  it('v1 文件仍然走旧路径，不因为新引擎而失效', async () => {    const v1 = `version: 1
+  it('v1 文件在启动时迁成 v2，随后走图执行', async () => {
+    const v1 = `version: 1
 connector: fake
 rules:
   - id: only
@@ -408,9 +409,9 @@ rules:
 
     const task = engine.view().tasks[0]
     expect(task).toBeDefined()
-    // 旧路径没有 progress，也没有 runId。
-    expect(task?.progress).toBeUndefined()
-    expect(task?.activeRunId).toBeUndefined()
+    // 迁移之后事件真的走图，而不是只把旧文件当成不可读配置。
+    expect(task?.progress?.done).toContain('only__0')
+    expect(task?.activeRunId).toBeDefined()
     engine.stop()
   })
 })

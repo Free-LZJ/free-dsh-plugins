@@ -1,14 +1,8 @@
 /**
- * 默认值，以及不可信输入变成可信形状的唯一入口。
+ * 配置默认值、不可信配置收窄，以及连接器共用的文本工具。
  *
- * 内核这一层只管**结构**：顶层是不是数组、`name` 有没有、`when`/`then` 是不是数组、
- * 有没有一条规则重复用了别人的 id、`priority` 是不是整数。至于「`from` 条件该带
- * 什么字段」「`move` 动作必须有文件夹」——那是连接器的词表，由它注入的
- * {@link RuleVocabulary} 决定。
- *
- * **丢弃而不整体失败**是刻意的：一份 20 条的文件里有一条写歪，用户要的是另外 19 条
- * 继续工作，而不是整个判定停摆。整体失败只留给 YAML 本身解析不了（那时连「另外
- * 19 条」都读不出来），见 `rules.ts`。
+ * 规则文件的结构校验只在一次性的 v1 → v2 迁移里出现，见 `flow/legacy-rules.ts`；
+ * 运行期读路径只认流程图。
  *
  * @module @free-lzj/dsh-decision/config
  */
@@ -101,132 +95,6 @@ export interface RuleVocabulary<TCondition, TAction> {
    * @returns 第一个问题，或 undefined。
    */
   validate?(rules: readonly Rule<TCondition, TAction>[]): { readonly message: string; readonly line?: number } | undefined
-}
-
-/**
- * 由规则名派生一个稳定的 id。
- *
- * 中文名派生出来会只剩连字符，所以退化成 `rule-<位置>`：id 的作用是「在同一次
- * 会话里定位这一条」，不是好看。
- * @param name - 规则名。
- * @param index - 它在文件里的位置，用于兜底。
- * @returns 一个能进 URL 的 id。
- */
-function deriveId(name: string, index: number): string {
-  const slug = name
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9]+/g, '-')
-    .replaceAll(/^-+|-+$/g, '')
-    .slice(0, 40)
-  return slug === '' ? `rule-${String(index + 1)}` : slug
-}
-
-/** 一次归一化的结果：可用的规则，以及被丢弃的原因（给日志）。 */
-export interface NormalizedRules<TCondition, TAction> {
-  readonly rules: readonly Rule<TCondition, TAction>[]
-  /** 每条被丢弃的条目一句话，包含它在文件里的位置。 */
-  readonly dropped: readonly string[]
-  /**
-   * 规则文件里还写着已废弃的 `mode: off` 的动作数。
-   *
-   * 那些动作已被当成「不存在」丢掉（与以前的语义一致：关掉 = 不做），所以要报一次，
-   * 否则文件里的开关会静默失效。`mode: auto` / `suggest` 也一样不再有意义，但它们
-   * 等于「照常执行」，不改变行为，因此只在这里一起计数、不单独区分。
-   */
-  readonly legacyModes: number
-}
-
-/**
- * 把一份规则数组收成可信、可用、有序的规则表。
- *
- * `priority` 缺省按数组下标 × 10：文件的书写顺序就是优先级顺序，这是人唯一能
- * 从文件里直接读出来的顺序预期。
- * @param input - YAML 解析出来的顶层值。
- * @param vocabulary - 连接器的词表：条件与动作怎么收窄。
- * @returns 排好序的规则与被丢弃的条目。
- */
-export function normalizeRules<TCondition, TAction>(
-  input: unknown,
-  vocabulary: RuleVocabulary<TCondition, TAction>,
-  options?: { readonly connector?: string },
-): NormalizedRules<TCondition, TAction> {
-  const dropped: string[] = []
-  let legacyModes = 0
-  if (!Array.isArray(input)) {
-    return { rules: [], dropped: ['规则文件的顶层必须是一个数组（每条规则一个元素）'], legacyModes }
-  }
-  const rules: Rule<TCondition, TAction>[] = []
-  const usedIds = new Set<string>()
-  input.forEach((item, index) => {
-    const where = `第 ${String(index + 1)} 条`
-    if (!isRecord(item)) {
-      dropped.push(`${where}：不是一个对象`)
-      return
-    }
-    const name = clamped(item.name, MAX_NAME_LENGTH)
-    if (name === undefined) {
-      dropped.push(`${where}：缺少 name`)
-      return
-    }
-    if (!Array.isArray(item.when)) {
-      dropped.push(`${where}（${name}）：when 必须是数组（空数组表示匹配一切）`)
-      return
-    }
-    const when = item.when.map(entry => vocabulary.normalizeCondition(entry))
-    if (when.some(condition => condition === undefined)) {
-      dropped.push(`${where}（${name}）：when 里有写歪的条件，整条规则已跳过`)
-      return
-    }
-    if (!Array.isArray(item.then)) {
-      dropped.push(`${where}（${name}）：then 必须是数组`)
-      return
-    }
-    // 删掉的那个开关（`mode`）。旧文件里写着它的一律不计入动作：
-    // `mode: off` 的语义本来就是「不做」，按「不存在这个动作」处理最忠实；
-    // 其它值只是当初的「自动」，忽略即等于照常执行。整条规则仍然保留——
-    // 一条规则里关掉一个动作，不该连带关掉同一条规则里别的动作。
-    const rawThen = item.then.filter((entry) => {
-      if (!isRecord(entry) || entry['mode'] === undefined) return true
-      legacyModes += 1
-      return entry['mode'] !== 'off'
-    })
-    if (rawThen.length === 0 && item.then.length > 0) {
-      dropped.push(`${where}（${name}）：then 里的动作都被已废弃的 mode 关掉了，整条规则已跳过`)
-      return
-    }
-    const then = rawThen.map(entry => vocabulary.normalizeAction(entry))
-    if (then.some(action => action === undefined)) {
-      dropped.push(`${where}（${name}）：then 里有写歪的动作，整条规则已跳过`)
-      return
-    }
-    // 一个动作都不做的规则没有意义：它只会占位并挡住后面的规则。
-    if (then.length === 0) {
-      dropped.push(`${where}（${name}）：then 是空的，没有任何动作`)
-      return
-    }
-    let id = clamped(item.id, MAX_NAME_LENGTH) ?? deriveId(name, index)
-    if (usedIds.has(id)) {
-      dropped.push(`${where}（${name}）：id "${id}" 与前面重复，已改用位置派生`)
-      id = `${id}-${String(index + 1)}`
-    }
-    usedIds.add(id)
-    const label = clamped(item.label, MAX_NAME_LENGTH)
-    // 规则级 connector 覆盖顶层；顶层也没写时由调用方给的缺省（第一个注册的连接器）。
-    const connector = clamped(item.connector, MAX_NAME_LENGTH) ?? options?.connector
-    rules.push({
-      id,
-      name,
-      enabled: item.enabled === undefined ? true : item.enabled === true,
-      priority: integer(item.priority, 0, 1_000_000) ?? index * 10,
-      when: when as readonly TCondition[],
-      ...(label === undefined ? {} : { label }),
-      ...(connector === undefined ? {} : { connector }),
-      then: then as readonly TAction[],
-      ...(typeof item.stopOnMatch === 'boolean' ? { stopOnMatch: item.stopOnMatch } : {}),
-    })
-  })
-  rules.sort((left, right) => left.priority - right.priority)
-  return { rules, dropped, legacyModes }
 }
 
 /**

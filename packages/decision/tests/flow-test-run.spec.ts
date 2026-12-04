@@ -112,7 +112,7 @@ describe('图模式下的试跑', () => {
     engine.register(connector(seen))
     await engine.start()
 
-    const answer = await engine.test({ accountId: 'a', folder: 'INBOX', uid: 1 })
+    const answer = await engine.test({ key: 'test-event' })
     expect(answer.ok).toBe(true)
     expect(seen).toHaveLength(1)
     // 两条出边 → 两条「临时规则」；以前这里是空的，于是试跑永远说「没有规则命中」。
@@ -144,7 +144,7 @@ describe('图模式下的试跑', () => {
     const engine = new TaskEngine({ home })
     engine.register(connector(seen))
     await engine.start()
-    await engine.test({ accountId: 'a', folder: 'INBOX', uid: 1 })
+    await engine.test({ key: 'test-event' })
     expect(seen[0]!.rules).toEqual([])
     engine.stop()
   })

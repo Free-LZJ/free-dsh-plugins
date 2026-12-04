@@ -21,9 +21,6 @@ import { isMap, isSeq, parseDocument as parseYaml, type Document, type YAMLMap, 
 import type { DecisionConfigBase, RuleVocabulary } from '../config.ts'
 import { DEFAULT_DECISION_CONFIG, isRecord } from '../config.ts'
 import type { ActionSpecLike, ConditionSpecLike } from '../registry.ts'
-import {
-  loadRuleFile, setConditionValues, setRuleEnabled, swapPriority, type EditResult,
-} from '../rules.ts'
 import type { Rule, RuleFileError } from '../types.ts'
 
 import { readJson, writeTextFile } from '../store.ts'
@@ -52,6 +49,7 @@ import { checkFlow, describeIssues } from '../flow/check.ts'
 import { parseFlowDocument, parseFlowFile } from '../flow/parse.ts'
 import { stringifyFlowDocument } from '../flow/serialize.ts'
 import { FlowNodeRegistry } from '../flow/registry.ts'
+import { migrateRulesFileToFlows, UNASSIGNED_FLOW_CONNECTOR } from '../flow/migrate.ts'
 import type { Flow, FlowParamSpec, NodeInputs, NodeOutputDecl } from '../flow/types.ts'
 import type { TaskContext } from './context.ts'
 
@@ -148,6 +146,8 @@ export class TaskEngine {
   readonly connectorsPath: string
   /** 迁移完成的标记：有它就不再翻旧文件。 */
   readonly migratedPath: string
+  /** `rules.yml` 从旧规则列表迁成 v2 flow 的幂等标记。 */
+  readonly rulesMigratedPath: string
   /** 任务结构迁移的审计标记（v2）：记录"曾经把旧结构升过级"。 */
   readonly tasksMigratedPath: string
 
@@ -169,7 +169,7 @@ export class TaskEngine {
   private readonly enabled = new Map<string, boolean>()
   /** 图节点类型：内置控制流 + 各连接器贡献的。 */
   private readonly nodes = new FlowNodeRegistry()
-  /** 当前生效的流程图；v1 文件时为空数组。 */
+  /** 当前生效的流程图；旧规则文件会在启动迁移后填进来。 */
   private currentFlows: readonly Flow[] = []
   /** 图 id → 它来自哪个文件；保存时按这个写回去。 */
   private flowFiles: ReadonlyMap<string, string> = new Map()
@@ -190,12 +190,15 @@ export class TaskEngine {
   private currentRules: readonly Rule<ConditionSpecLike, ActionSpecLike>[] = []
   private rulesError: RuleFileError | undefined
   private rulesSource: 'file' | 'default' = 'default'
+  private rulesBootstrap = false
   private dropped: readonly string[] = []
   private started = false
   private startPromise: Promise<void> | undefined
+  private lifecycle = 0
   private taskStoreReady = false
   private taskMigrations: Promise<void> = Promise.resolve()
   private watcher: FSWatcher | undefined
+  private reloadTimer: ReturnType<typeof setTimeout> | undefined
   private timer: ReturnType<typeof setInterval> | undefined
   private version = 0
   private readonly listeners = new Set<(state: TaskState) => void>()
@@ -214,6 +217,7 @@ export class TaskEngine {
     this.deferredPath = join(options.home, 'deferred.json')
     this.connectorsPath = join(options.home, 'connectors.json')
     this.migratedPath = join(options.home, 'migrated.json')
+    this.rulesMigratedPath = join(options.home, 'rules-migrated.json')
     this.tasksMigratedPath = join(options.home, 'tasks-migrated.json')
     // 两个仓在构造时就绑定路径（`createTaskStore` 只存路径，不读盘）。
     // 启动前的占位；start() 会探测 SQLite 并用门面切换过去（JSON 随时可回落）。
@@ -382,29 +386,6 @@ export class TaskEngine {
   }
 
   /**
-   * 试着把同一份文件读成节点图。
-   *
-   * 读不出来时**返回空**而不是报错：迁移完成前 ersion: 1 是合法状态，此时走旧的
-   * 规则列表路径。真正的语法错误由上面的 loadRuleFile 报，这里只负责能不能读成图。
-   * @param raw - 规则文件原文。
-   * @param vocabulary - 合并后的词表。
-   * @returns 图列表；v1 或读不出时为空。
-   */
-  private parseFlows(raw: string, vocabulary: RuleVocabulary<ConditionSpecLike, ActionSpecLike>): readonly Flow[] {
-    if (raw.trim() === '') return []
-    const parsed = parseFlowFile(raw, this.nodes, vocabulary)
-    if (parsed.error !== undefined) {
-      if (parsed.legacy !== true) this.warn('任务引擎: 流程图读不出来（继续用旧规则）：' + parsed.error.message)
-      return []
-    }
-    for (const note of parsed.dropped) this.warn('任务引擎: 流程图里丢弃了一项（' + note + '）')
-    if (parsed.flows.length > 0) {
-      this.log('任务引擎: 已加载 ' + String(parsed.flows.length) + ' 张流程图')
-    }
-    return parsed.flows
-  }
-
-  /**
    * 按开关状态把连接器的触发器与动作装进注册表（或撤掉）。
    *
    * 关掉一个连接器**不动插件**：它的面板、它的邮箱连接都还在，只是规则不再从它的
@@ -497,27 +478,33 @@ export class TaskEngine {
   /** 启动：读状态、迁移、读规则、开始监听与到期扫描。 */
   start(): Promise<void> {
     if (this.startPromise !== undefined) return this.startPromise
+    const lifecycle = ++this.lifecycle
     this.started = true
-    this.startPromise = this.initialize()
+    this.startPromise = this.initialize(lifecycle)
     return this.startPromise
   }
 
-  private async initialize(): Promise<void> {
+  private async initialize(lifecycle: number): Promise<void> {
     try {
       const opened = await openTaskStore({
         dir: this.options.home,
         file: this.tasksPath,
         log: line => this.log(line),
       })
+      if (!this.isActive(lifecycle)) return
       this.storeImpl = opened.store
       const report = await this.store.load()
+      if (!this.isActive(lifecycle)) return
       this.log(
         '任务仓: ' + (opened.kind === 'sqlite' ? 'SQLite（tasks.db）' : 'JSON（tasks.json）')
         + '，' + String(this.store.count()) + ' 条任务',
       )
       await this.noteTaskMigration(report)
+      if (!this.isActive(lifecycle)) return
       await this.deferred.load()
+      if (!this.isActive(lifecycle)) return
       await this.loadConnectors()
+      if (!this.isActive(lifecycle)) return
       // 开关可能比 `register` 晚读到：按读到的状态重放一次注册。
       for (const connector of [...this.connectors.values()]) {
         if (!this.applyRegistration(connector)) this.connectors.delete(connector.id)
@@ -525,11 +512,17 @@ export class TaskEngine {
       this.taskStoreReady = true
       await this.queueTaskMigrations()
       await this.reloadRules()
+      if (!this.isActive(lifecycle)) return
       this.watchRules()
       this.startTimer()
     } catch (error: unknown) {
-      this.warn(`任务引擎: 启动失败：${describe(error)}`)
+      if (this.isActive(lifecycle)) this.warn(`任务引擎: 启动失败：${describe(error)}`)
     }
+  }
+
+  /** 这次初始化还是不是当前那一轮；stop 或 restart 会让旧轮次立即失效。 */
+  private isActive(lifecycle: number): boolean {
+    return this.started && this.lifecycle === lifecycle
   }
 
   private queueTaskMigrations(): Promise<void> {
@@ -599,8 +592,11 @@ export class TaskEngine {
   /** 停掉监听与定时器；三份状态留在磁盘上。 */
   stop(): void {
     this.started = false
+    this.lifecycle += 1
     this.startPromise = undefined
     this.taskStoreReady = false
+    if (this.reloadTimer !== undefined) clearTimeout(this.reloadTimer)
+    this.reloadTimer = undefined
     if (this.timer !== undefined) clearInterval(this.timer)
     this.timer = undefined
     this.watcher?.close()
@@ -829,11 +825,24 @@ export class TaskEngine {
       path: this.rulesPath,
       raw: connected ? this.rawRules() : '',
       dropped: this.dropped,
-      unassigned: this.unassigned,
+      unassigned: this.currentFlows.length === 0 ? this.unassigned : this.unassignedOfFlows(),
       connector: connected,
       // 事件流存在时，规则列表为空是**对的**（规则在图里），页面据此说「去看编排」。
       ...(this.currentFlows.length === 0 && this.eventFlows.size === 0 ? {} : { flowMode: true }),
     }
+  }
+
+  /** 迁移后仍没有归属的规则数量；从未归属图的 switch 分支数回来。 */
+  private unassignedOfFlows(): number {
+    let count = 0
+    for (const flow of this.currentFlows) {
+      if (flow.connector !== UNASSIGNED_FLOW_CONNECTOR) continue
+      for (const node of flow.nodes) {
+        if (node.type !== 'switch') continue
+        count += (node.out ?? []).filter(edge => edge.to !== 'rest').length
+      }
+    }
+    return count
   }
 
   /** 订阅结构变化。 */
@@ -844,12 +853,12 @@ export class TaskEngine {
 
   /* ─────────────────────────────── 规则写操作 ─────────────────────────────── */
 
-  async setEnabled(id: string, enabled: boolean): Promise<TaskEdit> {
-    return await this.applyEdit(raw => setRuleEnabled(raw, id, enabled))
+  async setEnabled(_id: string, _enabled: boolean): Promise<TaskEdit> {
+    return this.flowOnlyEdit()
   }
 
-  async setConditionValues(id: string, conditionIndex: number, values: readonly string[]): Promise<TaskEdit> {
-    return await this.applyEdit(raw => setConditionValues(raw, id, conditionIndex, values))
+  async setConditionValues(_id: string, _conditionIndex: number, _values: readonly string[]): Promise<TaskEdit> {
+    return this.flowOnlyEdit()
   }
 
   /**
@@ -946,7 +955,14 @@ export class TaskEngine {
   }
 
   async movePriority(id: string, direction: 'up' | 'down'): Promise<TaskEdit> {
-    return await this.applyEdit(raw => swapPriority(raw, id, this.currentRules, direction))
+    void id
+    void direction
+    return this.flowOnlyEdit()
+  }
+
+  /** 规则已经迁成图；旧的列表式写操作不再有可改的权威来源。 */
+  private flowOnlyEdit(): TaskEdit {
+    return { ok: false, message: '规则已经迁成流程图，请在图里修改对应节点' }
   }
 
   /**
@@ -1018,6 +1034,7 @@ export class TaskEngine {
   private async reloadRules(): Promise<void> {
     const vocabulary = this.combinedVocabulary()
     if (vocabulary === undefined) return
+    if (!await this.prepareRules(vocabulary)) return
 
     // 子工作流与事件流：新结构。先读子工作流，事件流里的 workflow 节点要按 id 引用它。
     const wfDir = this.readDirFlows(this.workflowsDir, vocabulary)
@@ -1059,8 +1076,8 @@ export class TaskEngine {
       return
     }
 
-    // **一规则一文件优先**：`flows/` 里每个 `.yml` 是一张图。目录不存在或为空时才回退到
-    // 旧的 `rules.yml`（那里可能还躺着一张合集图，等迁移脚本拆开）。
+    // **一规则一文件优先**：`flows/` 里每个 `.yml` 是一张图。目录不存在或为空时读
+    // `rules.yml`；启动迁移已经保证那里只会是 v2 flow。
     const fromDir = this.readDirFlows(this.flowsDir, vocabulary)
     if (fromDir.flows.length > 0) {
       this.currentFlows = fromDir.flows
@@ -1076,51 +1093,139 @@ export class TaskEngine {
     }
     this.flowFiles = new Map()
 
-    // **先看是不是节点图**。v2 文件没有 `rules:` 数组，走下面的 loadRuleFile 会被判成
-    // 「顶层不是数组」而整份拒绝——所以顺序不能反：能读成图就只走图。
+    // 迁移后的读路径只认 flow。旧规则列表在 prepareRules 里一次性转换，不能再在这里
+    // 用 `if (旧形状)` 长期兼容——否则文件里哪一边是真相又会变成靠记忆。
     const raw = this.rawRules()
-    const flows = this.parseFlows(raw, vocabulary)
-    this.currentFlows = flows
-    if (flows.length > 0) {
-      this.currentRules = []
-      this.unassigned = 0
-      this.dropped = []
-      this.rulesError = undefined
-      this.rulesSource = 'file'
-      this.bump()
-      return
-    }
-
-    // 不猜归属：没有 connector 的规则**永不执行**，并在下面如实告警。猜一次就会把
-    // 邮件规则挂到别的域上，跑出一堆莫名其妙的失败动作。
-    const loaded = await loadRuleFile(this.rulesPath, this.combinedDefaultRules(), vocabulary)
+    const loaded = parseFlowFile(raw, this.nodes, vocabulary)
     if (loaded.error !== undefined) {
       // 解析失败**保留上一份**：整份回退默认规则会让用户以为自己的规则生效了。
       this.rulesError = loaded.error
-      this.warn(`任务引擎: 规则文件有问题，已保留上一份可用规则：${loaded.error.message}`)
+      if (loaded.legacy !== true) this.warn(`任务引擎: 规则文件有问题，已保留上一份可用规则：${loaded.error.message}`)
+      this.bump()
       return
     }
-    this.currentRules = loaded.rules
-    this.rulesSource = loaded.source
-    this.unassigned = loaded.rules.filter(rule => rule.connector === undefined).length
+    this.currentFlows = loaded.flows
+    this.currentRules = []
+    this.rulesSource = this.rulesBootstrap ? 'default' : 'file'
+    this.dropped = loaded.dropped
+    this.rulesError = undefined
+    this.unassigned = this.unassignedOfFlows()
     if (this.unassigned > 0) {
       this.warn(
         '任务引擎: ' + String(this.unassigned) + ' 条规则没有写 connector，它们不会执行——'
         + '在文件顶部加一行 connector: mail（或给单条规则写），全局兜底写 connector: \'*\'',
       )
     }
-    this.dropped = loaded.dropped
-    this.rulesError = undefined
-    if (loaded.legacyModes > 0) {
-      this.warn(
-        `任务引擎: 规则文件里还有 ${String(loaded.legacyModes)} 个动作写着已移除的 mode——`
-        + '动作开关没有了：mode: off 的动作按删除处理，其它值按照常执行处理。'
-        + '要让一个动作不跑，把它从 then 里删掉。',
-      )
-    }
     for (const note of this.dropped) this.warn(`任务引擎: 丢弃了一条规则（${note}）`)
-    this.log(`任务引擎: 已加载 ${String(this.currentRules.length)} 条规则（来源：${this.rulesSource}）`)
+    this.log(`任务引擎: 已加载 ${String(this.currentFlows.length)} 张流程图（来源：${this.rulesSource}）`)
     this.bump()
+  }
+
+  /**
+   * 把旧的 `rules.yml` 一次性迁成 v2 flow。
+   *
+   * 迁移标记先于日常读取判断：跑过就不再碰原文件。真正写盘前先复制备份，失败时原文件
+   * 仍在；转换函数只吃文本，备份、写盘和标记都由这里负责。
+   * @param vocabulary - 合并后的条件 / 动作词表。
+   * @returns 能不能继续按 flow 读。
+   */
+  private async prepareRules(vocabulary: RuleVocabulary<ConditionSpecLike, ActionSpecLike>): Promise<boolean> {
+    if (existsSync(this.rulesMigratedPath) && existsSync(this.rulesPath)) {
+      this.rulesBootstrap = false
+      return true
+    }
+    if (this.hasRuleFlowFiles()) {
+      this.rulesBootstrap = false
+      return true
+    }
+
+    let source = ''
+    let existed = false
+    try {
+      source = readFileSync(this.rulesPath, 'utf8')
+      existed = true
+      this.rulesBootstrap = false
+    } catch {
+      // 文件不存在时沿用发货默认规则；迁移输出仍写回 rules.yml，供人继续编辑。
+      this.rulesBootstrap = true
+    }
+    if (source.trim() === '') {
+      source = this.combinedDefaultRules()
+      this.rulesBootstrap = true
+    }
+
+    const first = this.connectors.values().next().value as TaskConnector | undefined
+    const migrated = migrateRulesFileToFlows(source, {
+      vocabulary,
+      flowId: 'rules',
+      flowName: '规则',
+      ...(first?.triggers[0]?.listensTo[0] === undefined ? {} : { event: first.triggers[0].listensTo[0] }),
+    })
+    if (migrated.status === 'current') return true
+    if (migrated.status === 'error') {
+      this.rulesError = { message: migrated.message }
+      this.warn(`任务引擎: 规则迁移失败：${migrated.message}`)
+      this.bump()
+      return false
+    }
+    const checked = parseFlowFile(migrated.text, this.nodes, vocabulary)
+    if (checked.error !== undefined) {
+      this.rulesError = checked.error
+      this.warn(`任务引擎: 规则迁移结果读不回来，原文件未改：${checked.error.message}`)
+      this.bump()
+      return false
+    }
+
+    const backup = existed ? this.backupRulesFile() : undefined
+    await writeTextFile(this.rulesPath, migrated.text)
+    await writeTextFile(this.rulesMigratedPath, `${JSON.stringify({
+      version: 1,
+      at: this.nowIso(),
+      rules: migrated.rules,
+      flows: migrated.flows,
+      ...(backup === undefined ? {} : { backup }),
+    }, null, 2)}\n`)
+    this.log(
+      `任务引擎: 已把 ${String(migrated.rules)} 条旧规则迁成 ${String(migrated.flows)} 张流程图`
+      + (backup === undefined ? '' : `，原文件备份在 ${backup}`),
+    )
+    for (const note of migrated.dropped) this.warn(`任务引擎: 迁移丢弃了一条规则（${note}）`)
+    if (migrated.legacyModes > 0) {
+      this.warn(`任务引擎: 迁移时忽略了 ${String(migrated.legacyModes)} 个已废弃的动作 mode`)
+    }
+    return true
+  }
+
+  /** 新目录里已经有流程图时，rules.yml 只是上次留下的旧样本，不再迁移覆盖它。 */
+  private hasRuleFlowFiles(): boolean {
+    for (const dir of [this.eventsDir, this.workflowsDir, this.flowsDir]) {
+      if (this.hasYamlFiles(dir)) return true
+    }
+    return false
+  }
+
+  /** 目录里（含事件子目录）有没有任何 YAML 文件。 */
+  private hasYamlFiles(dir: string): boolean {
+    if (!existsSync(dir)) return false
+    try {
+      return readdirSync(dir, { withFileTypes: true }).some(entry => {
+        if (entry.isDirectory()) return this.hasYamlFiles(join(dir, entry.name))
+        return /\.ya?ml$/i.test(entry.name)
+      })
+    } catch {
+      // 读不了就交给后续读路径报；不在这里猜。
+      return false
+    }
+  }
+
+  /** 复制原 rules.yml；同一毫秒里重复迁移时加序号，绝不覆盖已有备份。 */
+  private backupRulesFile(): string {
+    const stamp = this.nowIso().replace(/[:.]/g, '-')
+    const base = `${this.rulesPath}.bak-before-v2-${stamp}`
+    let path = base
+    for (let index = 1; existsSync(path); index += 1) path = `${base}-${String(index)}`
+    copyFileSync(this.rulesPath, path)
+    return path
   }
 
   /**
@@ -1174,6 +1279,7 @@ export class TaskEngine {
 
   /** 规则文件是 agent 改的，所以必须监听：改完不用重启就生效。 */
   private watchRules(): void {
+    if (!this.started) return
     if (this.watcher !== undefined) return
     /**
      * 监听**整个规则目录**，不只是 `rules.yml`。
@@ -1189,16 +1295,28 @@ export class TaskEngine {
         const file = typeof name === 'string' ? name : ''
         if (file !== '' && !/\.ya?ml$/i.test(file)) return
         // 编辑器保存常常写两次（临时文件 + 改名），防抖一下免得读半份。
-        setTimeout(() => { void this.reloadRules() }, 300)
+        this.scheduleRulesReload()
       })
     } catch {
       // 监听不上只意味着改规则要重启，不该让引擎起不来。
     }
   }
 
+  /** 防抖句柄必须留在引擎上，stop 时才能清掉那条还没执行的定时器。 */
+  private scheduleRulesReload(): void {
+    if (!this.started) return
+    if (this.reloadTimer !== undefined) clearTimeout(this.reloadTimer)
+    this.reloadTimer = setTimeout(() => {
+      this.reloadTimer = undefined
+      if (!this.started) return
+      void this.reloadRules()
+    }, 300)
+    this.reloadTimer.unref?.()
+  }
 
   /** 到期扫描 + 按保留策略裁剪记录（两个配置项只写不裁就是假配置）。 */
   private startTimer(): void {
+    if (!this.started) return
     if (this.timer !== undefined) return
     this.timer = setInterval(() => {
       void this.runDue().catch((error: unknown) => this.warn(`任务引擎: 执行延迟动作失败：${describe(error)}`))
@@ -2383,17 +2501,6 @@ export class TaskEngine {
       if (!taken.has(candidate)) return candidate
     }
     return `${base}__${String(Date.now())}`
-  }
-
-  private async applyEdit(edit: (raw: string) => EditResult): Promise<TaskEdit> {
-    if (this.connectors.size === 0) return { ok: false, message: '还没有连接器提供规则' }
-    const raw = this.rawRules()
-    if (raw === '') return { ok: false, message: `读不到规则文件：${this.rulesPath}` }
-    const result = edit(raw)
-    if (!result.ok) return { ok: false, message: result.error }
-    await writeTextFile(this.rulesPath, result.text)
-    await this.reloadRules()
-    return { ok: true }
   }
 
   /** 一个连接器在页面上的形状。 */

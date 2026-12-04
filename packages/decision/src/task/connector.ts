@@ -27,11 +27,14 @@ import type { FlowNode, PendingWait } from '../flow/types.ts'
 import type { Task } from './record.ts'
 import type { OwnedRegistry } from './registry.ts'
 
-/** 试跑时那条事件在哪；字段名是连接器与页面共用的最小集合。 */
+/**
+ * 试跑哪一条事件。
+ *
+ * 只有 key：事件的身份由连接器自己解释（邮件用 `mail:v3:...` 这种身份 key），
+ * 核心不认识也不该认识「账号 / 目录 / uid」这类座位信息。
+ */
 export interface TaskTestRef {
-  readonly accountId: string
-  readonly folder: string
-  readonly uid: number
+  readonly key: string
 }
 
 /** 试跑的答案：会命中哪条、会做什么、为什么。 */

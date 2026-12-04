@@ -21,9 +21,12 @@
  * @module @free-lzj/dsh-decision/flow/migrate
  */
 
-import type { ConditionSpecLike } from '../registry.ts'
-import type { ActionSpecLike } from '../registry.ts'
+import { parseDocument } from 'yaml'
+import { isRecord, type RuleVocabulary } from '../config.ts'
+import type { ActionSpecLike, ConditionSpecLike } from '../registry.ts'
 import type { Rule } from '../types.ts'
+import { parseLegacyRules } from './legacy-rules.ts'
+import { stringifyFlowFile } from './serialize.ts'
 import type { Flow, FlowEdgeSpec, FlowNodeSpec } from './types.ts'
 
 /** 迁移参数。 */
@@ -35,6 +38,31 @@ export interface MigrateOptions {
   /** 触发器订阅什么事件；缺省 `mail.received`。 */
   readonly event?: string
 }
+
+/** 未写归属的旧规则落到这张图；它没有对应连接器，因此永远不会被执行。 */
+export const UNASSIGNED_FLOW_CONNECTOR = '__unassigned__'
+
+/** 规则文件迁移参数。 */
+export interface MigrateRulesFileOptions {
+  /** 合并后的连接器词表。 */
+  readonly vocabulary: RuleVocabulary<ConditionSpecLike, ActionSpecLike>
+  readonly flowId?: string
+  readonly flowName?: string
+  readonly event?: string
+}
+
+/** 一份规则文件的迁移结果。 */
+export type MigrateRulesFileResult =
+  | { readonly status: 'current' }
+  | { readonly status: 'error'; readonly message: string }
+  | {
+      readonly status: 'migrated'
+      readonly text: string
+      readonly rules: number
+      readonly flows: number
+      readonly dropped: readonly string[]
+      readonly legacyModes: number
+    }
 
 /** 一条 `classifier` 条件里能被合并的东西。 */
 interface ClassifierSpec {
@@ -95,7 +123,7 @@ export function migrateRulesToFlow(
   nodes.push({
     id: startId,
     type: 'trigger',
-    config: { event: 'mail.received' },
+    config: { event: options.event ?? 'mail.received' },
     out: [{ to: classifier === undefined ? routeId : classifyId }],
   })
 
@@ -143,10 +171,77 @@ export function migrateRulesToFlow(
   }
 
   return {
-    id: options.flowId ?? 'mail-triage',
-    name: options.flowName ?? '邮件自动化',
+    id: options.flowId ?? `${options.connector}-triage`,
+    name: options.flowName ?? `${options.connector} 规则`,
     connector: options.connector,
     nodes,
+  }
+}
+
+/**
+ * 把 `rules.yml` 的旧规则列表整份迁成 v2 flow 文件。
+ *
+ * 这一步只转换内容，不落盘：调用方负责先备份原文件，再写返回值、最后写幂等标记。
+ * 只有“旧规则列表”会被转换；已经是单图或 v2 合集的文件原样留给运行时解析。
+ * @param source - `rules.yml` 原文。
+ * @param options - 词表、缺省归属与图的名字。
+ * @returns 当前格式、迁移后的文本，或为什么转不了。
+ */
+export function migrateRulesFileToFlows(
+  source: string,
+  options: MigrateRulesFileOptions,
+): MigrateRulesFileResult {
+  let document
+  try {
+    document = parseDocument(source)
+  } catch (error: unknown) {
+    return { status: 'error', message: error instanceof Error ? error.message : String(error) }
+  }
+  if (document.errors.length > 0) {
+    return { status: 'error', message: document.errors[0]?.message ?? 'YAML 语法错误' }
+  }
+
+  const root: unknown = document.toJS()
+  if (isRecord(root) && (Array.isArray(root['flows']) || Array.isArray(root['nodes']))) {
+    return { status: 'current' }
+  }
+
+  const parsed = parseLegacyRules(source, options.vocabulary)
+  if (!parsed.ok) return { status: 'error', message: parsed.error.message }
+
+  const groups = new Map<string, Rule<ConditionSpecLike, ActionSpecLike>[]>()
+  for (const rule of parsed.rules) {
+    const connector = rule.connector ?? UNASSIGNED_FLOW_CONNECTOR
+    const group = groups.get(connector)
+    if (group === undefined) groups.set(connector, [rule])
+    else group.push(rule)
+  }
+
+  const flows: Flow[] = []
+  for (const [connector, rules] of groups) {
+    const one = groups.size === 1
+    const unassigned = connector === UNASSIGNED_FLOW_CONNECTOR
+    const flowId = unassigned
+      ? 'unassigned-rules'
+      : one ? options.flowId : `${connector}-triage`
+    const flowName = unassigned
+      ? '未归属规则'
+      : one ? options.flowName : `${connector} 规则`
+    flows.push(migrateRulesToFlow(rules, {
+      connector,
+      ...(flowId === undefined ? {} : { flowId }),
+      ...(flowName === undefined ? {} : { flowName }),
+      ...(options.event === undefined ? {} : { event: options.event }),
+    }))
+  }
+
+  return {
+    status: 'migrated',
+    text: stringifyFlowFile(flows),
+    rules: parsed.rules.length,
+    flows: flows.length,
+    dropped: parsed.dropped,
+    legacyModes: parsed.legacyModes,
   }
 }
 

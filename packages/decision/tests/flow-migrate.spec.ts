@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { migrateRulesToFlow } from '../src/flow/migrate.ts'
+import { parse } from 'yaml'
+import { migrateRulesFileToFlows, migrateRulesToFlow } from '../src/flow/migrate.ts'
 import type { ActionSpecLike, ConditionSpecLike } from '../src/registry.ts'
 import type { Rule } from '../src/types.ts'
 
@@ -88,5 +89,65 @@ describe('migrateRulesToFlow', () => {
         expect(ids.has(edge.to)).toBe(true)
       }
     }
+  })
+})
+
+describe('migrateRulesFileToFlows', () => {
+  const vocabulary = {
+    normalizeCondition: (input: unknown) => {
+      if (typeof input !== 'object' || input === null) return undefined
+      const kind = (input as Record<string, unknown>)['kind']
+      return typeof kind === 'string' ? { kind } : undefined
+    },
+    normalizeAction: (input: unknown) => {
+      if (typeof input !== 'object' || input === null) return undefined
+      const kind = (input as Record<string, unknown>)['kind']
+      return typeof kind === 'string' ? { kind } : undefined
+    },
+  }
+
+  it('把旧规则整份迁成一张 v2 flow，规则顺序仍在 switch 出边里', () => {
+    const source = `version: 1
+connector: mail
+rules:
+  - id: first
+    name: 第一条
+    when:
+      - kind: from
+    then:
+      - kind: markRead
+  - id: second
+    name: 第二条
+    when: []
+    then:
+      - kind: move
+`
+    const migrated = migrateRulesFileToFlows(source, { vocabulary, flowId: 'rules', flowName: '规则' })
+    expect(migrated.status).toBe('migrated')
+    if (migrated.status !== 'migrated') return
+
+    const doc = parse(migrated.text) as {
+      version?: number
+      flows?: { id?: string; connector?: string; nodes?: { id?: string; type?: string; out?: { to?: string }[] }[] }[]
+    }
+    expect(doc.version).toBe(2)
+    expect(doc.flows).toHaveLength(1)
+    expect(doc.flows?.[0]?.id).toBe('rules')
+    expect(doc.flows?.[0]?.connector).toBe('mail')
+    const route = doc.flows?.[0]?.nodes?.find(node => node.id === 'route')
+    expect(route?.out?.map(edge => edge.to)).toEqual(['first__0', 'second__0', 'rest'])
+    expect(migrated.rules).toBe(2)
+    expect(migrated.flows).toBe(1)
+  })
+
+  it('已经是 v2 flow 的文件不重复转换', () => {
+    const result = migrateRulesFileToFlows('version: 2\nflows: []\n', { vocabulary })
+    expect(result).toEqual({ status: 'current' })
+  })
+
+  it('坏 YAML 原样报错，不伪造一份可写结果', () => {
+    const result = migrateRulesFileToFlows('rules: [', { vocabulary })
+    expect(result.status).toBe('error')
+    expect(result.status === 'error' ? result.message : '').not.toBe('')
   })
 })
