@@ -7,6 +7,8 @@ export default defineConfig({
   resolve: {
     alias: {
       '@free-lzj/dsh-decision': new URL('./packages/decision/src/index.ts', import.meta.url).pathname,
+      '@free-lzj/dsh-host-http': new URL('./packages/host-http/src/index.ts', import.meta.url).pathname,
+      '@free-lzj/dsh-workbench-contract': new URL('./packages/workbench-contract/src/index.ts', import.meta.url).pathname,
     },
   },
   // The published dsh packages ship no source maps while their bundles reference

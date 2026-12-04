@@ -1,0 +1,68 @@
+{
+  "name": "@free-lzj/dsh-workbench-contract",
+  "version": "0.1.0",
+  "description": "The browser-side contract shared by the DSH workbench and plugins that adopt its panel seat",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Free-LZJ/free-dsh-plugins.git",
+    "directory": "packages/workbench-contract"
+  },
+  "homepage": "https://github.com/Free-LZJ/free-dsh-plugins#readme",
+  "bugs": {
+    "url": "https://github.com/Free-LZJ/free-dsh-plugins/issues"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/types/**/*.d.ts",
+    "README.md"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-client-plugin",
+    "workbench",
+    "contract"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsdown",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build"
+  },
+  "peerDependencies": {
+    "react": "^18.3.1"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.0.5",
+    "@deepseek-ai/dsh-client-ui-layout": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.1-rc.3",
+      "@deepseek-ai/dsh-client-ui-slots": "0.2.1-rc.3",
+    "@types/node": "^22.20.0",
+    "@types/react": "~18.3.1",
+    "react": "^18.2.0",
+    "tsdown": "^0.22.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.8"
+  }
+}

@@ -5,11 +5,9 @@
     // configs clear this map and resolve the emitted `.d.ts` instead.
     "paths": {
       "@free-lzj/dsh-decision": ["./packages/decision/src/index.ts"],
-      // The workbench contract an adopting plugin's browser half imports.
-      // Mapped to the source entry for the same reason as decision above: CI
-      // typechecks a fresh checkout before any lib/ exists, and the package
-      // export points at the built declaration (lib/types/client/contract-entry.d.ts).
-      "@free-lzj/dsh-workbench/contract": ["./packages/workbench/src/client/contract-entry.ts"],
+      "@free-lzj/dsh-host-http": ["./packages/host-http/src/index.ts"],
+      // The shared browser contract an adopting plugin imports.
+      "@free-lzj/dsh-workbench-contract": ["./packages/workbench-contract/src/index.ts"],
     },
     "target": "es2024",
     "module": "esnext",

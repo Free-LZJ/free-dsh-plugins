@@ -1,0 +1,19 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "rootDir": ".",
+    "paths": {
+      "@deepseek-ai/cordis": ["./node_modules/@deepseek-ai/cordis"],
+      "@deepseek-ai/dsh-client-ui-layout": ["./node_modules/@deepseek-ai/dsh-client-ui-layout"],
+      "@deepseek-ai/dsh-client-ui-layout/client": ["./node_modules/@deepseek-ai/dsh-client-ui-layout/client"],
+      "@deepseek-ai/dsh-client-ui-renderer": ["./node_modules/@deepseek-ai/dsh-client-ui-renderer"],
+      "@deepseek-ai/dsh-client-ui-renderer/client": ["./node_modules/@deepseek-ai/dsh-client-ui-renderer/client"],
+      "@deepseek-ai/dsh-client-ui-sidebar": ["./node_modules/@deepseek-ai/dsh-client-ui-sidebar"],
+      "@deepseek-ai/dsh-client-ui-sidebar/client": ["./node_modules/@deepseek-ai/dsh-client-ui-sidebar/client"],
+      "@deepseek-ai/dsh-client-ui-slots": ["./node_modules/@deepseek-ai/dsh-client-ui-slots"]
+    }
+  },
+  "include": ["src", "tests"]
+}
