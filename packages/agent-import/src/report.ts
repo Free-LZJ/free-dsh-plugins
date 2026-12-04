@@ -81,20 +81,15 @@ export function createReportHandler(
       respond(res, 403, { error: 'forbidden' })
       return
     }
-    let body: string
+    let report: AgentImportReport
     try {
-      body = JSON.stringify(await read())
+      report = await read()
     } catch (error: unknown) {
       // The route owns its response: a read that fails answers, never leaves the request open.
       respond(res, 500, { error: String(error) })
       return
     }
-    res.writeHead(200, {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      'content-length': Buffer.byteLength(body),
-    })
-    res.end(req.method === 'HEAD' ? undefined : body)
+    respond(res, 200, report, { includeBody: req.method !== 'HEAD' })
   }
 }
 

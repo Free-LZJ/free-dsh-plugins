@@ -2,7 +2,6 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "rootDir": ".",
     // The browser half renders `.tsx`; the Host half stays plain TypeScript.
     "jsx": "react-jsx",
     // One physical copy of each merged module.
@@ -17,6 +16,7 @@
     // 'Context'". Pointing every import at this package's own copy, which is the
     // version this package's peers actually run, makes the merges land.
     "paths": {
+      "@free-lzj/dsh-host-http": ["../../packages/host-http/src/index.ts"],
       "@deepseek-ai/cordis": ["./node_modules/@deepseek-ai/cordis"],
       "@deepseek-ai/dsh-client-ui-slots": ["./node_modules/@deepseek-ai/dsh-client-ui-slots"],
       // Newer workspace packages pull a 0.2.2-rc.5 copy of the session contract

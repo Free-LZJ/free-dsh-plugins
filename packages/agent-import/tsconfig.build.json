@@ -1,6 +1,12 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "paths": {
+      "@deepseek-ai/cordis": ["./node_modules/@deepseek-ai/cordis"],
+      "@deepseek-ai/cordis-plugin-loader": ["./node_modules/@deepseek-ai/cordis-plugin-loader"],
+      "@deepseek-ai/dsh-app-boot": ["./node_modules/@deepseek-ai/dsh-app-boot"],
+      "@deepseek-ai/dsh-client-ui-slots": ["./node_modules/@deepseek-ai/dsh-client-ui-slots"]
+    },
     "noEmit": false,
     "declaration": true,
     "declarationMap": true,

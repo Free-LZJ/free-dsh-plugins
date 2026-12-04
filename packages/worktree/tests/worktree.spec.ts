@@ -203,6 +203,33 @@ describe('removeWorktree', () => {
     expect(git(repo, ['worktree', 'list', '--porcelain'])).not.toContain('worktrees/disposable')
   })
 
+  it.skipIf(process.platform !== 'win32')(
+    'matches a checkout case-insensitively on Windows',
+    async () => {
+      const repo = repository()
+      const created = createManaged(repo, 'CaseTree')
+
+      await removeWorktree(repo, created.toLowerCase(), false)
+
+      expect(existsSync(created)).toBe(false)
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'does not treat a missing case variant as the same checkout on POSIX',
+    async () => {
+      const repo = repository()
+      const created = createManaged(repo, 'CaseOnly')
+      const wrongCase = created.toLowerCase()
+
+      const answer = await removeWorktree(repo, wrongCase, false)
+
+      expect(answer).toMatchObject({ removed: wrongCase, alreadyGone: true })
+      expect(existsSync(created)).toBe(true)
+      expect(git(repo, ['branch', '--list', 'CaseOnly'])).toContain('CaseOnly')
+    },
+  )
+
   it('refuses the repository checkout itself', async () => {
     const repo = repository()
     await expect(removeWorktree(repo, repo, false)).rejects.toThrow(/主检出/)

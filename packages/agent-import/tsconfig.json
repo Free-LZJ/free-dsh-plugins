@@ -2,7 +2,6 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "rootDir": ".",
     // The browser half renders `.tsx`; the Host half stays plain TypeScript.
     "jsx": "react-jsx",
     // This package's devDependencies pin the 0.1.7 line of the browser plugin
@@ -14,7 +13,7 @@
     // itself imports.
     "paths": {
       "@free-lzj/dsh-decision": ["../../packages/decision/src/index.ts"],
-      "@free-lzj/dsh-workbench/contract": ["../../packages/workbench/src/client/contract-entry.ts"],
+      "@free-lzj/dsh-host-http": ["../../packages/host-http/src/index.ts"],
       "@deepseek-ai/cordis": ["./node_modules/@deepseek-ai/cordis"],
       "@deepseek-ai/cordis-plugin-loader": ["./node_modules/@deepseek-ai/cordis-plugin-loader"],
       "@deepseek-ai/dsh-app-boot": ["./node_modules/@deepseek-ai/dsh-app-boot"],

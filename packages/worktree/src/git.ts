@@ -13,6 +13,7 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -276,14 +277,29 @@ export async function primaryRoot(dir: string): Promise<string> {
 }
 
 /**
- * Compare two paths the way Windows does, so `D:\a\b` and `d:/a/b/` agree.
+ * Compare two paths by their real location.
+ *
+ * Windows paths are case-insensitive, while POSIX paths are not. Missing paths
+ * fall back to their resolved spelling so the "already gone" path remains usable.
  * @param left - first path.
  * @param right - second path.
  * @returns whether they name the same place.
  */
 function samePath(left: string, right: string): boolean {
-  const norm = (value: string): string => resolve(value).replace(/[\\/]+$/, '').toLowerCase()
-  return norm(left) === norm(right)
+  const real = (value: string): string => {
+    let path: string
+    try {
+      path = realpathSync.native(value)
+    } catch {
+      path = resolve(value)
+    }
+    return path.replace(/[\\/]+$/, '')
+  }
+  const leftPath = real(left)
+  const rightPath = real(right)
+  return process.platform === 'win32'
+    ? leftPath.toLowerCase() === rightPath.toLowerCase()
+    : leftPath === rightPath
 }
 
 /**
