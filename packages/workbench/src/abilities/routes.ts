@@ -9,46 +9,14 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import { isSameOrigin, respondJson as respond } from '@free-lzj/dsh-host-http'
 // Type-only: the `ctx.webServer` service merge this route registers on.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { buildCatalog } from './catalog/index.ts'
 import type { ToolsLike } from './catalog/tools.ts'
 import { CATALOG_PATH, type CatalogResult } from './protocol.ts'
 
-/**
- * Whether a request came from the page this server sent, so a document on
- * another origin cannot enumerate the user's host services through their browser.
- * @param req - the incoming request.
- * @returns true when the request comes from this server's own page.
- */
-export function isSameOrigin(req: IncomingMessage): boolean {
-  const site = req.headers['sec-fetch-site']
-  if (typeof site === 'string' && site !== 'same-origin' && site !== 'none') return false
-  const origin = req.headers.origin
-  if (typeof origin !== 'string') return true
-  try {
-    return new URL(origin).host === req.headers.host
-  } catch {
-    // An unparseable Origin is not this server's own page.
-    return false
-  }
-}
-
-/**
- * Answer one request with a JSON document.
- * @param res - the response to write.
- * @param status - HTTP status.
- * @param body - the document.
- */
-export function respond(res: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body)
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(text),
-    'cache-control': 'no-store',
-  })
-  res.end(text)
-}
+export { isSameOrigin, respond }
 
 /** 取宿主服务：可见性与可用性都靠它。 */
 export type ServiceLookup = (name: string) => unknown

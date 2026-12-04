@@ -134,7 +134,9 @@ export interface Config {
 }
 
 export const Config = Schema.object({
-  channels: Schema.array(Schema.union(CHANNEL_IDS.map((id) => Schema.const(id))))
+  // Channel ids come from the registry, including channels registered by other
+  // plugins after this package mounts, so the schema must not enumerate them.
+  channels: Schema.array(Schema.string())
     .default([...CHANNEL_IDS])
     .description('Notification channels the workbench delivers through.'),
   layout: Schema.union(['grid', 'list', 'compact'] as const)
@@ -163,10 +165,10 @@ export function apply(ctx: Context, config: Config): void {
   const migration = migrateStateDir(home)
   if (migration !== undefined) noteStateMigration(ctx, migration)
   /**
-   * 规则引擎：规则文件、命中记录、待确认与撤销都归工作台持有。
+   * 规则引擎：事件流、任务链、任务记录与撤销都归工作台持有。
    *
-   * 它是库而不是插件的一半——没有连接器时它安静地什么都不做，`ctx.workbench.decision`
-   * 仍然在，连接器（邮件…）把自己的词表与动作注册进来。**只有这一个实例**：连接器
+   * 它是库而不是插件的一半——没有连接器时它安静地什么都不做，`ctx.workbench.tasks`
+   * 仍然在，连接器（邮件…）把自己的触发器、词表与动作注册进来。**只有这一个实例**：连接器
    * 优先用它，这是「规则文件只有一份状态」的实现方式。
    */
   const decision = new TaskEngine({
@@ -312,24 +314,16 @@ export function apply(ctx: Context, config: Config): void {
   // The Loader row can be re-applied live; reflect the new view preference
   // without a restart.
   ctx.on('loader/volatile-update', () => {
-    host.applyConfig(config.layout)
+    void host.applyConfig(config.layout).catch(() => undefined)
   })
 
   const routeHost: RouteHost = {
     workbench: host,
     state: () => host.state(),
     setChannels: async (channels) => {
-      // An id this deployment does not implement (a channel removed by an
-      // upgrade) is dropped with a warning rather than rejected: the saved
-      // selection must stay usable across versions.
-      const known = channels.filter((id) => {
-        if (host.channels.get(id) !== undefined) return true
-        ctx.logger.warn(`workbench: ignoring unknown notification channel "${id}"`)
-        return false
-      })
-      if (known.length === 0) throw new Error('at least one notification channel must stay enabled')
       // 存进偏好而不是只改内存：配置行是「新装的默认值」，用户选过之后要活过重启。
-      await host.setChannels(known)
+      // Host 按注册表丢弃未知 id 并告警。
+      await host.setChannels(channels)
     },
     setLayout: async (layout) => {
       await host.setLayout(layout)

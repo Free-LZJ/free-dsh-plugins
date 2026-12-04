@@ -23,17 +23,13 @@
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
     },
-    "./contract": {
-      "types": "./lib/types/client/contract-entry.d.ts",
-      "default": "./lib/contract.js"
-    },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
   "files": [
     "lib/index.js",
     "lib/client.js",
-    "lib/contract.js",
+    "lib/client.flow-pages.js",
     "lib/types/**/*.d.ts",
     "cordis.patch.yml",
     "README.md"
@@ -75,6 +71,8 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.3",
     "@free-lzj/dsh-decision": "workspace:^",
+    "@free-lzj/dsh-host-http": "workspace:^",
+    "@free-lzj/dsh-workbench-contract": "workspace:^",
     "@xyflow/react": "^12.12.1",
     "html-to-image": "^1.11.13"
   },

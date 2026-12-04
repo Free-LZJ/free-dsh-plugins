@@ -26,17 +26,42 @@ const isPlatformModule = (specifier: string): boolean => PLATFORM_MODULES.includ
 /** The package name a browser bundle registers itself under in the shell's module table. */
 const PACKAGE_NAME = '@free-lzj/dsh-workbench'
 
+/** Browser constants shared by the eager entry and its optional flow module. */
+const CLIENT_DEFINE = {
+  'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+  'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+  'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
+}
+
+/** One browser closure factory registered under the package's module id. */
+function browserFace(name: string, entry: Record<string, string>, fileName: string, chunk?: string) {
+  return {
+    name: `${PACKAGE_NAME}/${name}`,
+    entry,
+    outDir: 'lib',
+    format: 'cjs' as const,
+    platform: 'browser' as const,
+    dts: false,
+    sourcemap: true,
+    clean: false,
+    deps: { neverBundle: isPlatformModule, alwaysBundle: (specifier: string) => !isPlatformModule(specifier) },
+    define: CLIENT_DEFINE,
+    outputOptions: {
+      entryFileNames: fileName,
+      banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_NAME)}, `
+        + `${chunk === undefined ? '' : `chunk: ${JSON.stringify(chunk)}, `}factory: (require) => {`,
+      footer: 'return module.exports; } });',
+      intro: 'var module = { exports: {} }; var exports = module.exports;',
+    },
+  }
+}
+
 /**
- * Three artifacts from one build.
+ * Two artifacts from one build.
  *
  * 1. The **Host** plugin the Loader row mounts (ESM for Node).
  * 2. The **page** plugin the shell fetches and evaluates as a closure factory,
  *    registered with the module table under this package's name.
- * 3. The **contract** every adopting plugin inlines. It must be a plain module:
- *    the page's module table seeds only platform modules, so a second plugin
- *    can never `require()` this package's page bundle at runtime. Keeping it a
- *    separate, unwrapped artifact is what makes `@free-lzj/dsh-workbench/contract`
- *    resolvable by another package's build.
  */
 export default defineConfig([
   {
@@ -53,45 +78,10 @@ export default defineConfig([
     clean: false,
     outputOptions: { entryFileNames: 'index.js' },
   },
-  {
-    // The shell fetches this bundle outside Vite's module graph and evaluates it
-    // as a closure factory: it registers with the module table, receives the
-    // table as its `require`, and returns the module exports.
-    name: `${PACKAGE_NAME}/client`,
-    entry: { client: 'lib/types/client/index.js' },
-    outDir: 'lib',
-    format: 'cjs',
-    platform: 'browser',
-    dts: false,
-    sourcemap: true,
-    clean: false,
-    deps: { neverBundle: isPlatformModule, alwaysBundle: (specifier: string) => !isPlatformModule(specifier) },
-    define: {
-      'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-      'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-      'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
-    },
-    outputOptions: {
-      entryFileNames: 'client.js',
-      chunkFileNames: 'client.[name].js',
-      banner: (chunk: { isEntry: boolean; fileName: string }): string =>
-        `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_NAME)}, ${chunk.isEntry ? '' : `chunk: ${JSON.stringify(chunk.fileName)}, `}factory: (require) => {`,
-      footer: 'return module.exports; } });',
-      intro: 'var module = { exports: {} }; var exports = module.exports;',
-    },
-  },
-  {
-    // Plain ESM, wrapped by nothing: another package's build inlines this file,
-    // so it must not register with the module table and must not reach for a
-    // bundle only this package's own page load provides.
-    name: `${PACKAGE_NAME}/contract`,
-    entry: { contract: 'lib/types/client/contract-entry.js' },
-    outDir: 'lib',
-    format: 'esm',
-    platform: 'neutral',
-    dts: false,
-    sourcemap: true,
-    clean: false,
-    outputOptions: { entryFileNames: 'contract.js' },
-  },
+  // Eager shell. It has no code-split siblings, so the installed module table
+  // never has to preload a static dependency before materializing this entry.
+  browserFace('client', { client: 'lib/types/client/index.js' }, 'client.js'),
+  // Heavy pages are fetched on first use through require.async and register as
+  // one self-contained package chunk.
+  browserFace('flow-pages', { 'flow-pages': 'lib/types/client/flow-pages.js' }, 'client.flow-pages.js', 'client.flow-pages.js'),
 ])

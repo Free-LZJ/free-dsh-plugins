@@ -3,10 +3,10 @@
  *
  * Two things live here, and they belong together: **where** the workbench keeps
  * the rule state, and the routes its own page reads and writes it through. The
- * engine itself is `@free-lzj/dsh-decision`'s {@link DecisionEngine} — a library
- * that knows how to read a rule file, queue an action and undo it, but not what
- * a mail or a condition kind is. Connectors register that knowledge at mount
- * time; this module never enumerates one.
+ * engine itself is `@free-lzj/dsh-decision`'s {@link TaskEngine} — a library that
+ * executes flow graphs and tracks tasks, but does not know what a mail or a
+ * condition kind is. Connectors register that knowledge at mount time; this
+ * module never enumerates one.
  *
  * Guards are the workbench's own, reused rather than restated: a read must come
  * from the page this server sent, a write must additionally carry
@@ -493,14 +493,13 @@ export function registerRulesRoutes(ctx: Context, host: RulesRouteHost): void {
         respond(res, body.status, { error: body.error })
         return
       }
-      const accountId = textOf(body.value, 'accountId')
-      const folder = textOf(body.value, 'folder')
-      const uid = intOf(body.value, 'uid')
-      if (accountId === undefined || folder === undefined || uid === undefined || uid <= 0) {
-        respond(res, 400, { error: 'accountId, folder and a positive uid are required' })
+      // 试跑只认事件的身份 key：位置是事件自己的事，核心与页面都不该拼座位。
+      const key = textOf(body.value, 'key')
+      if (key === undefined || key === '') {
+        respond(res, 400, { error: 'the event key is required' })
         return
       }
-      const answer = await host.engine.test({ accountId, folder, uid })
+      const answer = await host.engine.test({ key })
       if (!answer.ok) {
         respond(res, 400, { error: answer.message })
         return
@@ -565,7 +564,7 @@ function toRunView(task: Task): Record<string, unknown> {
     label: typeof classifyData.label === 'string'
       ? classifyData.label
       : (typeof ruleData.label === 'string' ? ruleData.label : ''),
-    event: task.event.payload,
+    event: eventViewOf(task),
     actions,
     /**
      * 图上的足迹：每一格带着它在图里的节点 id，画布据此把方块标成成了还是失败了。
@@ -603,6 +602,24 @@ function toRunView(task: Task): Record<string, unknown> {
   }
 }
 
+/**
+ * 命中记录里画的是哪一封。
+ *
+ * 事件载荷已经是「身份 + 位置」两截（见邮件连接器的 `MailEventPayload`），而页面
+ * 只画寄件人与主题、试跑只要一个身份 key。这一层只做这三样的投影。
+ * @param task - 一个任务。
+ * @returns 页面认识的「哪一封」。
+ */
+function eventViewOf(task: Task): { readonly from: string; readonly subject: string; readonly key: string } {
+  const payload = task.event.payload as Record<string, unknown>
+  const raw = typeof payload['from'] === 'object' && payload['from'] !== null ? payload['from'] : {}
+  const from = raw as Record<string, unknown>
+  const name = typeof from['name'] === 'string' ? from['name'] : ''
+  const address = typeof from['address'] === 'string' ? from['address'] : ''
+  const label = name !== '' && address !== '' ? `${name} <${address}>` : (address !== '' ? address : name)
+  const subject = typeof payload['subject'] === 'string' ? payload['subject'] : ''
+  return { from: label, subject, key: task.key }
+}
 /** One non-empty trimmed string field, or undefined. */
 function textOf(body: unknown, key: string): string | undefined {
   const value = (body as Record<string, unknown> | null | undefined)?.[key]

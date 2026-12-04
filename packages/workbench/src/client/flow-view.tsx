@@ -1054,11 +1054,10 @@ export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn
   /** 拿一次真实执行去试跑：读那封邮件，按图算会走哪条边。 */
   const tryRunAgain = useCallback(
     (run: TriageRun) => {
-      const accountId = run.event.accountId
-      const uid = run.event.uid
-      if (accountId === undefined || uid === undefined) return
+      const key = run.event.key
+      if (key === '') return
       setDry({ runId: run.id, verdict: '', pending: true })
-      void triage.testRun({ accountId, folder: run.event.folder, uid }).then((answer) => {
+      void triage.testRun({ key }).then((answer) => {
         if (!answer.ok) {
           setDry({ runId: run.id, verdict: `试跑没跑起来：${answer.message}`, pending: false })
           return
@@ -2143,7 +2142,7 @@ export function FlowView({ triage, openSession, canOpenSession: canOpenSessionFn
             </span>
           ) : null}
           {/* 试跑：拿这条执行的那封邮件按当前图再算一次，结论直接标在画布上。 */}
-          {activeRun === undefined || activeRun.event.accountId === undefined || activeRun.event.uid === undefined
+          {activeRun === undefined || activeRun.event.key === ''
             ? null
             : (
               <button

@@ -12,7 +12,7 @@
  * @module @free-lzj/dsh-workbench/client/shell
  */
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Button, MenuSurface, Tag, useDismissOnOutsidePointer,
@@ -24,13 +24,31 @@ import type { PanelRow } from './registry.ts'
 import { useAnchoredMenu } from './anchor.ts'
 import { RunsPage } from './runs.tsx'
 import { ViewNav } from './nav.tsx'
-import { RulesView, type TriageSource } from './rules.tsx'
+import type { TriageSource } from './rules.tsx'
 import { AppsView, ConnectorsView } from './views.tsx'
-import { BoardPage, WorkbenchUnavailable, type BoardFace, type WorkbenchFace } from './workbench/board.tsx'
+import type { BoardFace, WorkbenchFace } from './workbench/board.tsx'
+import { loadFlowPages } from './flow-loader.ts'
 import { AttentionQueue } from './attention.tsx'
 import { NoticeDetail, NoticeGroupList, isUnread } from './notice-detail.tsx'
 import type { Translate } from './locales.ts'
 import { CLS } from './styles.ts'
+
+/**
+ * The board and rules pages carry the flow editor and React Flow. Vite resolves
+ * these imports as module-table chunks; opening the home page does not evaluate
+ * either dependency.
+ */
+const LazyBoardPage = lazy(async () => ({
+  default: (await loadFlowPages()).BoardPage,
+}))
+const LazyRulesView = lazy(async () => ({
+  default: (await loadFlowPages()).RulesView,
+}))
+
+/** What a board or connector page shows when its optional face is absent. */
+function WorkbenchUnavailable({ t }: { readonly t: Translate }): ReactNode {
+  return <p className={CLS.empty}>{t('boardMissing')}</p>
+}
 
 /** 没有台账的部署：选择器永远读到空数组，而不是让整页画不出来。 */
 const noRuns = <S,>(select: (runs: readonly RunRecord[]) => S): S => select([])
@@ -198,9 +216,10 @@ export function WorkbenchShell(props: WorkbenchShellProps): ReactNode {
       <WorkbenchTop {...props} notices={notices} current={current} onSelect={go} />
       <div className={CLS.body}>
         {failure === '' ? null : <p className={CLS.openError} role="status">{failure}</p>}
-        {current === 'board' && (props.board === undefined
-          ? <WorkbenchUnavailable t={t} />
-          : <BoardPage face={props.board} t={t} />)}
+        <Suspense fallback={<p className={CLS.empty}>{t('boardLoading')}</p>}>
+          {current === 'board' && (props.board === undefined
+            ? <WorkbenchUnavailable t={t} />
+            : <LazyBoardPage face={props.board} t={t} />)}
         {current === 'notify' && (
           <AttentionQueue
             t={t}
@@ -214,14 +233,15 @@ export function WorkbenchShell(props: WorkbenchShellProps): ReactNode {
             {...(props.openNotice === undefined ? {} : { openNotice: props.openNotice })}
           />
         )}
-        {current === 'rules' && (
-          <RulesView
-            t={t}
-            triage={props.triage}
-            {...(props.openSession === undefined ? {} : { openSession: props.openSession })}
-            {...(props.canOpenSession === undefined ? {} : { canOpenSession: props.canOpenSession })}
-          />
-        )}
+          {current === 'rules' && (
+            <LazyRulesView
+              t={t}
+              triage={props.triage}
+              {...(props.openSession === undefined ? {} : { openSession: props.openSession })}
+              {...(props.canOpenSession === undefined ? {} : { canOpenSession: props.canOpenSession })}
+            />
+          )}
+        </Suspense>
         {current === 'connectors' && (workbench === undefined
           ? <WorkbenchUnavailable t={t} />
           : <ConnectorsView face={workbench} t={t} />)}

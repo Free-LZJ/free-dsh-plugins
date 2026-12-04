@@ -15,8 +15,8 @@
 
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { ReactNode } from 'react'
+import type { WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench-contract'
 import { WORKBENCH_PANEL_ID, type TaskJump } from '../protocol.ts'
-import type { WorkbenchPanelDescriptor } from './contract.ts'
 
 /** One adopted panel, plus the rendered glyph the descriptor carried. */
 export interface RegisteredPanel {

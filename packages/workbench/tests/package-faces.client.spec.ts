@@ -2,23 +2,20 @@
 /**
  * The package's faces, checked at the boundary the harness actually crosses.
  *
- * Four mistakes here have no other coverage — each leaves the source specs green
+ * Three mistakes here have no other coverage — each leaves the source specs green
  * while the workbench silently disappears from a real Web deployment:
  *
  * - `dsh.client.platform` missing: the client-module scan ignores the package;
  * - `exports["./client"]` missing or moved: boot fails loudly;
  * - the page bundle registering an id other than the package name: the row's
- *   module is never found in the shell's table;
- * - the **contract** artifact wrapped as a page bundle, or reaching for
- *   something outside itself: another plugin inlines it, so either would break
- *   that plugin's build with no error here.
+ *   module is never found in the shell's table.
  *
  * It reads `lib/`, so `pnpm run build` must run first.
  *
  * @module @free-lzj/dsh-workbench/tests/package-faces
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 // Node's own URL, not the page's: the jsdom environment replaces the global
 // `URL` with jsdom's, which resolves a relative reference against the document
 // base and would hand `fs` a non-file URL.
@@ -49,7 +46,10 @@ function read(relative: string): string | undefined {
 }
 
 const bundle = read('lib/client.js')
-const contract = read('lib/contract.js')
+const chunks = existsSync(new NodeURL('lib/', PACKAGE_ROOT))
+  ? readdirSync(new NodeURL('lib/', PACKAGE_ROOT))
+    .filter(file => /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/u.test(file))
+  : []
 
 /** One `load` request a page bundle makes at evaluation time. */
 interface LoadRequest {
@@ -123,18 +123,37 @@ describe('package faces', () => {
   it('declares the browser face the client module system looks for', () => {
     expect(manifest.dsh?.client?.platform).toBe('web')
     expect(exportPath('./client')).toBe('./lib/client.js')
-    expect(exportPath('./contract')).toBe('./lib/contract.js')
     expect(exportPath('.')).toBe('./lib/index.js')
     expect(manifest.main).toBe('lib/index.js')
   })
 
-  it('ships all three artifacts in the published payload', () => {
-    for (const artifact of ['lib/index.js', 'lib/client.js', 'lib/contract.js']) {
+  it('ships both artifacts in the published payload', () => {
+    for (const artifact of ['lib/index.js', 'lib/client.js']) {
       expect(manifest.files).toContain(artifact)
     }
-    for (const specifier of ['.', './client', './contract']) {
+    for (const specifier of ['.', './client']) {
       expect(existsSync(new NodeURL(exportPath(specifier) ?? '', PACKAGE_ROOT))).toBe(true)
     }
+  })
+
+  it.skipIf(bundle === undefined || chunks.length === 0)('keeps the flow editor on async module-table chunks', () => {
+    expect(manifest.files).toContain('lib/client.flow-pages.js')
+    expect(bundle).toContain('require.async')
+    expect(bundle).toContain('./client.flow-pages.js')
+    expect(bundle).not.toContain('@xyflow/react')
+    expect(bundle).not.toContain('html-to-image')
+    expect(chunks).toEqual(expect.arrayContaining([
+      'client.flow-pages.js',
+    ]))
+    for (const file of chunks) {
+      expect(read(`lib/${file}`), `${file} registers as a package chunk`).toContain(`chunk: ${JSON.stringify(file)}`)
+    }
+
+    const heavy = chunks.filter((file) => {
+      const text = read(`lib/${file}`) ?? ''
+      return text.includes('@xyflow/react') || text.includes('html-to-image')
+    })
+    expect(heavy.length).toBeGreaterThan(0)
   })
 
   it.skipIf(bundle === undefined)('registers the page bundle under this package\'s name and seeds itself from the shell table only', () => {
@@ -159,30 +178,15 @@ describe('package faces', () => {
     const exports = factory!((specifier) => { asked.add(specifier); return platformStub }) as Record<string, unknown>
     // 字面量本身就是排好序的：大写字母在码点序里全部排在小写之前。
     expect(Object.keys(exports).sort()).toEqual([
-      'NS', 'SETTINGS_ROW_ID', 'WORKBENCH_PANEL_ID', 'WORKBENCH_SERVICE',
-      'WorkbenchIcon', 'apply', 'inject', 'useWorkbenchPanel', 'workbenchService',
+      'NS', 'SETTINGS_ROW_ID', 'WORKBENCH_PANEL_ID',
+      'WorkbenchIcon', 'apply', 'inject',
     ])
     expect([...(exports.inject as readonly string[])]).toEqual(['slots', 'locale', 'layout'])
     expect(exports.NS).toBe('workbench')
-    expect(exports.workbenchService).toBeTypeOf('function')
-    expect(exports.useWorkbenchPanel).toBeTypeOf('function')
     expect(exports.apply).toBeTypeOf('function')
 
-    const unseeded = [...asked].filter(specifier => !SEEDED.has(specifier))
+    const unseeded = [...asked].filter(specifier => !specifier.startsWith('./') && !SEEDED.has(specifier))
     expect(unseeded, `bundle asked for modules the shell does not seed: ${unseeded.join(', ')}`).toEqual([])
   })
 
-  it.skipIf(contract === undefined)('ships a contract another plugin can inline', () => {
-    const text = contract as string
-    // A page bundle would register with the shell's table; the contract is a
-    // plain module another package's build resolves and inlines.
-    expect(text).not.toContain('__ModuleLoader__')
-    expect(text).not.toContain('window.')
-    // It must not reach for a bundle only this package's own page load provides.
-    expect(text).not.toMatch(/\bfrom\s+['"][^.'"]/)
-    expect(text).not.toMatch(/\brequire\(/)
-    // …while still exporting what an adopting plugin calls.
-    expect(text).toContain('useWorkbenchPanel')
-    expect(text).toContain('WORKBENCH_SERVICE')
-  })
 })

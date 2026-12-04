@@ -129,7 +129,7 @@ function sameRunning(left: readonly RunningSession[], right: readonly RunningSes
  *
  * Plugins reach it as `ctx.workbench` by declaring it in their `inject` and hand it
  * a notice; the browser half reaches the same service through
- * {@link ./client/contract workbenchService} for the two preferences.
+ * `workbenchService` from `@free-lzj/dsh-workbench-contract` for the two preferences.
  */
 export class WorkbenchHost extends Service {
   private readonly registry = new ChannelRegistry()
@@ -199,7 +199,16 @@ export class WorkbenchHost extends Service {
    */
   private writing: Promise<void> = Promise.resolve()
   /**
-   * 规则引擎：规则文件、命中记录、待确认与撤销都归它。
+   * 串行化的偏好写入。
+   *
+   * 每一项都在 `ready` 之后读取最新偏好、写盘、再提交内存状态：并发点击不能各自
+   * 基于旧快照覆盖对方，写失败也不能留下「界面说保存了、磁盘没有」的半成品。
+   */
+  private preferenceWriting: Promise<void> = Promise.resolve()
+  /** 已经告警过的未知渠道；页面轮询状态时不必每帧重复喊。 */
+  private readonly warnedChannels = new Set<string>()
+  /**
+   * 规则引擎：事件流、任务链、任务记录与撤销都归它。
    *
    * 连接器（邮件…）通过 `ctx.workbench.tasks` 把自己的词表注册进来；没有连接器
    * 时它仍然在，只是规则页会说「还没有连接器提供规则」。
@@ -226,12 +235,12 @@ export class WorkbenchHost extends Service {
     })
     this.watchRunning()
     // 两个定时器都为了「首页数字」而存在，随服务一起卸载，别留在已经死掉的服务上打转。
-    // 返回值是还在飞的那次记录写：卸载（重启）时等它落地，最后一条通知不该因为退出而丢。
+    // 返回值是还在飞的记录/偏好写：卸载（重启）时等它落地，最后一条改动不该因为退出而丢。
     this.ctx.effect(() => () => {
       if (this.runningTimer !== undefined) clearInterval(this.runningTimer)
       if (this.snoozeTimer !== undefined) clearTimeout(this.snoozeTimer)
       this.runsUnsubscribe?.()
-      return this.writing
+      return Promise.all([this.writing, this.preferenceWriting]).then(() => undefined)
     }, 'workbench: stop the running and snooze timers')
   }
 
@@ -716,10 +725,11 @@ export class WorkbenchHost extends Service {
    * @param pinned - wanted pin state.
    */
   async setPinned(id: string, pinned: boolean): Promise<void> {
-    await this.ready
-    const next = this.prefs.pinned.filter((entry) => entry !== id)
-    if (pinned) next.push(id)
-    await this.save({ ...this.prefs, pinned: next })
+    await this.transactPreferences(async () => {
+      const next = this.prefs.pinned.filter((entry) => entry !== id)
+      if (pinned) next.push(id)
+      await this.commitPreferences({ ...this.prefs, pinned: next })
+    })
   }
 
   /**
@@ -727,9 +737,10 @@ export class WorkbenchHost extends Service {
    * @param view - the view to restore next time.
    */
   async setView(view: WorkbenchView): Promise<void> {
-    await this.ready
-    if ((this.prefs.currentView ?? DEFAULT_VIEW) === view) return
-    await this.save({ ...this.prefs, currentView: view })
+    await this.transactPreferences(async () => {
+      if ((this.prefs.currentView ?? DEFAULT_VIEW) === view) return
+      await this.commitPreferences({ ...this.prefs, currentView: view })
+    })
   }
 
   /**
@@ -756,18 +767,18 @@ export class WorkbenchHost extends Service {
    * 次把「点过的布局」作废，之后仍以配置行为准（下次点击再写回偏好）。
    * @param layout - the new saved layout.
    */
-  applyConfig(layout: WorkbenchLayout): void {
+  async applyConfig(layout: WorkbenchLayout): Promise<void> {
     this.configLayout = layout
-    if (this.prefs.layout !== undefined) {
+    await this.transactPreferences(async () => {
+      if (this.prefs.layout === undefined) {
+        if (this.layout === this.configLayout) return
+        this.layout = this.configLayout
+        this.bump()
+        return
+      }
       const { layout: _dropped, ...rest } = this.prefs
-      this.prefs = rest
-      // 清掉的偏好也要落盘，否则重启后那份作废的点击又回来了。
-      void writePrefs(this.options.homeDir, rest).catch((error: unknown) => {
-        this.ctx.logger.warn(`workbench: saving preferences failed: ${error instanceof Error ? error.message : String(error)}`)
-      })
-    }
-    this.layout = layout
-    this.bump()
+      await this.commitPreferences(rest)
+    })
   }
 
   /**
@@ -775,9 +786,10 @@ export class WorkbenchHost extends Service {
    * @param layout - the chosen layout.
    */
   async setLayout(layout: WorkbenchLayout): Promise<void> {
-    if (this.layout === layout) return
-    this.layout = layout
-    await this.save({ ...this.prefs, layout })
+    await this.transactPreferences(async () => {
+      if (this.layout === layout) return
+      await this.commitPreferences({ ...this.prefs, layout })
+    })
   }
 
   /**
@@ -786,7 +798,15 @@ export class WorkbenchHost extends Service {
    */
   async setChannels(channels: readonly string[]): Promise<void> {
     if (channels.length === 0) throw new Error('at least one notification channel must stay enabled')
-    await this.save({ ...this.prefs, channels: [...channels] })
+    await this.transactPreferences(async () => {
+      const known = channels.filter((id) => {
+        if (this.registry.get(id) !== undefined) return true
+        this.warnUnknownChannel(id)
+        return false
+      })
+      if (known.length === 0) throw new Error('at least one notification channel must stay enabled')
+      await this.commitPreferences({ ...this.prefs, channels: known })
+    })
   }
 
   /**
@@ -794,7 +814,21 @@ export class WorkbenchHost extends Service {
    * @returns the channel ids to deliver through.
    */
   private selectedChannels(): readonly string[] {
-    return this.prefs.channels ?? this.options.channels()
+    return (this.prefs.channels ?? this.options.channels()).filter((id) => {
+      if (this.registry.get(id) !== undefined) return true
+      this.warnUnknownChannel(id)
+      return false
+    })
+  }
+
+  /**
+   * Say once that a saved/configured channel is not in this deployment.
+   * @param id - the unknown channel id.
+   */
+  private warnUnknownChannel(id: string): void {
+    if (this.warnedChannels.has(id)) return
+    this.warnedChannels.add(id)
+    this.ctx.logger.warn(`workbench: ignoring unknown notification channel "${id}"`)
   }
 
   /**
@@ -841,17 +875,35 @@ export class WorkbenchHost extends Service {
   }
 
   /**
-   * Persist the preferences document, then tell every open workbench.
+   * Run one preference transaction after the initial read and the previous write.
+   * @param action - computes and commits one revision.
+   * @returns the transaction's result.
+   */
+  private transactPreferences<T>(action: () => Promise<T>): Promise<T> {
+    const transaction = this.preferenceWriting.then(async () => {
+      await this.ready
+      return await action()
+    })
+    // The queue's tail stays usable after a rejected transaction; the caller still
+    // receives the original rejection below.
+    this.preferenceWriting = transaction.then(() => undefined, () => undefined)
+    return transaction
+  }
+
+  /**
+   * Persist one preference snapshot and only then publish it.
    * @param next - the document to save.
    */
-  private async save(next: WorkbenchPrefs): Promise<void> {
-    this.prefs = next
-    this.bump()
+  private async commitPreferences(next: WorkbenchPrefs): Promise<void> {
     try {
       await writePrefs(this.options.homeDir, next)
     } catch (error: unknown) {
       this.ctx.logger.warn(`workbench: saving preferences failed: ${error instanceof Error ? error.message : String(error)}`)
+      throw error
     }
+    this.prefs = next
+    this.layout = next.layout ?? this.configLayout
+    this.bump()
   }
 
   /** Advance the revision and push the new state (or the event that changed it). */

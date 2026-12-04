@@ -60,9 +60,7 @@ function runs(): readonly TriageRun[] {
       event: {
         from: 'lzj@example.com',
         subject: '[Free-LZJ/free-dsh-plugins] Run failed: CI',
-        folder: 'INBOX',
-        accountId: 'work',
-        uid: 42,
+        key: 'mail:v3:message-id:work:m42',
       },
       actions: [
         { kind: 'archive', mode: 'auto', ok: true, detail: '已移动到 归档' },
@@ -77,7 +75,7 @@ function runs(): readonly TriageRun[] {
       ruleId: 'promo',
       ruleName: '推广与电子报',
       label: '推广',
-      event: { from: 'news@example.com', subject: '限时优惠', folder: 'INBOX', accountId: 'work', uid: 43 },
+      event: { from: 'news@example.com', subject: '限时优惠', key: 'mail:v3:message-id:work:m43' },
       actions: [{ kind: 'move', mode: 'auto', ok: true, detail: '已移动到 其他文件夹/广告' }],
       status: 'done',
       undoableUntil: new Date(Date.now() - 60_000).toISOString(),
@@ -91,7 +89,7 @@ function engine(overrides: Partial<TriageSource> = {}) {
     enabled: [] as { ruleId: string; enabled: boolean }[],
     priority: [] as { ruleId: string; direction: string }[],
     undo: [] as string[],
-    tested: [] as { accountId: string; folder: string; uid: number }[],
+    tested: [] as { key: string }[],
   }
   const rules = (): Promise<TriageRules> => Promise.resolve({
     rules: RULES,
@@ -169,7 +167,7 @@ function ruleOf(name: string): HTMLElement {
 
 describe('the rules view on screen', () => {
   it('没有邮件位置的命中记录：试跑按钮灰着，并说明原因', async () => {
-    // 试跑要读那封真邮件，记录里没留下邮箱与 uid 就重跑不了。以前按钮直接不渲染，
+    // 试跑要读那封真邮件，记录里没留下它的身份就重跑不了。以前按钮直接不渲染，
     // 人会以为「这条规则不支持试跑」，而不是「这条记录缺东西」。
     const { source } = engine({
       runs: async () => [{
@@ -178,7 +176,7 @@ describe('the rules view on screen', () => {
         ruleId: 'github',
         ruleName: 'GitHub 通知',
         label: 'GitHub 通知',
-        event: { from: 'lzj@example.com', subject: '没有邮件位置', folder: 'INBOX' },
+        event: { from: 'lzj@example.com', subject: '没有邮件身份', key: '' },
         actions: [],
         status: 'done',
       } as unknown as TriageRun],
@@ -186,7 +184,7 @@ describe('the rules view on screen', () => {
     await renderList(source)
     const button = await screen.findByRole('button', { name: '试跑' })
     expect((button as HTMLButtonElement).disabled).toBe(true)
-    expect(button.getAttribute('title')).toBe('这条记录没记下邮件在哪，重跑不了')
+    expect(button.getAttribute('title')).toBe('这条记录没记下是哪封邮件，重跑不了')
   })
 
   it('draws each rule with its conditions and its actions', async () => {
@@ -255,7 +253,7 @@ describe('the rules view on screen', () => {
       ruleId: 'github',
       ruleName: 'GitHub 通知',
       label: 'GitHub 通知',
-      event: { from: 'lzj@example.com', subject: '看步骤', folder: 'INBOX' },
+      event: { from: 'lzj@example.com', subject: '看步骤', key: 'mail:v3:message-id:work:m44' },
       actions: [],
       status: 'failed' as const,
       nodes: [
@@ -405,7 +403,7 @@ describe('changing a rule', () => {
     await draw(source)
     fireEvent.click(within(screen.getByText(/Run failed: CI/).closest('li') as HTMLElement)
       .getByRole('button', { name: t('ruleTest') }))
-    await waitFor(() => { expect(calls.tested).toEqual([{ accountId: 'work', folder: 'INBOX', uid: 42 }]) })
+    await waitFor(() => { expect(calls.tested).toEqual([{ key: 'mail:v3:message-id:work:m42' }]) })
     // 试跑只回答「会怎样」，不产生动作。
     expect(await screen.findByText(new RegExp(t('ruleTestResult', { rule: 'GitHub 通知', reason: '' }).split('·')[0] as string))).toBeTruthy()
     expect(screen.getByText(/按顺序第一条命中的规则/)).toBeTruthy()
@@ -422,10 +420,10 @@ describe('changing a rule', () => {
   })
 
   it('offers no dry run for a record with no mailbox reference', async () => {
-    // 旧记录可能没存 accountId：不发必然被拒的请求，但**按钮要留着**（灰着）——
+    // 记录可能没存身份：不发必然被拒的请求，但**按钮要留着**（灰着）——
     // 凭空消失会让人以为「这条规则不支持试跑」，而不是「这条记录缺东西」。
     const { source } = engine({
-      runs: async () => [{ ...(runs()[0] as TriageRun), event: { from: 'a@b', subject: 'x', folder: 'INBOX' } }],
+      runs: async () => [{ ...(runs()[0] as TriageRun), event: { from: 'a@b', subject: 'x', key: '' } }],
     })
     await draw(source)
     const button = screen.getByRole('button', { name: t('ruleTest') }) as HTMLButtonElement

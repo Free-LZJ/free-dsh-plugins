@@ -69,7 +69,7 @@ export const WORKBENCH_ACTION_PATH = `${ROUTE_PREFIX}/workbench/action`
  * Root of the rule engine's surface.
  *
  * The engine (and the rule file it owns) belongs to the workbench; a plugin that
- * feeds it is a connector and registers through `ctx.workbench.decision`, not
+ * feeds it is a connector and registers through `ctx.workbench.tasks`, not
  * through a route of its own.
  */
 export const RULES_PREFIX = `${ROUTE_PREFIX}/rules`

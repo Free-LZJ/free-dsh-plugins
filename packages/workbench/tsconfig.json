@@ -7,8 +7,11 @@
       "@free-lzj/dsh-decision": [
         "../../packages/decision/src/index.ts"
       ],
-      "@free-lzj/dsh-workbench/contract": [
-        "./src/client/contract-entry.ts"
+      "@free-lzj/dsh-host-http": [
+        "../../packages/host-http/src/index.ts"
+      ],
+      "@free-lzj/dsh-workbench-contract": [
+        "../../packages/workbench-contract/src/index.ts"
       ],
       "@deepseek-ai/cordis": [
         "./node_modules/@deepseek-ai/cordis"

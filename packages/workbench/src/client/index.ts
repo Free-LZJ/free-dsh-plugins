@@ -31,18 +31,19 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
 import { IconSparkleRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { WorkbenchClientService, WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench-contract'
 import {
   WORKBENCH_PANEL_ID, type WorkbenchLayout,
   type WorkbenchNoticeRecord, type WorkbenchView, type RunOp, type RunRecord, type WorkbenchState,
 } from '../protocol.ts'
-import type { WorkbenchClientService, WorkbenchPanelDescriptor } from './contract.ts'
 import { bindSelector, link } from './link.ts'
 import { WorkbenchLink } from './workbench/link.ts'
 import type { BoardFace, WorkbenchFace } from './workbench/board.tsx'
 import { PanelRegistry, panelRows, type PanelRow } from './registry.ts'
-import { createTriageSource } from './rules.tsx'
+import { createTriageSource } from './triage-http.ts'
 import { WorkbenchIcon, WorkbenchShell, type WorkbenchShellProps } from './shell.tsx'
 import { withPanelBoundary } from './boundary.tsx'
+import { registerOwnedSlot } from './owned-slot.ts'
 import { WorkbenchSettingsRow } from './settings-row.tsx'
 import { createPageFace, desktopBlockedReason } from './surfaces.ts'
 import { installWorkbenchStyles } from './styles.ts'
@@ -51,9 +52,11 @@ import { AbilitiesPanel } from './abilities/AbilitiesPanel.tsx'
 import { en as abilitiesEn, zh as abilitiesZh, type AbilitiesLocaleKey } from './abilities/locales.ts'
 import { installStyles as installAbilitiesStyles } from './abilities/styles.ts'
 
-export type { WorkbenchClientService, WorkbenchPanelDescriptor, StandalonePanelOptions } from './contract.ts'
-export { WORKBENCH_SERVICE, workbenchService } from './contract.ts'
-export { useWorkbenchPanel } from './register.ts'
+export {
+  type StandalonePanelOptions,
+  type WorkbenchClientService,
+  type WorkbenchPanelDescriptor,
+} from '@free-lzj/dsh-workbench-contract'
 export type { ChannelInfo, WorkbenchLayout, WorkbenchNotice, WorkbenchNoticeRecord, WorkbenchHostState } from '../protocol.ts'
 export type { PanelRow } from './registry.ts'
 export { WORKBENCH_PANEL_ID } from '../protocol.ts'
@@ -330,52 +333,20 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'workbench: workbench link')
 
-  /**
-   * 打开一个面板。
-   *
-   * 为什么不是一行 `selectPanel`：那个调用**会抛**（`layout.selectPanel: main panel "x"
-   * is not registered`），而这里原来把抛吞掉了——于是「点进去什么也没有」，用户看到的
-   * 是空白，看不到原因。
-   *
-   * 补注册要小心：`main` 是**键控**槽，同键同优先级再注册会直接抛
-   * （`keyed slot "main" already has an entry for key "x" at priority 0`）。所以先看
-   * 这条键在不在注册表里——在，就说明问题不是「没注册」，补一次只会制造错误；不在，
-   * 才按**更低的优先级**（`priority` 越低越先渲染）补一次，这样即便还有一条僵尸条目
-   * 也能盖住它。
-   * @param panel - 被打开的那一行。
-   * @returns 成功，或者一句能显示给人看的原因。
-   */
+  /** Open one adopted panel and report why the layout rejected it. */
   const openPanel = (panel: PanelRow): { readonly ok: boolean; readonly message?: string } => {
-    const select = (): boolean => {
-      try {
-        ctx.layout.selectPanel(panel.id as Parameters<typeof ctx.layout.selectPanel>[0])
-        return true
-      } catch {
-        return false
+    try {
+      ctx.layout.selectPanel(panel.id as Parameters<typeof ctx.layout.selectPanel>[0])
+      return { ok: true }
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error)
+      return {
+        ok: false,
+        message: registry.get(panel.id) === undefined
+          ? `「${panel.title}」没有注册到 main 槽：${detail}`
+          : `「${panel.title}」在 main 槽里，但布局不肯显示它：${detail}`,
       }
     }
-    if (select()) return { ok: true }
-    const descriptor = registry.get(panel.id)?.descriptor
-    if (descriptor === undefined) {
-      return { ok: false, message: `「${panel.title}」没有注册到 main 槽，工作台手里也没有它的渲染器` }
-    }
-    const slots = ctx.slots as unknown as {
-      entries?: (name: string) => readonly { options?: { key?: string } }[]
-    }
-    const present = (slots.entries?.('main') ?? [])
-      .some(entry => entry.options?.key === panel.id)
-    if (present) {
-      return { ok: false, message: `「${panel.title}」在 main 槽里，但布局不肯显示它（selectPanel 被拒）` }
-    }
-    try {
-      ctx.slots.register(
-        { name: 'main', key: panel.id, locale: NS, priority: -1 } as never,
-        descriptor.render as never,
-      )
-    } catch (error: unknown) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) }
-    }
-    return select() ? { ok: true } : { ok: false, message: `补注册「${panel.title}」之后仍然打不开` }
   }
 
   /**
@@ -425,21 +396,20 @@ export function apply(ctx: ClientContext): void {
     triage,
   })
 
-  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+  registerOwnedSlot(ctx, 'main:workbench', 'main', {
     name: 'main',
     key: WORKBENCH_PANEL_ID,
     locale: NS,
     inject: seatProps,
-  }, withPanelBoundary(WorkbenchShell))), 'workbench: workbench page')
+  }, withPanelBoundary(WorkbenchShell))
 
   // 内置能力目录页：与外部插件注册的面板走同一个 `main` 槽与同一份描述符表，只是它不需要
-  // 侧栏行——从首页卡片进入。`priority` 取负数是为了盖住 HMR 留下的同键僵尸条目。
-  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+  // 侧栏行——从首页卡片进入。
+  registerOwnedSlot(ctx, 'main:abilities', 'main', {
     name: 'main',
     key: ABILITIES_PANEL_ID,
     locale: ABILITIES_NS,
-    priority: -50,
-  }, AbilitiesPanel as never)), 'workbench: abilities page')
+  }, AbilitiesPanel)
 
   ctx.effect(() => registry.register({
     id: ABILITIES_PANEL_ID,
@@ -451,15 +421,15 @@ export function apply(ctx: ClientContext): void {
     icon: createElement(IconSparkleRegular, { size: 16 }),
   }), 'workbench: abilities panel')
 
-  ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+  registerOwnedSlot(ctx, 'sidebar.panellist:workbench', 'sidebar.panellist', {
     name: 'sidebar.panellist',
     id: WORKBENCH_PANEL_ID,
     order: 0,
     locale: NS,
     label: () => t('panel'),
-  }, WorkbenchIcon)), 'workbench: sidebar row')
+  }, WorkbenchIcon)
 
-  ctx.effect(() => ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+  registerOwnedSlot(ctx, `settings.general.item:${SETTINGS_ROW_ID}`, 'settings.general.item', {
     name: 'settings.general.item',
     id: SETTINGS_ROW_ID,
     order: 60,
@@ -469,7 +439,7 @@ export function apply(ctx: ClientContext): void {
       saveChannels: (channels: readonly string[]) => link.saveChannels(channels),
       useDesktopBlocked: () => desktopBlockedReason(),
     }),
-  }, WorkbenchSettingsRow)), 'workbench: notification settings row')
+  }, WorkbenchSettingsRow)
 }
 
 /**

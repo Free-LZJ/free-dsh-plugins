@@ -13,7 +13,7 @@
 插件不再自己抢侧边栏，而是声明「我是工作台的一个面板」：
 
 ```ts
-import { useWorkbenchPanel } from '@free-lzj/dsh-workbench/contract'
+import { useWorkbenchPanel } from '@free-lzj/dsh-workbench-contract'
 
 export function apply(ctx: ClientContext): void {
   useWorkbenchPanel(ctx, {
@@ -42,7 +42,7 @@ export function apply(ctx: ClientContext): void {
 
 判断不是「启动时看一次」：Loader 行的顺序由用户的 profile 决定，工作台可能**晚于**插件挂载；工作台被禁用时插件也要把侧边栏还回来。所以契约用 `ctx.inject` 跟随服务出现/消失，这条路径有专门的测试。
 
-契约产物（`@free-lzj/dsh-workbench/contract`）是**普通模块**：消费方打包时把它内联进去，所以插件不需要工作台在页面的 module table 里，也**不产生运行时依赖**——没装工作台照样能装上。
+契约由独立的 [`@free-lzj/dsh-workbench-contract`](../workbench-contract) 提供。它是**零运行时 import 的普通模块**：消费方打包时把它内联进去，所以插件不需要工作台在页面的 module table 里，也**不产生运行时依赖**——没装工作台照样能装上。
 
 ### 2. 通知接口 + 可替换渠道
 
@@ -73,7 +73,7 @@ await ctx.workbench?.notify({
 
 工作台第四个入口以外的那一页（`规则`）：**规则文件里现在有哪些规则**、每条规则的条件与动作（动作只展示，不带开关）、规则顺序与启停，以及引擎最近对哪些事件做了什么、还能不能撤销（含试跑）。
 
-**规则状态归工作台。** 规则文件、命中记录、待确认队列、撤销与到期执行都在 [`@free-lzj/dsh-decision`](../decision/README.md) 的 `DecisionEngine` 里，由本包的 Host 半边实例化并持有，通过 `ctx.workbench.decision` 露给连接器；页面读的是它自己的 `/dsh-workbench/rules/*`，写完立刻回读，所以页面上看到的永远是引擎手上的那一份。
+**规则状态归工作台。** 事件流、任务链、任务记录、撤销与到期执行都在 [`@free-lzj/dsh-decision`](../decision/README.md) 的 `TaskEngine` 里，由本包的 Host 半边实例化并持有，通过 `ctx.workbench.tasks` 露给连接器；页面读的是它自己的 `/dsh-workbench/rules/*`，写完立刻回读，所以页面上看到的永远是引擎手上的那一份。
 
 连接器（今天只有邮件）只做两件事：把收到的事件喂给引擎（`triage()`），并把自己的条件与动作注册进引擎。引擎不认识任何邮件字段。
 
@@ -83,20 +83,19 @@ await ctx.workbench?.notify({
 
 **试跑**在每条命中记录上：记录里已经带着那件事在哪（账号 / 文件夹 / uid），所以不用再给一个「选事件」的控件——点一下拿它重跑当前规则，就地回答「会命中哪条、会做什么、为什么」，**不改动任何东西**。
 
-连接器视图列出连接器、当前注册的执行器与路由表版本。**没有事件模拟器**：事件只从真实连接器进来（`ingest` 路由留给 webhook 这类外部来源）。
+连接器视图列出已注册的 `TaskConnector`、节点类型、触发器与等待探针。**没有事件模拟器**：事件只从真实连接器进来。
 
-流转是「确定性外壳 + 判断核 + 路由表」三层，和通知渠道一样的策略 + 注册表写法：
+流转统一由 `@free-lzj/dsh-decision` 的 `TaskEngine` 执行：
 
-| 层 | 是什么 | v0 的实现 |
-|---|---|---|
-| 分类核 | 判断事件是什么任务 | 规则分类器（关键词打分，附置信度与理由）；大模型分类器是以后实现同一接口的另一个实现 |
-| 路由表 | 判断之后怎么办 | `$DSH_HOME/dsh-workbench/routing.json`，改完自动热加载，不用重启 |
-| 执行器 | 派给谁干活 | `dsh` 是**真实会话**（派单就开一条 DSH 会话，完成后把结果带回来）；`codex` 仍是模拟执行器：跑固定脚本、写日志，不调模型、不碰工作区 |
-| 连接器 | 事件从哪来、结果往哪去 | `mail` / `webhook` 有入口（ingest 路由），`dingtalk` / `jira` 是占位：列出来、可配置，但不发真实请求 |
+| 阶段 | 作用 |
+|---|---|
+| 触发器 | 连接器把事件交给引擎；按优先级首个接手的连接器定任务，`dedupeKey` 挡住重复事件 |
+| 分类 | 可选；标签集为空时整个跳过，不额外调用模型 |
+| 流程图 / 规则 | 从 `events/`、`workflows/` 或迁移后的 `rules.yml` 读取，按优先级和边条件路由 |
+| 动作 | `session`、`llm`、`notify`、`http`、`script`、`mcp` 等实现由连接器注册；核心只按接口分发 |
+| 记录 | 一个事件至多一个任务，一个任务只有一条 `TaskNode` 链；失败保留断点，可关闭、重试或取消 |
 
-规则只有三条硬线：置信度低于 0.6 的卡一律不自动派，留在待处理等人工；同一来源同一外部 id 重复投递不重复建卡；**完工的卡只进「已处理」并标「待回写」，不自动回写任何外部系统**。审 diff 关口是用户明确暂缓的，v0 没有。
-
-事件入口：Host 上的 `ctx.workbench.ingestWorkbenchEvent(event)` 与 `/dsh-workbench/workbench/ingest` 路由（邮件这类插件从这里转交；调用前先探有没有这个方法，没有就是没挂看板）。
+工作台只做门面和投影：看板、执行体、规则/命中记录和通知都从同一台引擎与同一份台账读取，不再另存一套卡片状态。
 
 | 渠道 | 行为 |
 |---|---|
@@ -282,7 +281,7 @@ dsh plugin --profile web add @free-lzj/dsh-workbench
 - 规则文件里的事件名跟着改：`events/*.yml` 的 `trigger: console:tool` 改成 `trigger: workbench:tool`（只动 `trigger` 这一行；缩进、引号、行尾注释与条件行里的字符串都不动）。不改的话升级后每条事件都会落成「没有接…的事件流」，看板上不再出现新卡片。
 - `tasks.json` 里旧任务的身份串（`triggerId`、`key`、`eventKey`、事件的 `source` 与 `dedupeKey`）在加载时改写成 `workbench` 前缀，改写前把原文件备份成 `tasks.json.pre-v2.json`（只备份一次，之后的迁移不会覆盖它）。
 
-另外这些对外的名字也变了，自定义脚本或自己写的面板直连时注意：`@free-lzj/dsh-console/contract` → `@free-lzj/dsh-workbench/contract`、路由 `/dsh-console/*` → `/dsh-workbench/*`、写操作头 `x-dsh-console` → `x-dsh-workbench`、agent 工具 `console_notify` → `workbench_notify`。装了 `@free-lzj/dsh-mail` 或 `@free-lzj/dsh-workspace-sidebar` 的，这两个包也要升到跟着改名的版本：旧版仍 import 旧包名、仍请求旧路由，和工作台 0.4.0 配不上。
+另外这些对外的名字也变了，自定义脚本或自己写的面板直连时注意：路由 `/dsh-console/*` → `/dsh-workbench/*`、写操作头 `x-dsh-console` → `x-dsh-workbench`、agent 工具 `console_notify` → `workbench_notify`。面板契约现在由独立的 `@free-lzj/dsh-workbench-contract` 提供，工作台不再导出契约子路径。装了 `@free-lzj/dsh-mail` 或 `@free-lzj/dsh-workspace-sidebar` 的，这两个包也要升级到兼容版本。
 
 ## 配置
 
@@ -318,25 +317,25 @@ dsh plugin --profile web add @free-lzj/dsh-workbench
 
 | 想做的事 | 用什么 |
 |---|---|
-| 把面板接进工作台 | 浏览器半边 import `@free-lzj/dsh-workbench/contract` 的 `useWorkbenchPanel` |
+| 把面板接进工作台 | 浏览器半边 import `@free-lzj/dsh-workbench-contract` 的 `useWorkbenchPanel` |
 | 发一条通知 | Host 半边 `ctx.workbench.notify({...})`（可选依赖，用 `?.`） |
 | 加一个通知渠道 | 在本包里 `ctx.workbench.channels.register({ id, plan, deliver })`，再在设置行加一个名字 |
-| 把自己的条件与动作交给事件流引擎 | Host 半边 `ctx.workbench.decision.use(connector)`（见 `@free-lzj/dsh-decision` 的 `EngineConnector`） |
+| 把自己的触发器、条件与动作交给事件流引擎 | Host 半边 `ctx.workbench.tasks.register(connector)`（见 `@free-lzj/dsh-decision` 的 `TaskConnector`） |
 
 前两个是给外部插件的稳定接口；后两个目前是包内扩展点（渠道实现在 `src/builtin-channels.ts`，注册在 `src/index.ts`；事件流引擎的装配在 `src/rules/index.ts`）。加渠道**不需要**改通知派发逻辑——派发只认识接口；加连接器也不需要改事件流引擎——引擎不认识任何一种实现。
 
 ## 数据边界
 
 - **路由**：`/dsh-workbench/state`（读快照）、`/dsh-workbench/events`（SSE：状态与通知）、`/dsh-workbench/config`（写配置）、`/dsh-workbench/activate`（把 DSH 窗口带到前台，见下）。执行体另有两条：`/dsh-workbench/runs`（GET/HEAD，读台账与隐藏集合）与 `/dsh-workbench/run`（POST：`stop` / `hide` / `show` / `archive`）。读路由只回答同源请求；写路由额外要求 `x-dsh-workbench: 1` 与 JSON content-type——跨站表单发不出这个自定义头。看板另有三条：`/dsh-workbench/workbench/state`（读看板）、`/dsh-workbench/workbench/ingest`（投递事件）、`/dsh-workbench/workbench/action`（派单 / 移卡 / 插话 / 暂停 / 继续 / 结束），同一套守卫；其中 ingest 目前只接受同源请求，外部 webhook 接入要先补签名校验。事件流引擎另有七条（路由名沿用 `rules`，改的是文件不是路径）：`/dsh-workbench/rules/state`、`/rules/runs`、`/rules/enable`、`/rules/condition`、`/rules/priority`、`/rules/undo`、`/rules/test`，同一套守卫。
-- **状态**：`$DSH_HOME/dsh-workbench/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；读到坏 JSON 回落为空而不是让插件起不来。视图白名单是 `WORKBENCH_VIEWS`，视图都住在 `main:workbench` 里，切换只是改这个字段（布局不持久化，所以刷新后靠它恢复）；旧版本写过、这一版已删掉的视图名（例如 `focus`）在读盘时被丢弃，落回看板而不是留一页空白。看板另有 `$DSH_HOME/dsh-workbench/workbench.json`（卡片与会话，同一写法）和 `routing.json`（路由表，缺失时写入默认表，改坏时沿用上一版并告警）。注意力队列与自动化日志在 `records.json`（同一写法，一次落一份快照）；执行体台账在 `runs.json`（同一写法，最多 500 行，旧格式由迁移函数接住）。
-- **事件流状态**：`$DSH_HOME/dsh-workbench/rules/` 下的 `events/*.yml`（事件流：触发器 + 判定图）、`workflows/*.yml`（子工作流）、`runs.json`（命中记录）、`pending.json`（待确认队列：撤销窗口里的动作与等人批准的建议）。都是 `0600`、原子写；坏 JSON 回落成空，图解析失败时**保留上一份可用的图**并报错。目录被监听，改完下一件事就用新图，不用重启。旧格式的 `rules.yml` 仍读得懂（只在没有事件流时生效），首次启动时上一版的 `$DSH_HOME/mail/triage/` 或更早的 `$DSH_HOME/mailflow/` 里的状态文件也会被搬过来（**只搬不删**，旧目录留着）。
+- **状态**：`$DSH_HOME/dsh-workbench/prefs.json`（置顶 id 列表 + 当前视图 + 布局 + 通知渠道），权限 `0600`，写盘走临时文件 + `rename`；偏好修改由 Host 串行事务管理，写盘成功后才更新内存。注意力队列与自动化日志在 `records.json`（一次落一份快照）；执行体台账与隐藏集合在 `runs.json`（最多 500 行，旧格式由迁移函数接住）。
+- **事件流状态**：`$DSH_HOME/dsh-workbench/rules/` 下的 `events/*.yml`（事件流：触发器 + 判定图）、`workflows/*.yml`（子工作流）、`flows/*.yml`（单图）。任务在 `tasks.db`，不可用时回退 `tasks.json`；延迟动作在 `deferred.json`。图解析失败时**保留上一份可用的图**并报错，目录被监听，改完下一件事就用新图。旧 `rules.yml` 只在启动迁移阶段处理：先备份为 `rules.yml.bak-before-v2-*`，再写 v2 flow，最后落 `rules-migrated.json` 幂等标记；日常读路径不再长期双读旧形状。
 - **通知**：条目与自动化日志落在 `records.json`（最多 50 条条目、100 条日志，旧的被挤出），重启后原样读回（含 `seenAt`）；不对外发送。
 - **点通知回前台**：桌面通知被点中时，页面先记已读，再 POST `/dsh-workbench/activate` 请 Host 把窗口带到前台，然后按 `sessionId` → `task` → `link` → 通知中心的顺序落到来源。Host 侧不 import Electron：Windows 上先用 `reg query` 确认 `dsh://` 协议已注册，再 `cmd /c start dsh://open`，交给桌面客户端的单实例逻辑聚焦窗口；子进程的环境变量里会摘掉 `ELECTRON_RUN_AS_NODE`（宿主自己带着它以 node 模式运行，不摘的话协议处理器也会跑成 node、什么都不做，这条是实测出来的）；协议没注册就**什么都不做**（否则系统会弹「找不到应用」），非 Windows 或非桌面客户端直接回答「这里没有窗口可唤」，页面照旧 `window.focus()` 降级。
-- **卡片审计**：每张卡存着路由决策（动作、执行器、路由 id、路由表版本、分类与理由），路由改了可以拿同一批事件重放对照。
+- **任务审计**：`Task` 与 `TaskNode` 记录保留每步动作、节点、结果、失败和来源；看板与执行体都从这份记录投影，不另写一套卡片真相。
 
 ## 已知限制
 
-- **事件流视图不再依赖某个连接器，但它需要连接器才有内容**：图、命中记录与撤销归工作台自己的 `DecisionEngine`（`@free-lzj/dsh-decision`），页面读 `/dsh-workbench/rules/*`。没有连接器注册时这页说「还没有连接器」，不画空列表——「没有事件流」与「没有连接器」是两件事；「引擎没响应」又是第三件，文案分开。今天工作台内置 `dsh` 连接器（DSH 宿主动作 + 等待探针，见「内置 DSH 动作连接器与能力总览」），`@free-lzj/dsh-mail` 另装时再注册邮件自己的条件与动作；它把自己的条件与动作注册进这个引擎，并优先使用工作台的实例（没装工作台时自己建同一个类、写同一个目录），所以图永远只有一个读/写者。
+- **事件流视图不再依赖某个连接器，但它需要连接器才有内容**：图、任务记录与撤销归工作台自己的 `TaskEngine`（`@free-lzj/dsh-decision`），页面读 `/dsh-workbench/rules/*`。没有连接器注册时这页说「还没有连接器」，不画空列表——「没有事件流」与「没有连接器」是两件事；「引擎没响应」又是第三件，文案分开。今天工作台内置 `dsh` 连接器（DSH 宿主动作 + 等待探针，见「内置 DSH 动作连接器与能力总览」），`@free-lzj/dsh-mail` 另装时再注册邮件自己的条件与动作；它把自己的连接器注册进这个引擎，并优先使用工作台的实例（没装工作台时自己建同一个类、写同一个目录），所以图永远只有一个读/写者。
 - **规则视图只读回来了最近 20 条命中**：引擎最多给 100 条，页面画 20 条再报一句「共 N 条」；再往前翻要等搜索/分页，v0 不做。
 - **执行体的「隐藏」只对装了 `@free-lzj/dsh-workspace-sidebar` 的部署生效**：侧边栏是官方 `sidebar.workspaces` 渲染的，工作台只能往台账里写标记；没有那个包接管这一块时，官方的渲染不会读我们的标记。**没装不是坏了**——执行体页照常列出这些行，只是侧边栏里也看得见。`llm` 行没有 `sessionId`（一次调用不是会话），所以它没有「打开会话」按钮，只有停止与隐藏。点「放回侧边栏」会把这一行和它代表的会话一起放回；整块隐藏的工作区只有当没有任何一行还钉着它时才跟着放出。
 - **`dsh` 执行器要显式打开**：`workbenchWorkspace` 填一个目录、且宿主的 `sessionController` 可用，`dsh` 才注册成真实会话（派单就跑一轮真实对话）。留空则该 id **根本不存在**，路由表指着它只会得到「执行器未注册」的 hold，而不是一个假装在跑的壳。真实会话**不支持暂停**（一轮对话没法暂停），`end` 会停掉这一轮，`interrupt` 会把话投进会话。没有第二种 `dsh` 实现：派给 DSH 就是把卡变成一条真实会话。
@@ -367,7 +366,14 @@ dsh plugin --profile web add @free-lzj/dsh-workbench
 - **桌面通知需要授权**：浏览器拒绝后 `desktop` 渠道投递失败（仅影响它自己），设置行会说明原因。授权只能由用户在浏览器里给。
 - **「带窗口到前台」只在 Windows 桌面客户端成立**：Web 里打开时浏览器不允许页面把别的窗口抬到前面，Host 会回答 `unsupported-platform` / `not-desktop`，页面只做到 `window.focus()`；Windows 上还要求 `dsh://` 协议已注册（桌面客户端启动时会注册）。
 - **`plan()` 需要页面在场**：`desktop` / `inapp` / `sound` 都要求至少一个工作台页面在流式接收事件；没有页面时投递为空（通知仍进内存）。这是「页面才能弹通知」的物理限制，不是遗漏。
-- **契约是内联的**：改契约（`src/client/contract.ts`）之后，消费方要**重新构建**才拿到新版；契约的产物形状有测试兜底，但版本对齐靠各自发版。
+- **契约是内联的**：改契约（`packages/workbench-contract/src/index.ts`）之后，消费方要**重新构建**才拿到新版；契约的产物形状有测试兜底，但版本对齐靠各自发版。
+
+## 浏览器产物与生命周期
+
+- `lib/client.js` 是 Workbench 的轻入口，必须自包含；不要把 React Flow、`html-to-image` 等重依赖重新塞进入口。
+- 看板和规则页由 `lib/client.flow-pages.js` 承载，切页时通过 `require.async('./client.flow-pages.js')` 加载。
+- 同一面板 owner 重新加载时先释放旧 slot；旧 fiber 的晚卸载不能删除新注册。契约侧的 owner 逻辑在 [`workbench-contract`](../workbench-contract/src/index.ts)。
+- 不要恢复 `@free-lzj/dsh-workbench/contract` 旧子路径或 `link:../workbench`；接入方应从独立契约包导入。
 
 ## 开发
 

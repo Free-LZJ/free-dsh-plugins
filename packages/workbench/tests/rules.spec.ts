@@ -86,7 +86,7 @@ interface Engaged {
   readonly addedRules: { flowId: string; from: string; name: string; when?: readonly Readonly<Record<string, unknown>>[] }[]
   readonly removedNodes: { nodeId: string; flowId?: string }[]
   readonly relinkedEdges: { from: string; index: number; to?: string; flowId?: string }[]
-  readonly tests: { accountId: string; folder: string; uid: number }[]
+  readonly tests: { key: string }[]
   readonly since: (string | undefined)[]
 }
 
@@ -430,16 +430,16 @@ describe('the rule engine’s routes', () => {
 
   it('runs the rules against one event and answers the verdict', async () => {
     const route = bench()
-    const res = await write(route, RULES_TEST_PATH, { accountId: 'qq', folder: 'INBOX', uid: 7 })
+    const res = await write(route, RULES_TEST_PATH, { key: 'mail:v3:message-id:qq:m7' })
     expect(res.status).toBe(200)
     expect(res.json).toMatchObject({ ruleId: 'first' })
-    expect(route.engaged.tests).toEqual([{ accountId: 'qq', folder: 'INBOX', uid: 7 }])
+    expect(route.engaged.tests).toEqual([{ key: 'mail:v3:message-id:qq:m7' }])
   })
 
-  it('refuses a dry run without a mailbox reference, and reports one that cannot be made', async () => {
+  it('refuses a dry run without an event key, and reports one that cannot be made', async () => {
     const route = bench({ test: async () => ({ ok: false, message: '这封邮件已经不在了' }) })
-    expect((await write(route, RULES_TEST_PATH, { accountId: 'qq', folder: 'INBOX' })).status).toBe(400)
-    const res = await write(route, RULES_TEST_PATH, { accountId: 'qq', folder: 'INBOX', uid: 7 })
+    expect((await write(route, RULES_TEST_PATH, {})).status).toBe(400)
+    const res = await write(route, RULES_TEST_PATH, { key: 'mail:v3:message-id:qq:m7' })
     expect(res.status).toBe(400)
     expect(res.json).toEqual({ error: '这封邮件已经不在了' })
   })

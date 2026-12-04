@@ -23,7 +23,7 @@ import { WorkbenchShell, mergeNotices } from '../src/client/shell.tsx'
 import type { BoardFace } from '../src/client/workbench/board.tsx'
 import { WorkbenchSettingsRow } from '../src/client/settings-row.tsx'
 import { PanelRegistry, filterPanels, panelRows, type PanelRow } from '../src/client/registry.ts'
-import type { WorkbenchPanelDescriptor } from '../src/client/contract.ts'
+import type { WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench-contract'
 import { zh, type Translate } from '../src/client/locales.ts'
 
 // Vitest runs without globals here, so Testing Library's own auto-cleanup has
@@ -316,20 +316,20 @@ describe('the workbench on screen', () => {
     expect(screen.getByText(t('runsEmptyHint'))).toBeTruthy()
   })
 
-  it('draws the rules view from the engine it was handed', () => {
+  it('draws the rules view from the engine it was handed', async () => {
     const { face } = shellFace([row('mail', '邮件')])
     render(<WorkbenchShell {...face} />)
     fireEvent.click(screen.getByRole('button', { name: t('viewRules') }))
-    expect(screen.getByText(t('rulesHint'))).toBeTruthy()
+    expect(await screen.findByText(t('rulesHint'))).toBeTruthy()
     // 默认是编排视图；引擎没有图时它说「还没有节点图」，而不是给一个空壳。
     return screen.findByText('还没有节点图。')
   })
 
-  it('switches to the rule list and reports an empty rule file', () => {
+  it('switches to the rule list and reports an empty rule file', async () => {
     const { face } = shellFace([row('mail', '邮件')])
     render(<WorkbenchShell {...face} />)
     fireEvent.click(screen.getByRole('button', { name: t('viewRules') }))
-    fireEvent.click(screen.getByRole('button', { name: '列表' }))
+    fireEvent.click(await screen.findByRole('button', { name: '列表' }))
     // 引擎回的是空规则表：页面说「一条规则也没有」，不是空壳。
     return screen.findByText(t('rulesNone'))
   })

@@ -527,11 +527,6 @@ export interface BoardFace {
   readonly jumpTo: (task: TaskJump) => { readonly ok: boolean; readonly message?: string }
 }
 
-/** What the board shows when the engine cannot be read. */
-export function WorkbenchUnavailable({ t }: { readonly t: Translate }): ReactNode {
-  return <p className={CLS.empty}>{t('boardMissing')}</p>
-}
-
 /* ─────────────────────────────── 视图 ─────────────────────────────── */
 
 /** Everything one board read produced. */

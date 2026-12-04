@@ -143,7 +143,7 @@ function run(overrides: Partial<TriageRun> & { readonly id: string }): TriageRun
     ruleId: '',
     ruleName: '',
     label: '',
-    event: { from: 'x@example.com', subject: '一次执行', folder: '收件箱' },
+    event: { from: 'x@example.com', subject: '一次执行', key: 'mail:v3:message-id:acc:m1' },
     actions: [],
     status: 'done',
     ...overrides,
@@ -185,13 +185,13 @@ describe('执行足迹', () => {
       id: 'run-other',
       at: '2026-11-17T10:30:00.000Z',
       flows: ['a'],
-      event: { from: 'x@example.com', subject: '别的图跑过的一次', folder: '收件箱' },
+      event: { from: 'x@example.com', subject: '别的图跑过的一次', key: 'mail:v3:message-id:acc:m1' },
       nodes: [{ nodeId: 'a__0', flowId: 'a', kind: 'markRead', ok: true, detail: '标了' }],
     })
     const mine = run({
       id: 'run-mine',
       flows: ['mail-new'],
-      event: { from: 'x@example.com', subject: '本图跑过的一次', folder: '收件箱' },
+      event: { from: 'x@example.com', subject: '本图跑过的一次', key: 'mail:v3:message-id:acc:m1' },
       nodes: [{ nodeId: 'route', flowId: 'mail-new', kind: 'switch', ok: true, detail: '命中 call-a' }],
     })
     await draw(engine({ runs: async () => [other, mine] }).source)
@@ -265,14 +265,14 @@ describe('试跑', () => {
       id: 'run-first',
       at: '2026-11-17T10:00:00.000Z',
       flows: ['mail-new'],
-      event: { from: 'x@example.com', subject: '第一次', folder: '收件箱', accountId: 'acc', uid: 1 },
+      event: { from: 'x@example.com', subject: '第一次', key: 'mail:v3:message-id:acc:m1' },
       nodes: [{ nodeId: 'route', flowId: 'mail-new', kind: 'switch', ok: true, detail: '命中' }],
     })
     const second = run({
       id: 'run-second',
       at: '2026-11-17T11:00:00.000Z',
       flows: ['mail-new'],
-      event: { from: 'x@example.com', subject: '第二次', folder: '收件箱', accountId: 'acc', uid: 2 },
+      event: { from: 'x@example.com', subject: '第二次', key: 'mail:v3:message-id:acc:m1' },
       nodes: [{ nodeId: 'route', flowId: 'mail-new', kind: 'switch', ok: true, detail: '命中' }],
     })
     await draw(engine({

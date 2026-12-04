@@ -40,8 +40,12 @@ afterEach(async () => {
  * @param config - the Loader row's defaults, when a test needs more than one.
  * @returns the host.
  */
-function bench(root: string, config: { channels?: () => string[]; layout?: () => WorkbenchLayout } = {}): WorkbenchHost {
-  return new WorkbenchHost(new Context(), {
+function bench(
+  root: string,
+  config: { channels?: () => string[]; layout?: () => WorkbenchLayout } = {},
+  ctx: Context = new Context(),
+): WorkbenchHost {
+  return new WorkbenchHost(ctx, {
     homeDir: root,
     channels: config.channels ?? (() => ['inapp']),
     layout: config.layout ?? (() => 'grid'),
@@ -122,16 +126,57 @@ describe('preferences on disk', () => {
     expect(second.state().pinned).toEqual(['mail'])
   })
 
-  it('merges a click that beat the initial read onto what was on disk', async () => {
+  it('queues every preference change behind the initial read', async () => {
     const root = await home()
-    await bench(root).setPinned('mail', true)
+    const first = bench(root, { channels: () => ['inapp', 'sound'] })
+    first.channels.register({ id: 'inapp', plan: () => true, deliver: () => Promise.resolve(true) })
+    first.channels.register({ id: 'sound', plan: () => true, deliver: () => Promise.resolve(true) })
+    await first.setPinned('mail', true)
+    await first.setChannels(['inapp'])
 
-    // A fresh host starts empty and reads asynchronously. The click must not
-    // persist a half-empty document over the pin the file already held.
-    const second = bench(root)
-    await second.setPinned('other', true)
+    // A fresh host starts empty and reads asynchronously. Changes made before that
+    // read must merge onto the saved document instead of overwriting it.
+    const second = bench(root, { channels: () => ['inapp', 'sound'] })
+    second.channels.register({ id: 'inapp', plan: () => true, deliver: () => Promise.resolve(true) })
+    second.channels.register({ id: 'sound', plan: () => true, deliver: () => Promise.resolve(true) })
+    await Promise.all([
+      second.setPinned('other', true),
+      second.setView('runs'),
+      second.setLayout('list'),
+      second.setChannels(['sound']),
+    ])
     await second.ready
-    expect(second.preferences().pinned).toEqual(['mail', 'other'])
+    expect(second.preferences()).toEqual({
+      pinned: ['mail', 'other'],
+      currentView: 'runs',
+      layout: 'list',
+      channels: ['sound'],
+    })
+  })
+
+  it('serializes concurrent preference changes in call order', async () => {
+    const root = await home()
+    const host = bench(root, { channels: () => ['inapp', 'sound'] })
+    host.channels.register({ id: 'inapp', plan: () => true, deliver: () => Promise.resolve(true) })
+    host.channels.register({ id: 'sound', plan: () => true, deliver: () => Promise.resolve(true) })
+    await host.ready
+
+    await Promise.all([
+      host.setPinned('first', true),
+      host.setPinned('second', true),
+      host.setView('runs'),
+      host.setLayout('compact'),
+      host.setChannels(['sound']),
+      host.setPinned('first', false),
+    ])
+
+    expect(host.preferences()).toEqual({
+      pinned: ['second'],
+      currentView: 'runs',
+      layout: 'compact',
+      channels: ['sound'],
+    })
+    expect(JSON.parse(await readFile(join(root, STATE_DIR, 'prefs.json'), 'utf8'))).toEqual(host.preferences())
   })
 
   it('falls back to empty rather than failing on a hand-edited file', async () => {
@@ -224,6 +269,39 @@ describe('preferences on disk', () => {
     await expect(host.setChannels([])).rejects.toThrow('at least one notification channel must stay enabled')
   })
 
+  it('drops unknown channel ids and warns', async () => {
+    const ctx = new Context()
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    const host = bench(await home(), {}, ctx)
+    host.channels.register({ id: 'inapp', plan: () => true, deliver: () => Promise.resolve(true) })
+
+    await host.setChannels(['inapp', 'missing'])
+
+    expect(host.preferences().channels).toEqual(['inapp'])
+    expect(warn).toHaveBeenCalledWith('workbench: ignoring unknown notification channel "missing"')
+  })
+
+  it('uses a channel supplied by its registry', async () => {
+    const delivered: string[] = []
+    const ctx = new Context()
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    const host = bench(await home(), { channels: () => ['custom', 'missing'] }, ctx)
+    host.channels.register({
+      id: 'custom',
+      plan: () => true,
+      deliver: () => {
+        delivered.push('custom')
+        return Promise.resolve(true)
+      },
+    })
+    await host.ready
+
+    expect(host.state().availableChannels).toEqual([{ id: 'custom', enabled: true }])
+    expect(warn).toHaveBeenCalledWith('workbench: ignoring unknown notification channel "missing"')
+    await host.notify({ title: '走动态渠道' })
+    expect(delivered).toEqual(['custom'])
+  })
+
   it('lets a live config change drop the click it replaces', async () => {
     // 配置行是默认值：手改 YAML 应该当场生效，那份过时的点击不能留在盘上。
     const root = await home()
@@ -232,7 +310,7 @@ describe('preferences on disk', () => {
     const second = bench(root)
     await second.ready
     expect(second.state().layout).toBe('list')
-    second.applyConfig('compact')
+    await second.applyConfig('compact')
     expect(second.state().layout).toBe('compact')
 
     await vi.waitFor(async () => {
@@ -243,6 +321,54 @@ describe('preferences on disk', () => {
     const third = bench(root, { layout: () => 'compact' })
     await third.ready
     expect(third.state().layout).toBe('compact')
+  })
+
+  it('waits for the initial read before applying a live config change', async () => {
+    const root = await home()
+    await bench(root).setLayout('list')
+
+    const second = bench(root)
+    await second.applyConfig('compact')
+    expect(second.state().layout).toBe('compact')
+    expect(second.preferences().layout).toBeUndefined()
+    const raw = JSON.parse(await readFile(join(root, STATE_DIR, 'prefs.json'), 'utf8')) as { layout?: string }
+    expect(raw.layout).toBeUndefined()
+  })
+
+  it('rolls back a failed preference write and keeps the queue usable', async () => {
+    const root = await home()
+    const ctx = new Context()
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    const host = bench(root, {}, ctx)
+    await host.ready
+    const revision = host.state().revision
+    await writeFile(join(root, STATE_DIR), 'not a directory', 'utf8')
+
+    await expect(host.setPinned('lost', true)).rejects.toThrow()
+    expect(host.preferences().pinned).toEqual([])
+    expect(host.state().revision).toBe(revision)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('saving preferences failed:'))
+
+    await rm(join(root, STATE_DIR), { force: true })
+    await host.setPinned('kept', true)
+    expect(host.preferences().pinned).toEqual(['kept'])
+  })
+
+  it('does not publish a live config change until clearing the saved layout succeeds', async () => {
+    const root = await home()
+    const host = bench(root)
+    await host.setLayout('list')
+    await rm(join(root, STATE_DIR), { recursive: true, force: true })
+    await writeFile(join(root, STATE_DIR), 'not a directory', 'utf8')
+
+    await expect(host.applyConfig('compact')).rejects.toThrow()
+    expect(host.state().layout).toBe('list')
+    expect(host.preferences().layout).toBe('list')
+
+    await rm(join(root, STATE_DIR), { force: true })
+    await host.applyConfig('compact')
+    expect(host.state().layout).toBe('compact')
+    expect(host.preferences().layout).toBeUndefined()
   })
 
   it('drops a view a newer build wrote, instead of showing no page at all', async () => {

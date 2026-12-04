@@ -26,6 +26,13 @@ import {
 import type { Translate } from './locales.ts'
 import { FlowView } from './flow-view.tsx'
 
+export {
+  createTriageSource,
+  RULES_MUTATION_HEADER,
+  RULES_PREFIX,
+  TriageUnavailable,
+} from './triage-http.ts'
+
 /** 筛选器上的域名字：* 是所有事件，
 one 是没写归属。 */
 function scopeLabel(name: string, t: Translate): string {
@@ -33,6 +40,11 @@ function scopeLabel(name: string, t: Translate): string {
   if (name === 'none') return t('ruleUnassigned')
   if (name === '*') return t('ruleScopeAll')
   return name
+}
+
+/** Whether an error came from the rule engine's HTTP source. */
+function isTriageUnavailable(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'TriageUnavailable'
 }
 import { CLS } from './styles.ts'
 
@@ -87,19 +99,17 @@ export interface TriageRun {
   readonly ruleName: string
   readonly label: string
   /**
-   * The event this run is about, as the decision core stores it.
+   * The event this run is about, as the page draws it.
    *
-   * The core keeps the connector's own shape (`event`), so the fields below are
-   * what the mail connector writes — a different connector would carry its own.
-   * The page only needs the four it draws and hands back to a dry run.
+   * The core keeps the connector's own payload shape; the Host projects the three
+   * things this page needs out of it. `key` is the event's identity — a dry run
+   * hands it back and the connector works out where that message sits now.
    */
   readonly event: {
     readonly from: string
     readonly subject: string
-    readonly folder: string
-    /** Which mailbox the mail came from, so the engine can re-read it on a dry run. */
-    readonly accountId?: string
-    readonly uid?: number
+    /** 事件的身份 key；空表示这条记录没留下身份，试跑不了。 */
+    readonly key: string
   }
   readonly actions: readonly TriageRunAction[]
   /** 图上的足迹：带节点 id，画布用它标出哪些方块跑过。 */
@@ -345,106 +355,9 @@ export interface TriageSource {
   acknowledge(runId: string, acknowledged?: boolean): Promise<TriageResult>
   /**
    * Run the current rules against one real mail without touching it.
-   * @param ref - which mailbox the mail is in.
+   * @param ref - which event to re-read, by identity key.
    */
-  testRun(ref: { readonly accountId: string; readonly folder: string; readonly uid: number }): Promise<TriageTestAnswer>
-}
-
-/** Where the engine answers: this package's own Host half, under its own prefix. */
-export const RULES_PREFIX = '/dsh-workbench/rules'
-
-/** Header every rules write must carry, as the workbench Host requires. */
-export const RULES_MUTATION_HEADER = 'x-dsh-workbench'
-
-/**
- * The engine is not answering at all.
- *
- * Distinct from "no connector registered" — that state arrives as
- * `rules.connector === false` and is worded for what it is.
- */
-export class TriageUnavailable extends Error {
-  constructor(readonly status: number) {
-    super(`the rule engine is not answering (HTTP ${String(status)})`)
-    this.name = 'TriageUnavailable'
-  }
-}
-
-/**
- * Read and write the rule engine over its HTTP surface.
- * @returns the source the view is driven by.
- */
-export function createTriageSource(): TriageSource {
-  /** One GET against the engine, throwing {@link TriageUnavailable} when absent. */
-  const read = async <T,>(path: string): Promise<T> => {
-    const response = await fetch(`${RULES_PREFIX}${path}`, { cache: 'no-store' })
-    if (!response.ok) throw new TriageUnavailable(response.status)
-    return await response.json() as T
-  }
-
-  /**
-   * One guarded POST against the engine.
-   *
-   * 回包要**整份交回去**：Host 除了 `ok` 还会说「刚建的是哪个节点 / 第几条出边」，
-   * 页面靠这两个 id 把新东西选中。以前这里只 `return { ok: true }`，把 `nodeId` /
-   * `edgeIndex` 一起丢了——于是「加完节点自动选中它」「建完分支自动打开它的条件」两件事
-   * 静悄悄地从来没生效过。
-   */
-  const write = async (path: string, body: unknown): Promise<TriageResult> => {
-    const response = await fetch(`${RULES_PREFIX}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', [RULES_MUTATION_HEADER]: '1' },
-      body: JSON.stringify(body),
-    })
-    const payload = await response.json().catch(() => ({})) as Omit<TriageResult, 'ok'> & { error?: unknown }
-    if (response.ok) return { ...payload, ok: true }
-    return { ok: false, message: typeof payload.error === 'string' ? payload.error : `HTTP ${String(response.status)}` }
-  }
-
-  return {
-    rules: async () => await read<TriageRules>('/state'),
-    runs: async () => (await read<{ runs: readonly TriageRun[] }>('/runs')).runs,
-    flow: async (focus) => await read<{
-      flows: readonly TriageFlow[]
-      bands: Readonly<Record<string, readonly TriageBand[]>>
-      error?: string
-    }>(
-      focus === undefined ? '/flow' : '/flow?focus=' + encodeURIComponent(focus),
-    ),
-    nodeTypes: async () => (await read<{ types: readonly TriageNodeType[] }>('/node-types')).types,
-    saveFlowNode: async (patch) => await write('/flow/save', patch),
-    saveFlowParams: async (input) => await write('/flow/params', input),
-    autoLayout: async (input) => await write('/flow/layout', input),
-    addFlowNode: async (input) => await write('/flow/node', { action: 'add', ...input }),
-    createFlow: async (name, connector) =>
-      await write('/flow/node', { action: 'newFlow', name, ...(connector === undefined ? {} : { connector }) }),
-    addFlowScaffold: async (flowId) => await write('/flow/node', { action: 'scaffold', flowId }),
-    scaffoldFlows: async () => await write('/flow/node', { action: 'scaffold' }),
-    removeFlowNode: async (nodeId, flowId) =>
-      await write('/flow/node', { action: 'remove', nodeId, ...(flowId === undefined ? {} : { flowId }) }),
-    relinkFlowEdge: async (input) => await write('/flow/node', { action: 'link', ...input }),
-    moveFlowEdge: async (input) => await write('/flow/node', { action: 'order', ...input }),
-    addFlowEdge: async (input) => await write('/flow/node', { action: 'connect', ...input }),
-    saveFlowEdge: async (input) => await write('/flow/node', { action: 'when', ...input }),
-    addRule: async (input) => await write('/flow/node', { action: 'rule', ...input }),
-    setEnabled: async (ruleId, enabled) => await write('/enable', { ruleId, enabled }),
-    movePriority: async (ruleId, direction) => await write('/priority', { ruleId, direction }),
-    setCondition: async (ruleId, conditionIndex, values) =>
-      await write('/condition', { ruleId, conditionIndex, values }),
-    undo: async (runId) => await write('/undo', { runId }),
-    acknowledge: async (runId, acknowledged = true) => await write('/ack', { runId, acknowledged }),
-    testRun: async (ref) => {
-      const response = await fetch(`${RULES_PREFIX}/test`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', [RULES_MUTATION_HEADER]: '1' },
-        body: JSON.stringify(ref),
-      })
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({})) as { error?: unknown }
-        return { ok: false, message: typeof payload.error === 'string' ? payload.error : `HTTP ${String(response.status)}` }
-      }
-      return { ok: true, result: await response.json() as TriageTest }
-    },
-  }
+  testRun(ref: { readonly key: string }): Promise<TriageTestAnswer>
 }
 
 /* ──────────────────────────────── 视图 ──────────────────────────────── */
@@ -614,7 +527,7 @@ export function RulesView({ t, triage, openSession, canOpenSession }: {
       setData({ rules, runs })
       setUnavailable('')
     } catch (error: unknown) {
-      if (error instanceof TriageUnavailable) {
+      if (isTriageUnavailable(error)) {
         setUnavailable(t('rulesUnavailable'))
         return
       }
@@ -721,11 +634,10 @@ function TriageBody({ t, data, triage, act }: {
    * @param run - the hit record whose mail to re-read.
    */
   const tryRun = (run: TriageRun): void => {
-    const accountId = run.event.accountId
-    const uid = run.event.uid
-    if (accountId === undefined || uid === undefined) return
+    const key = run.event.key
+    if (key === '') return
     setTests((current) => ({ ...current, [run.id]: 'pending' }))
-    void triage.testRun({ accountId, folder: run.event.folder, uid }).then((answer) => {
+    void triage.testRun({ key }).then((answer) => {
       setTests((current) => ({ ...current, [run.id]: answer }))
     })
   }
@@ -937,8 +849,8 @@ function TriageBody({ t, data, triage, act }: {
                         没留下邮件位置」。现在按钮在、灰着，鼠标停上去说明原因。 */}
                     <Button
                       size="sm"
-                      disabled={run.event.accountId === undefined || run.event.uid === undefined || tests[run.id] === 'pending'}
-                      title={run.event.accountId === undefined || run.event.uid === undefined ? t('ruleTestNoMail') : undefined}
+                      disabled={run.event.key === '' || tests[run.id] === 'pending'}
+                      title={run.event.key === '' ? t('ruleTestNoMail') : undefined}
                       onClick={() => { tryRun(run) }}
                     >
                       {t('ruleTest')}

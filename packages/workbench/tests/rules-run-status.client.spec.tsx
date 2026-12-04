@@ -25,7 +25,7 @@ function run(overrides: Partial<TriageRun> = {}): TriageRun {
     ruleId: '',
     ruleName: '',
     label: '',
-    event: { from: 'x@example.com', subject: '一次执行', folder: '收件箱' },
+    event: { from: 'x@example.com', subject: '一次执行', key: 'mail:v3:message-id:acc:status' },
     actions: [],
     status: 'done',
     ...overrides,

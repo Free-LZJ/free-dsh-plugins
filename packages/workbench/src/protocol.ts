@@ -15,9 +15,12 @@
  * @module @free-lzj/dsh-workbench/protocol
  */
 
+import { WORKBENCH_SERVICE, type TaskJump } from '@free-lzj/dsh-workbench-contract'
 import type { RunRecord } from './runs/types.ts'
 
 export type { RunRecord }
+export { WORKBENCH_SERVICE }
+export type { TaskJump } from '@free-lzj/dsh-workbench-contract'
 
 /** How stern a notice is; channels and the notification centre style it alike. */
 export type NoticeTone = 'info' | 'success' | 'warn' | 'error'
@@ -246,9 +249,6 @@ export interface WorkbenchHostState {
 
 /** Names of the channels this package ships; the configuration selects among them. */
 export const BUILTIN_CHANNELS = ['desktop', 'inapp', 'sound'] as const
-
-/** Client-service name every adopting plugin injects. */
-export const WORKBENCH_SERVICE = 'workbench'
 
 /** Main-panel key (and sidebar entry id) the workbench shell occupies. */
 /**
@@ -542,17 +542,6 @@ export interface Task {
   readonly activeRunId?: string
   /** 只由迁移写入；告诉我它原本是旧模型的哪种状态。 */
   readonly migratedFrom?: MigratedFrom
-}
-
-/**
- * 「这条任务在别处长什么样」——连接器用自己的面板接手它时需要的最小身份。
- *
- * 不给整条任务：别的插件的面板只该知道「跟进哪一个东西」，不该拿到执行记录。
- */
-export interface TaskJump {
-  readonly connector: string
-  /** 连接器给的任务身份；邮件就是 `mail:{账号}:{目录}:{uid}`。 */
-  readonly key: string
 }
 
 /** 一个连接器在看板上长什么样。 */
