@@ -26,7 +26,7 @@
 
 ## 版本与发布
 
-- 六个包各自独立版本；`packages/<包名>/package.json` 是版本的唯一来源，根 `README.md`、`README.en.md` 包表里的版本号是它的镜像，三处必须一致。
+- 各包独立版本；`packages/<包名>/package.json` 是版本的唯一来源，根 `README.md`、`README.en.md` 包表里的版本号是它的镜像，三处必须一致。
 - **版本号由脚本推进，不手改**。功能提交完成、三连检查通过后跑 `pnpm run release:patch`：
   - 它以最近一条 `chore(release)` 提交为基线，把之后动过的包统一 patch+1，并同步两份根 README 的包表；打印出来的清单就是这次要发版的包。
   - 首次发版或基线缺失时显式列包：`pnpm run release:patch -- --only workbench,mail`；也可以 `--base <ref>` 指定基线。

@@ -7,22 +7,17 @@
 `pnpm run build` = 每包 `tsc -p tsconfig.build.json && tsdown`：
 
 1. `tsc` 产出到 `lib/types/`（同时把本地 import 的 `.ts` 后缀改写成 `.js`）。
-2. `tsdown` 以 `lib/types/**` 为输入出两个产物：Node 半边 `lib/index.js`，浏览器半边 `lib/client.js`。
+2. `tsdown` 以 `lib/types/**` 为输入：插件包出 Node 半边 `lib/index.js` 与浏览器半边 `lib/client.js`；库包只出它声明的库产物。
 
 因此 tsdown 的 entry 指向 `lib/types/...`，不要改成 `src/...`。
 
 ## 构建顺序
 
-根 `build` 是**两阶段**，不是一次 `pnpm -r run build`：
+根 `build` 是 `pnpm -r run build`。workspace 库消费者必须把库写进 `dependencies`（`workspace:^`），让 pnpm 按依赖拓扑先建库、再建消费者；不要用 devDependency link、手工阶段或 CI 预构建补顺序。
 
-1. `pnpm -r --workspace-concurrency=1 --filter "@free-lzj/dsh-workbench..." run build`：先按拓扑建 workbench 及其依赖。
-2. `pnpm -r --filter "!@free-lzj/dsh-workbench..." run build`：再建其余包。
+`@free-lzj/dsh-workbench-contract` 的消费者是 `workbench`、`mail` 与 `backlog`。它们构建时都走普通 workspace 依赖；契约包自己的 `paths` 只用于其测试接线，不进入消费者产物。
 
-原因：mail 的浏览器半边 import `@free-lzj/dsh-workbench/contract`，该子路径的 `exports.types` 指向 workbench 的 `lib/`。workbench 只是 mail 的 `devDependency`，pnpm 的递归分层会把 workbench 与 mail 放进同一波并行跑，干净 checkout 上 mail 会先于 workbench 产物开始并报 `TS2307`（本地有 `lib/` 残留时看不到）。各子包自己的 `build` 脚本保持原样。
-
-不要简化回 `pnpm -r run build`。新增依赖 workbench 契约的包不需要改脚本，它天然落在第二阶段。
-
-同一份产物也是 `mail` / `backlog` 的 `typecheck` 前置：它们为避开客户端包的重复副本覆盖了 `paths`，`contract` 解析走 `node_modules` → `lib/types`，干净 checkout 上 typecheck 会报 `TS2307`。CI 因此在 `typecheck` 前先单独跑 `pnpm --filter @free-lzj/dsh-workbench run build`（见 [`testing.md`](testing.md) 的「干净 checkout 必须能 typecheck」）。
+`@free-lzj/dsh-host-http` 的消费者是 `agent-import`、`backlog`、`browser-use`、`mail`、`workbench` 与 `worktree`。它同样必须写成普通 workspace 依赖，让根构建按依赖拓扑先产出 Host 库；消费包的 `tsconfig.build.json` 不得把这个 specifier 映射回源码。
 
 ## 依赖
 

@@ -26,7 +26,7 @@
 
 ## 契约放在哪
 
-- 跨插件的契约必须**从包导出**（如 `@free-lzj/dsh-workbench/contract`），消费方 import 它，不 import 实现模块。
+- 跨插件的契约必须**从独立库包导出**（如 `@free-lzj/dsh-workbench-contract`），消费方 import 它，不 import 实现模块。
 - 浏览器半边被**内联**到消费方 bundle：契约产物不得有运行时外部依赖，也不得注册进页面的 module table（有产物契约测试兜底，见 [`testing.md`](testing.md)）。
 - 契约里只放类型、常量、纯函数；注册逻辑放在独立的入口文件，避免类型-only 模块被迫带上运行时。
 

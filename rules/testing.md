@@ -29,13 +29,13 @@ gh run view <id> --log-failed              # 看第一条 ##[error]，那才是�
 
 本地 `packages/*/lib/` 是 gitignore 的构建残留。它存在时 typecheck 可能通过一条**干净 checkout 过不了**的解析，CI 因此变红——本地全绿不代表 CI 绿。
 
-- 新增任何跨包 import（尤其是子路径导出，如 `@free-lzj/dsh-workbench/contract`）时，必须在 `tsconfig.base.json` 的 `paths` 里加一条指向该包**源码**的映射，写法与既有的 `@free-lzj/dsh-decision` 一致。包的 `exports` 指向 `lib/` 里的构建产物，干净 checkout 上还没有它。
-- **例外：`mail` 与 `backlog`。** 这两个包的 `tsconfig.json` 覆盖了 `paths`（只留 `@deepseek-ai/*`，原因见 `packages/mail/tsconfig.json` 的注释：走 workbench 源码会把它的整个编译单元拉进来，pnpm 的两份 peer-variant 副本让 `SlotMap` / `LocaleNamespaceMap` 合并不上），所以它们解析 `@free-lzj/dsh-workbench/contract` 走 `node_modules` → `lib/types`。干净 checkout 上它们的 typecheck 必须先有 workbench 的类型产物，**CI 因此在 `typecheck` 前单独跑一次 `pnpm --filter @free-lzj/dsh-workbench run build`**。不要为此恢复源码映射：代价是整个 workbench 浏览器半边进它们的编译单元。
+- 新增任何跨包 import 时，必须在 `tsconfig.base.json` 的 `paths` 里加一条指向该 workspace 库**源码**的映射，写法与 `@free-lzj/dsh-decision`、`@free-lzj/dsh-host-http`、`@free-lzj/dsh-workbench-contract` 一致。包的 `exports` 指向 `lib/` 里的构建产物，干净 checkout 上还没有它。
+- `mail` / `backlog` 仍用 `@deepseek-ai/*` 固定 DSH 声明合并的物理副本；因为 TypeScript 的 `paths` 是整体覆盖而非合并，它们必须同时重复契约包指向源码的那一条。契约本身是独立小包，不再把 workbench 浏览器半边拉进编译单元。
 - 改完删掉被依赖包的 `lib/` 再跑一次完整序列，证明干净态能过：
 
 ```sh
-Remove-Item -Recurse -Force packages/workbench/lib   # 换成实际被 import 的那个包
-pnpm --filter @free-lzj/dsh-workbench run build      # mail / backlog 的契约类型来源
+Remove-Item -Recurse -Force packages/workbench-contract/lib
+Remove-Item -Recurse -Force packages/host-http/lib
 pnpm run typecheck
 ```
 
