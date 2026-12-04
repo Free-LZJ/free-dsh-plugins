@@ -1,6 +1,11 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    // Build resolves the workspace library from the dependency's emitted
+    // declarations, not its source. Keep only the DSH physical-copy pin.
+    "paths": {
+      "@deepseek-ai/*": ["./node_modules/@deepseek-ai/*"]
+    },
     "noEmit": false,
     "declaration": true,
     "declarationMap": true,

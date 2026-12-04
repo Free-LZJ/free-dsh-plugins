@@ -12,6 +12,12 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import {
+  isMutationRequest as sharedMutationRequest,
+  isSameOrigin,
+  readJsonBody as readBoundedJsonBody,
+  respondJson as respond,
+} from '@free-lzj/dsh-host-http'
 // Merges ctx.webServer into the Context interface.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
@@ -34,29 +40,8 @@ import { findItem } from './store.ts'
 import { dispatchToSession, sessionInfos } from './sessions.ts'
 
 export { MUTATION_HEADER, MAX_BODY_BYTES }
-
-/** What reading a request body produced. */
-export type BodyResult =
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly status: number; readonly error: string }
-
-/**
- * Whether a request came from the page this server sent.
- * @param req - the incoming request.
- * @returns true when the request comes from this server's own page.
- */
-export function isSameOrigin(req: IncomingMessage): boolean {
-  const site = req.headers['sec-fetch-site']
-  if (typeof site === 'string' && site !== 'same-origin' && site !== 'none') return false
-  const origin = req.headers.origin
-  if (typeof origin !== 'string') return true
-  try {
-    return new URL(origin).host === req.headers.host
-  } catch {
-    // An unparseable Origin is not this server's own page.
-    return false
-  }
-}
+export type { BodyResult } from '@free-lzj/dsh-host-http'
+export { isSameOrigin, respond }
 
 /**
  * Whether a mutating request carries the marks only this page makes.
@@ -64,25 +49,7 @@ export function isSameOrigin(req: IncomingMessage): boolean {
  * @returns true when the request may change the backlog.
  */
 export function isMutationRequest(req: IncomingMessage): boolean {
-  if (req.headers[MUTATION_HEADER] !== '1') return false
-  const type = req.headers['content-type']
-  return typeof type === 'string' && type.toLowerCase().startsWith('application/json')
-}
-
-/**
- * Answer one request with a JSON document.
- * @param res - the response to write.
- * @param status - HTTP status.
- * @param body - the document.
- */
-export function respond(res: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body)
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(text),
-    'cache-control': 'no-store',
-  })
-  res.end(text)
+  return sharedMutationRequest(req, MUTATION_HEADER)
 }
 
 /**
@@ -90,22 +57,13 @@ export function respond(res: ServerResponse, status: number, body: unknown): voi
  * @param req - the incoming request.
  * @returns the parsed value, or the status and message to answer with.
  */
-export async function readJsonBody(req: IncomingMessage): Promise<BodyResult> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string)
-    size += buffer.length
-    if (size > MAX_BODY_BYTES) return { ok: false, status: 413, error: 'request body too large' }
-    chunks.push(buffer)
-  }
-  const text = Buffer.concat(chunks).toString('utf8')
-  if (text.trim() === '') return { ok: true, value: undefined }
-  try {
-    return { ok: true, value: JSON.parse(text) as unknown }
-  } catch {
-    return { ok: false, status: 400, error: 'body is not valid JSON' }
-  }
+export function readJsonBody(req: IncomingMessage) {
+  return readBoundedJsonBody(req, {
+    maxBytes: MAX_BODY_BYTES,
+    empty: 'undefined',
+    onReadError: 'throw',
+    messages: { invalid: 'body is not valid JSON' },
+  })
 }
 
 /** One accepted item command, already validated. */

@@ -1,7 +1,7 @@
 /**
  * The backlog panel's entry, browser half of this package.
  *
- * The panel goes through the workbench contract (`@free-lzj/dsh-workbench/contract`):
+ * The panel goes through the workbench contract (`@free-lzj/dsh-workbench-contract`):
  * when a workbench is loaded the backlog lists there as one more application, and
  * when none is, the contract keeps a sidebar row of its own. Both registration
  * shapes are the contract's job, so this file only declares what the backlog is.
@@ -21,7 +21,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
-import { useWorkbenchPanel, type WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench/contract'
+import { useWorkbenchPanel, type WorkbenchPanelDescriptor } from '@free-lzj/dsh-workbench-contract'
 import { NS, PANEL_ID, PANEL_ORDER } from '../protocol.ts'
 import { BacklogIcon } from './BacklogIcon.tsx'
 import { BacklogPanel } from './BacklogPanel.tsx'
