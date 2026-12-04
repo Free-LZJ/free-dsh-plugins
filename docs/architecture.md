@@ -1,95 +1,213 @@
-# 架构：双面包为什么这样切
+# 架构：双半边插件与共享运行时
 
-> 本文是背景与原理，不是约束。约束见 `rules/packages.md`、`rules/build.md`。
+> 本文描述当前实现，不是约束。强制规则见 [`rules/packages.md`](../rules/packages.md)、[`rules/build.md`](../rules/build.md)、[`rules/design-patterns.md`](../rules/design-patterns.md)。
 
-## 一个包，两半
+## 当前架构总览
 
-dsh 的插件从一条 **Loader 行** 挂载。行里写的是包名，Loader 让 Node 进程 `import()` 该包的 Host 半边；如果包的 manifest 里有 `dsh.client`，dsh Web 会把该包的浏览器半边作为 module-table 闭包工厂加载进页面，并挂在同一条行上。
+`free-dsh-plugins` 是 pnpm monorepo：每个用户可安装的插件都是一个「Host + 浏览器」双半边包；被多个插件复用的能力放在独立库包中，不注册 Loader 行。
 
-```
-profile 补丁
-└── - id: mail            ← 行 id：设置命名空间 / 路由前缀 / 面板 id 都取自它
-      name: '@free-lzj/dsh-mail'
-          │
-          ├── Host 半边   lib/index.js   → Node：长连接、HTTP 路由、设置项
-          └── 浏览器半边  lib/client.js  → 页面：侧边栏面板、设置页
-```
+**系统分层与包边界**（draw.io 源文件：[`current-system-architecture.xml`](images/src/current-system-architecture.xml)）
 
-两半**不同步通信**：浏览器半边拿数据只能走 Host 暴露的路由或设置命名空间。因此"面板里显示的东西"与"Node 里拿到的东西"之间没有隐式共享内存，所有桥接都必须显式。
+![当前系统架构](images/current-system-architecture.png)
 
-## 为什么必须是一条行
+这张图里最重要的三条线：
 
-0.2.x 时代 `agent-import` 拆成两个包（Host 包 + `dsh-client-ui-settings-agent-import`）各占一条行，结果是：
+1. **页面只通过显式桥接访问 Host**：浏览器半边通过 Host 路由、SSE、设置命名空间或 `ctx.inject` 取得数据。
+2. **共享契约是库，不是插件**：`workbench-contract` 和 `host-http` 没有 Loader 行，也不拥有运行时服务。
+3. **任务链有唯一运行时**：[`TaskEngine`](../packages/decision/src/task/engine.ts) 负责触发器、分类、规则/流程图、动作、任务记录、迁移和撤销；工作台只是它的宿主、服务门面和界面。
 
-- 装一个功能要装两个包、两条行，卸载时容易只卸一半；
-- 两个行的启动顺序要靠依赖声明保证，否则设置页先于 Host 半边挂载而拿不到命名空间。
+## 包边界
 
-0.3.0 合包后由 `dsh.client` 声明让浏览器半边自动挂上同一条行，这个问题从结构上消失。**不要再拆回去。**
+### 插件包
 
-## 为什么 id 不能随便改
+| 包 | 主要职责 | 关键半边 |
+|---|---|---|
+| [`agent-import`](../packages/agent-import) | 导入 Codex / Claude Code 的 MCP 服务器和技能 | Host + 浏览器设置页 |
+| [`backlog`](../packages/backlog) | 跨会话遗留项台账 | Host 工具 + 浏览器面板 |
+| [`browser-use`](../packages/browser-use) | `@` 提及浏览器标签页，桥接 BrowserSkill MCP | Host 路由 + 浏览器菜单 |
+| [`mail`](../packages/mail) | IMAP 邮箱、邮件 I/O、分诊连接器和任务结果卡片 | Host + 浏览器面板 |
+| [`workbench`](../packages/workbench) | 首页、看板、执行体、通知、规则/流程图、内置 DSH 连接器 | Host + 浏览器面板 |
+| [`workspace-sidebar`](../packages/workspace-sidebar) | 接管工作区/会话浏览区，隐藏工作台执行体 | Host health + 浏览器侧边栏 |
+| [`worktree`](../packages/worktree) | Git 工作树创建、进入、删除和设置 | Host 路由 + 浏览器面板 |
 
-行 id 被复用为三样东西：设置的命名空间、Host 路由前缀、浏览器面板 id。改名以后既有用户 profile 里那一行依旧存在、配置却挂到了不存在的位置，表现出来就是"插件装了但配置全丢"。所以改名按破坏性变更处理。
+### 库包
 
-## 为什么由包自带 `dsh.bundle`
+| 包 | 职责 | 不应该包含 |
+|---|---|---|
+| [`decision`](../packages/decision) | `TaskEngine`、任务/连接器/图/迁移契约 | Loader 行、浏览器 UI、具体邮件或会话实现 |
+| [`workbench-contract`](../packages/workbench-contract) | 面板描述、`TaskJump`、`useWorkbenchPanel`、`workbenchService` | Host 路由、Node 依赖、Loader 行 |
+| [`host-http`](../packages/host-http) | same-origin、mutation header、bounded JSON body、JSON 响应 | 浏览器半边、具体插件实现 |
 
-`dsh plugin add` 只让包可解析，不产生 Loader 行。把 `cordis.patch.yml` 声明在 `package.json` 的 `dsh.bundle.patch` 里，安装时自动插入那唯一一行，用户的 profile 补丁里只要写同 id 的 override 传配置即可。手写同 id 的 `- insert:` 会造成两行同 id，插件市场预检直接回滚安装。
+消费库包一律使用普通 workspace 依赖；根构建由 pnpm 依赖拓扑排序，不再依赖 `link:../workbench`、特殊 `tsconfig` 或 CI 预构建。
 
-## 构建为什么是 tsc → tsdown 两段
+## 一条 Loader 行，两个半边
 
-`tsc` 一段负责三件事：产出 `.d.ts`、把本地 import 的 `.ts` 后缀改写成 `.js`（Node 消费者可直接解析）、把语法降到目标版本。`tsdown` 再以 `lib/types` 为输入分别打两个形态：
+dsh 从一条 Loader 行装载插件。Host 半边是 Node 进程里的 ESM 入口，浏览器半边由 package manifest 的 `dsh.client` 挂在同一条行上。
 
-- Node 半边保持 ESM、platform=node、依赖与 peer 全部 external —— 运行时用 dsh 自己的实例，而不是打包进第二份。
-- 浏览器半边打成 CJS 闭包工厂，banner/footer 把它包成 `window.__ModuleLoader__.load({ id, factory })`，`require` 参数由页面的 module table 提供。平台模块必须 external，否则页面里会出现第二份 React。
-
-## 协作者
-
-- 真实组合的端到端测试（装一次 dsh、断言工具与技能可见）留在 dsh 主仓库跑，因为它依赖主仓库的 profile 启动夹具；本仓库 CI 只跑类型检查、构建、单测与组件测试。
-- 浏览器半边的测试需要 dsh 客户端包的 Node 半边与 module table，接线在 `vitest.config.ts` 与 `packages/agent-import/tests/support/module-loader.ts`。
-
-## 任务节点化：核心与连接器的边界
-
-2026-11 起，工作台的核心契约从「卡片 + 派单」换成了**任务链**。这一节记原理，不记实现细节。
-
-### 一个事件，一个任务，一条链
-
-```
-连接器（mail / dsh / 将来的 jira）
-   │  emit(TaskEvent)        ← 只描述事实，可序列化，不订阅任何人
-   ▼
-核心 TaskEngine
-   ├─ L0 触发器：按 priority 追问，首个接手的定任务（不扇出）
-   ├─ L1 分类：可选，一次模型调用（标签集为空就整个跳过）
-   ├─ L2 规则：按 priority 首命中（stopOnMatch:false 时可叠加）
-   └─ L3 动作：then 顺序执行，五分支（关掉/试运行/建议/延迟/执行）
-   ▼
-tasks.json：一个 Task，nodes 就是那条链
+```text
+profile patch
+└── id: mail
+    name: @free-lzj/dsh-mail
+        ├── Host: lib/index.js       Node: 路由、长连接、设置、服务
+        └── Browser: lib/client.js   Page: panel / sidebar / settings
 ```
 
-三条硬约束，是这套东西为什么不会退化成「同一件事好几张卡」：
+两半不共享内存。浏览器需要的状态必须由 Host 显式提供；Host 侧的可选服务通过 `ctx.get()` 探测、通过 `ctx.inject()` 跟随出现和消失。工作台晚于 mail/backlog 加载时，面板仍必须能接入；工作台被禁用时，插件要恢复自己的侧边栏入口。
 
-1. **一个事件至多一个任务**。`emit` 一有人接手就停；同一件事重复到达由 `dedupeKey` 挡住。
-2. **一个任务只有一条链**。同一 `key` 的后续事件追加节点，不新建任务。
-3. **核心不认识任何领域**。动作、条件、分类、端口全部来自连接器；核心只有顺序、记账、重试、撤销。
+## 浏览器半边
 
-### 核心提供什么，不提供什么
+### 轻入口与异步重页面
 
-| 属于核心 `@free-lzj/dsh-decision` | 不属于核心（出现即违规） |
-|---|---|
-| `TaskNode` / `TaskTrigger` / `TaskConnector` 契约 | 任何邮件/会话/脚本/HTTP/MCP 的字段或实现 |
-| 注册表（kind 全局唯一，跨连接器冲突拒绝） | 任何端口（IMAP、`sessionController`、`subprocess`、`llm`）的直接调用 |
-| 编排模板与五分支 | 订阅外部世界（收信、轮询、webhook 监听） |
-| `tasks.json`、迁移、撤销、到期、裁剪 | 「哪个连接器该处理这个事件」的判断 |
-| 路由与前端协议 | — |
+Workbench 浏览器的 `lib/client.js` 是自包含轻入口。规则页和看板依赖 React Flow、`html-to-image` 等重依赖，因此单独生成 `lib/client.flow-pages.js`，由 [`flow-loader.ts`](../packages/workbench/src/client/flow-loader.ts) 在切到对应页面时通过 `require.async` 加载。
 
-**内置连接器不是特例**：原来是独立的 `@free-lzj/dsh-connector-dsh` 包，后来变成独立的 `@free-lzj/dsh-abilities` 包，再后来按「能力归工作台」并回 [`@free-lzj/dsh-workbench`](../packages/workbench) 的 `src/abilities/`（`abilities` 包已删除）。它仍然走同一套 `ctx.workbench.tasks` API，与第三方连接器无差别——引擎一行都不认识它，`register` 与 `registerProbe` 都是工作台启动时调的。这条是边界是否真的成立的检验：这一路搬了两次，核心一行没改过。
+```text
+首页启动
+  └── client.js                  轻入口，不加载流程图运行库
+切换“看板”或“事件流”
+  └── require.async → client.flow-pages.js
+                       └── BoardPage / RulesView
+```
 
-### 两类会话
+这是当前 DSH module-table 约束下的实际做法：每个 browser face 必须自包含；静态共享 chunk 不能被入口自动预取。jsdom/vitest 没有 `.async` 时回退到普通动态 import。
 
-- **类型 A（项目会话 / 固定投递）**：有宿主会话，`attachSession` 把它挂到 `cwd` 对应的工作区，所以它出现在侧边栏对应的项目下。
-- **类型 B（任务内部步骤，如邮件分诊）**：**不建宿主会话**。宿主唯一能隐藏会话的 `archiveSession` 会把会话挡在 `agent/pre-step` 门闸外（归档后唤不醒），所以任务内部步骤用无会话执行体（`ctx.llm` 等），只作为卡片链上的一格。
+### 面板接入与 owner
 
-「未分组」这个用户可见的问题因此有两个来源、两个修法：会话没登记工作区（类型 A）、以及本不该建会话的分诊却建了（类型 B）。两者都已闭合。
+接入插件使用 [`workbench-contract`](../packages/workbench-contract/src/index.ts) 的 `useWorkbenchPanel`。同一面板的 `main`、`sidebar.panellist` 和 workbench service adoption 由一个页面级 owner 账本统一管理：
 
-### 与旧看板的关系
+- 同 owner 重新加载时先释放上一代；
+- 旧 fiber 晚卸载不能误删新注册；
+- 没有 workbench 时继续提供 sidebar fallback；
+- `ctx.inject` 跟随 workbench 晚挂载和卸载。
 
-旧的 `WorkbenchCard` / 派单 / 执行器管线已删除。它和新的任务链是两套真相，并存只会让「这张卡说的是哪件事」变成猜。规则页读的是同一台引擎的规则文件，看板读的是同一台引擎的任务。
+这样热重载不会靠递减 priority 或“等旧条目自己消失”来维持正确性。
+
+## Host 半边
+
+### HTTP 边界
+
+所有插件路由先经过 [`host-http`](../packages/host-http/src/index.ts) 的共享守卫：
+
+- 读取必须同源；
+- 写请求必须带本包 mutation header 和 JSON content-type；
+- 请求体有上限；
+- JSON 响应统一 `no-store`，HEAD 可省略 body；
+- 每个包仍拥有自己的 header 名、body 上限和错误文案。
+
+业务 payload 不进入共享库；共享库只处理安全与 HTTP 机制。
+
+### WorkbenchHost
+
+[`WorkbenchHost`](../packages/workbench/src/workbench-host.ts) 是 `ctx.workbench` 的门面：
+
+- `notify()` / `raise()`：通知与可处理条目；
+- `onAction()`：把用户动作路由回举起条目的插件；
+- `ChannelRegistry`：桌面通知、应用内、提示音和第三方渠道；
+- `RunLedger`：执行体行、隐藏会话/工作区集合；
+- preference 事务：偏好修改在 `ready` 后串行写盘，成功后更新内存；失败回滚并向调用方拒绝；
+- `TaskEngine`：从 `ctx.workbench.tasks` 暴露给连接器。
+
+WorkbenchHost 不知道邮件、会话或 HTTP 动作的领域含义；它只保存可处理条目的身份、状态和处理器。
+
+### TaskEngine
+
+[`TaskEngine`](../packages/decision/src/task/engine.ts) 是领域无关的任务内核：
+
+```text
+连接器 emit(TaskEvent)
+  → 触发器（首个接手）
+  → 可选分类（标签集为空则跳过）
+  → 规则/流程图（按优先级路由）
+  → 动作（session / llm / notify / http / script / mcp）
+  → Task + TaskNode 记录
+  → 工作台看板、执行体、通知或自动化日志
+```
+
+三条硬约束：
+
+1. 一个事件至多建一个任务；重复事件由 `dedupeKey` 挡住。
+2. 同一个任务只有一条链；后续事件追加节点，不另起一张卡。
+3. 核心不认识任何领域字段；条件、动作、触发器、端口和分类由连接器提供。
+
+内置 DSH 连接器也走同一个 `TaskConnector` 注册通路，不成为 TaskEngine 的特例。
+
+## 功能地图
+
+**当前功能域与依赖关系**（draw.io 源文件：[`current-functional-map.xml`](images/src/current-functional-map.xml)）
+
+![当前功能地图](images/current-functional-map.png)
+
+按使用者视角：
+
+- **工作台**：看板、注意力队列、执行体、通知中心、事件流/规则、应用和能力目录。
+- **邮件**：收件箱、搜索、邮件动作、条件/动作注册、试跑和任务结果卡片。
+- **工作区**：独立侧边栏浏览、工作树生命周期、侧聊隐藏和会话状态。
+- **Agent 工具**：MCP/技能导入、浏览器标签页接管、跨会话 backlog、能力盘点。
+- **底座**：WorkbenchHost、TaskEngine、RunLedger、共享契约与共享 HTTP 边界。
+
+## 一条事件的端到端执行
+
+**任务执行链**（draw.io 源文件：[`current-task-execution-flow.xml`](images/src/current-task-execution-flow.xml)）
+
+![任务执行链](images/current-task-execution-flow.png)
+
+1. 邮件、Agent 工具或连接器把事实交给 `TaskConnector.emit()`。
+2. `TaskEngine` 等初始化和迁移完成后，执行触发器、去重、可选分类和流程图路由。
+3. 动作从宿主端口执行；会话、LLM、通知、HTTP、脚本和 MCP 都通过连接器/端口边界。
+4. `Task` 和 `TaskNode` 落盘，工作台从中投影看板、执行体、规则/命中记录和自动化日志。
+5. 用户动作回到 TaskEngine 执行 close/reopen/retry/cancel；失败保留断点，任务不会被伪装成已处理。
+
+## 状态与迁移
+
+工作台状态目录是 `$DSH_HOME/dsh-workbench`：
+
+| 状态 | 位置 | 权威来源 |
+|---|---|---|
+| Workbench 偏好 | `prefs.json` | `WorkbenchHost` 串行偏好事务 |
+| 通知、条目、自动化日志 | `records.json` | WorkbenchHost；逐次原子快照 |
+| 执行体、隐藏集合 | `runs.json` / hidden 文件 | `RunLedger` |
+| 任务 | `tasks.db`，兼容回退 `tasks.json` | `TaskEngine` 的 TaskStore |
+| 事件流、子工作流 | `rules/events/`、`rules/workflows/` | `TaskEngine` |
+| 旧规则迁移 | `rules.yml`、`rules.yml.bak-before-v2-*`、`rules-migrated.json` | `TaskEngine` 启动迁移 |
+| 延迟动作 | `deferred.json` | `TaskEngine` |
+
+旧 `rules.yml` 只允许在启动阶段被独立迁移函数转换。迁移先备份原文件，再写新结构和幂等标记；读路径之后只认新 flow，不再长期保留「旧形状可用」的兼容分支。
+
+所有多包规则按一个事实一个权威来源处理：工作台页面不另存一份任务状态；浏览器侧边栏不另存会话真相；通知渠道实现不写进 dispatcher。
+
+## 构建、测试与发布
+
+每个包仍是 `tsc → tsdown`：
+
+- `tsc` 产出 `.d.ts` 和类型处理后的中间产物；
+- `tsdown` 产出 Host ESM 与浏览器 CJS module-table 面；
+- 平台模块 external，浏览器入口不内联第二份 React；
+- `workbench-contract` / `host-http` 是库包，没有 Loader 行或浏览器面。
+
+根命令：
+
+```sh
+pnpm run typecheck
+pnpm run build
+pnpm run test
+pnpm run version:check
+git diff --check
+```
+
+`pnpm run build` 现在是 `pnpm -r run build`，由 workspace 依赖拓扑先构建库包。测试必须先构建，否则产物契约测试可能 skipped。
+
+## 设计不变量
+
+- 一条插件只能有一条 Loader 行；包 `id` 不能随意改名。
+- 跨插件契约从独立库包导出，消费方不 import 实现模块。
+- 可选插件缺失是正常状态；回退路径必须真的可用。
+- 同一面板 slot 由一个稳定 owner 负责；重载先释放旧 owner。
+- 一个事件至多一个任务；一个任务只有一条链。
+- 持久化迁移必须有独立函数、幂等标记、旧夹具测试和原文件备份。
+- 浏览器重模块只能通过可验证的异步 face 加载；不能声称静态 chunk 已被预取。
+
+## 已知边界
+
+- `workspace-sidebar` 是本仓库独立实现，只按当前验证过的 DSH 版本固定 slot/API；DSH 升级需要显式复核，不自动跟随上游。
+- Workbench 的 `client.flow-pages.js` 首次打开仍需下载约 824 KB；换来的是首页入口约 254 KB。
+- `/dsh-workbench/rules/state` 与 `/runs` 的真实实例数据验收仍需要单独排查宿主路由响应；不能把组件测试当成运行时验收。
+- 通知渠道实现清单由注册表和运行时配置决定，不由 schema 硬编码。

@@ -2,6 +2,8 @@
 
 > 指令与验收标准见 `rules/build.md`、`rules/testing.md`；本文只解释步骤背后的原因和常见弯路。
 
+当前结构和本轮优化原因先看 [`architecture.md`](architecture.md) 与 [`optimization-report.md`](optimization-report.md)。三张图的 draw.io 源文件都在 `docs/images/src/`，PNG 在 `docs/images/`。
+
 ## 第一次上手
 
 ```sh

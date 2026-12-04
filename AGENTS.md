@@ -4,7 +4,7 @@
 
 ## 项目结构
 
-pnpm monorepo。`packages/*` 一个目录就是一个 npm 包，包名统一 `@free-lzj/dsh-<目录名>`，每个包是一个「Host + 浏览器」双面包（只提供 Host 能力的包无 `src/client/`）。
+pnpm monorepo。`packages/*` 一个目录就是一个 npm 包，包名统一 `@free-lzj/dsh-<目录名>`。插件包是「Host + 浏览器」双面包（只提供 Host 能力的插件无 `src/client/`）；被插件依赖的库包没有 Loader 行。
 
 ```text
 packages/
@@ -16,12 +16,15 @@ packages/
     tsdown.config.ts   #   两半的打包形态（平台模块表在这）
   decision/            # @free-lzj/dsh-decision      工作台核心（库，不是插件：没有 Loader 行、没有浏览器半边）：TaskNode/触发器/连接器契约、任务链执行器（触发→分类→规则→动作）、tasks.json、撤销窗口与到期执行
   mail/                # @free-lzj/dsh-mail          邮箱面板（接入工作台后从工作台进入）+ 邮件 I/O 服务 + 规则分诊（作为连接器：发货默认规则、邮件自己的条件/动作实现、试跑；规则状态与界面都在工作台）
+  workbench-contract/  # @free-lzj/dsh-workbench-contract 工作台浏览器跨插件契约（库，不是插件：只含类型、常量与纯 helper；没有 Loader 行）
+    src/index.ts       #   面板描述、TaskJump、useWorkbenchPanel / workbenchService
+  host-http/           # @free-lzj/dsh-host-http 插件 Host 路由共享边界（库，不是插件：same-origin、mutation header、bounded JSON body、JSON 响应；只提供 Host 能力）
+    src/index.ts       #   安全守卫、请求体读取与响应 helper
   workbench/             # @free-lzj/dsh-workbench       工作台首页（注意力队列 + 正在跑的会话 + 自动化日志）+ 通知/条目接口 + 任务核心宿主（ctx.workbench.tasks）+ 任务看板与规则页 + **内置**的 DSH 宿主动作连接器与只读「能力总览」页；对外导出 panel 契约
     src/index.ts       #   Host 半边：ctx.workbench 服务（notify 通知 / raise 条目 / log 自动化日志）、通知渠道注册表、内置连接器与等待探针的注册（src/abilities/）
     src/abilities/     #   内置 DSH 连接器（id 'dsh'：会话/投递/通知/脚本/MCP/HTTP/大模型 + 插话/会话间转述/等会话）+ 等待探针（session: 令牌，含非本连接器触发的任务）+ 能力目录路由
     src/client/        #   浏览器半边：注意力队列、插件列表、正在跑的会话、自动化日志、通知中心、设置行
     src/client/abilities/  # 只读「能力总览」面板（工具 / 宿主服务 / 自定义能力）
-    src/client/contract.ts  # 跨插件契约（消费方 import 的是它）
     src/protocol.ts    #   两半共用的类型（Host 与浏览器都 import）
   worktree/            # @free-lzj/dsh-worktree         新会话时从当前仓库建 Git 工作树、在其中打开会话
   browser-use/         # @free-lzj/dsh-browser-use     @ 提及已打开的浏览器标签页 + 内嵌 BrowserSkill 全套 MCP 工具与技能
@@ -71,7 +74,8 @@ rules/                 # 开发规则（约束的唯一权威位置）
 
 | 文档 | 内容 |
 |---|---|
-| [`docs/architecture.md`](docs/architecture.md) | 双面包为何这样切、Loader 行与 `dsh.bundle`、构建两段流水线的原理 |
+| [`docs/architecture.md`](docs/architecture.md) | 当前包边界、双半边、任务链、依赖拓扑、持久化与架构图索引 |
+| [`docs/optimization-report.md`](docs/optimization-report.md) | 2026-12 结构与运行时优化成果、前后对照、当前架构图和剩余风险 |
 | [`docs/development.md`](docs/development.md) | 本地上手、改完如何看效果、常见弯路 |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | 插件不出现、`duplicate loader entry id`、面板不出现等的排查路径 |
 | [`docs/browser-skill-fork.md`](docs/browser-skill-fork.md) | `vendor/browser-skill` 为什么 fork、改了哪些文件、怎么构建加载、已知问题 |

@@ -2,7 +2,7 @@
 
 # free-dsh-plugins
 
-**A set of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugins: every package is a dual-face one — a Host half plus a browser half — so one install and one Loader row add one feature to dsh.**
+**A set of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugins and supporting libraries: every plugin package is a dual-face one — a Host half plus a browser half — so one install and one Loader row add one feature to dsh.**
 
 [![CI](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml)
 [![npm: agent-import](https://img.shields.io/npm/v/@free-lzj/dsh-agent-import.svg?label=agent-import)](https://www.npmjs.com/package/@free-lzj/dsh-agent-import)
@@ -22,7 +22,9 @@
 |---|---|---|
 | [`@free-lzj/dsh-agent-import`](packages/agent-import/README.md) | `0.3.4` | Mounts the MCP servers Codex / Claude Code already declare, and manages every agent tool's skills by **linking** them into dsh's own skills directory; the same package ships the Settings page that configures both |
 | [`@free-lzj/dsh-workbench`](packages/workbench/README.md) | `0.4.0` | The workbench: dsh's home surface. Its first block is the **attention queue** — what needs a decision right now, each item carrying its own buttons and state (apply / dismiss / later) — followed by the plugins that **adopt its panel contract**, and the **sessions working right now** so you can see what is being done on your behalf. It is also the notice *and item* hub: `ctx.workbench.notify()` is a plain notice, while `ctx.workbench.raise()` is an **item that can be handled** (a plugin registers its action handler under a `kind`, and a click is routed back to it). Delivery goes through **interchangeable, multi-select channels** (desktop notification / in-app / sound). It also hosts the **rule engine**: the rule file, hit records and undo live here, and connectors feed it events and register the conditions and actions they know. Its UI stays entirely inside DSH's design system (`ui-primitives` controls and `--dsw-*` tokens) instead of a look of its own. It also gives agents five tools: `workbench_notify` to reach you, `open_session` to mount a workspace and start a session in a given directory, `session_list` to check whether someone is already on the same job, `session_interject` to steer a running session, and `session_relay` to pass one session's conclusion to another  It also **ships in-package** the DSH host action connector (`dsh`: session / follow-up / notify / script / MCP / HTTP / LLM, plus interject into a session `session.interject`, relay between sessions `session.relay`, wait for one `session.wait`), the wait probe for those actions, and a **read-only capability catalog** page (which tools, host services and custom capabilities this deployment has) |
-| [`@free-lzj/dsh-decision`](packages/decision/README.md) | `0.2.2` | **A library, not a plugin** (no `dsh plugin add`): the source-agnostic decision core — `DecisionEngine` owns the rule file, the condition/action registries, hit records and the undo window. Connectors depend on it; the workbench holds its instance. |
+| [`@free-lzj/dsh-workbench-contract`](packages/workbench-contract/README.md) | `0.1.0` | **A library, not a plugin** (no `dsh plugin add`): the browser contract shared by the workbench and panel adopters — `WorkbenchPanelDescriptor`, `TaskJump`, `useWorkbenchPanel` and `workbenchService`. It contains only types, constants and pure helpers; its build has no runtime imports and no Loader row |
+| [`@free-lzj/dsh-host-http`](packages/host-http/README.md) | `0.1.0` | **A library, not a plugin** (no `dsh plugin add`): the Host route boundary shared by plugins — same-origin checks, mutation-header plus JSON-content-type checks, bounded JSON-body reads and JSON responses. Host-only: no browser half and no Loader row; each package keeps its own header, limit and error wording |
+| [`@free-lzj/dsh-decision`](packages/decision/README.md) | `0.2.2` | **A library, not a plugin** (no `dsh plugin add`): the source-agnostic workflow decision core — `TaskEngine` executes flow graphs, owns task and deferred stores, and receives conditions, actions, triggers and trial runs through connector contracts. |
 | [`@free-lzj/dsh-mail`](packages/mail/README.md) | `0.5.0` | A mail panel: read / search / flag / move / delete (**no sending**). It is also the **mail I/O provider** (`ctx.mail`). It brings **rule-based triage**: each new message is routed by headers / regex / attachments / model judgement into mark read, move, open a session, run a script, call MCP or send HTTP, with a **run history and undo** — the rule state and the page live in the workbench; this package is a connector that registers its own conditions and actions. With the workbench installed it lists there instead of taking a sidebar row of its own |
 | [`@free-lzj/dsh-worktree`](packages/worktree/README.md) | `0.5.1` | **Worktree manager**: every checkout, grouped **by repository**, with the checkout directory configurable (default `<repo>/.agents/worktrees`) and a "fetch upstream before creating" switch; a control in the Session title bar and the New Session row opens a session inside a fresh checkout, and existing ones can be entered or removed (**any** checkout Git has registered, not only the ones this plugin made). The original checkout stays untouched; the layout matches the official "Git Worktrees" bundle |
 | [`@free-lzj/dsh-browser-use`](packages/browser-use/README.md) | `0.1.3` | @-mention a **tab you already have open in your own browser**, then let the agent read it, click it, fill it, upload/download, and watch its workbench and network — not a fresh clean window: BrowserSkill's extension carries your existing login. The package embeds the full BrowserSkill toolset (`bsk_session` / `bsk_page` / `bsk_inspect` / `bsk_interact` / `bsk_tabs` / `bsk_assist`, exposed as `mcp__browser-skill__*`) and a `browser-use` skill, so you do not also need the `browser-skill` skill; "add a new kind of @-mentionable thing" is just another provider on the Host side |
@@ -33,11 +35,11 @@ Each package's install steps, configuration fields, panel details and known limi
 
 ## Droppable plugins: a contract, not a hard dependency
 
-`workbench` defines interfaces; other packages adopt them; nothing becomes a hard requirement of anything else.
+`workbench-contract` defines the browser interfaces, `workbench` implements them, and other packages adopt them; nothing becomes a hard requirement of anything else.
 
 | Interface | Consumer calls | When the workbench is absent |
 |---|---|---|
-| **Panel contract** | the browser half imports `useWorkbenchPanel` from `@free-lzj/dsh-workbench/contract` | the panel keeps its own sidebar row and its own `main` key — exactly as before |
+| **Panel contract** | the browser half imports `useWorkbenchPanel` from `@free-lzj/dsh-workbench-contract` | the panel keeps its own sidebar row and its own `main` key — exactly as before |
 | **Notification contract** | the Host half calls `ctx.workbench?.notify({ title, body, tone, source })` | the call is a no-op (`?.`), the plugin still works |
 | **Channel registry** | this package registers each delivery channel as a strategy (`id`, `plan`, `deliver`); the configuration selects which run | n/a (internal extension point) |
 
@@ -45,7 +47,7 @@ The contract is **inlined at build time**, so an adopting package has no runtime
 
 `rules/design-patterns.md` states this as a repository constraint — contract, implementations, registry, configuration as four separate layers, with the checks that make it verifiable.
 
-## Every package is a dual-face one
+## Every plugin package is a dual-face one
 
 Both halves come out of **one build** and ride **one Loader row**, attached by the package's own `dsh.client` declaration:
 
@@ -123,9 +125,13 @@ Then drop the `ui-settings-agent-import` row from the profile, leaving only `id:
 
 A pnpm monorepo: one directory under `packages/*` is one package.
 
+Current architecture and optimization record: [Architecture](docs/architecture.md) · [Optimization report](docs/optimization-report.md). Editable diagram sources live in `docs/images/src/`; PNGs live in `docs/images/`.
+
 | Directory | Package |
 |---|---|
 | [`packages/agent-import`](packages/agent-import) | `@free-lzj/dsh-agent-import` (MCP servers + skill import) |
+| [`packages/workbench-contract`](packages/workbench-contract) | `@free-lzj/dsh-workbench-contract` (panel contract library: types, constants and pure helpers) |
+| [`packages/host-http`](packages/host-http) | `@free-lzj/dsh-host-http` (Host-only shared HTTP boundary library) |
 | [`packages/workbench`](packages/workbench) | `@free-lzj/dsh-workbench` (workbench home + notification hub + built-in DSH connector and capability catalog) |
 | [`packages/mail`](packages/mail) | `@free-lzj/dsh-mail` (mail panel, the mail I/O service, and rule-based triage) |
 | [`packages/worktree`](packages/worktree) | `@free-lzj/dsh-worktree` (worktree manager: settings, per-repository groups, create, enter, remove) |
@@ -137,12 +143,12 @@ A pnpm monorepo: one directory under `packages/*` is one package.
 pnpm install
 pnpm run typecheck   # every package, both halves
 pnpm run build       # tsc for types, tsdown for lib/index.js (Node half) and lib/client.js (browser half)
-pnpm run test        # vitest: 158 spec files / 1850 tests (one skipped on Windows)
+pnpm run test        # vitest: 179 spec files / 2067 tests (two skipped on Windows)
 ```
 
-Build before testing: the artifacts have contract specs of their own (registration id, the `dsh.client` declaration, `exports["./client"]`, that nothing in the browser entry takes a value from the Host half, and that `workbench`'s contract artifact stays an inlinable plain module), and one of them reports as skipped without `lib/`.
+Build before testing: the artifacts have contract specs of their own (registration id, the `dsh.client` declaration, `exports["./client"]`, that nothing in the browser entry takes a value from the Host half, and that the standalone contract package stays a zero-runtime-import module), and one of them reports as skipped without `lib/`.
 
-**Build order matters between packages**: `workbench`'s contract artifact is generated by its build, and `mail` inlines it. `pnpm run build` runs packages in dependency order, so a full build is right; a single-package build of mail after changing workbench's contract needs workbench built first.
+**Build order matters between packages**: `workbench`, `mail` and `backlog` list `@free-lzj/dsh-workbench-contract` as a normal workspace dependency, so `pnpm run build` builds the contract package before its consumers through pnpm's dependency topology. No two-phase script or CI pre-build step is needed.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on `windows-latest`: the adapter specs assert Windows drive-letter path handling (`C:`, `D:` fixtures for Codex and Claude Code homes), which Linux reads as relative paths.
 

@@ -2,7 +2,7 @@
 
 # free-dsh-plugins
 
-**一组 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）插件：每个包都是一个「Host + 浏览器」双面包，装一个包、声明一行，就给 dsh 添一块功能。**
+**一组 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）插件与配套库：插件包是「Host + 浏览器」双面包，装一个包、声明一行，就给 dsh 添一块功能。**
 
 [![CI](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/Free-LZJ/free-dsh-plugins/actions/workflows/ci.yml)
 [![npm: agent-import](https://img.shields.io/npm/v/@free-lzj/dsh-agent-import.svg?label=agent-import)](https://www.npmjs.com/package/@free-lzj/dsh-agent-import)
@@ -22,7 +22,9 @@
 |---|---|---|
 | [`@free-lzj/dsh-agent-import`](packages/agent-import/README.md) | `0.3.4` | 把 Codex / Claude Code 已经声明好的 MCP 服务器挂进 dsh，并把各 Agent 工具的技能以**符号链接**导入 dsh 自己的技能目录统一管理；同一个包在设置页里带一页「代理配置导入」 |
 | [`@free-lzj/dsh-workbench`](packages/workbench/README.md) | `0.4.0` | **工作台**：dsh 的首页。第一块是**注意力队列**——「现在需要我决定什么」，每条都带按钮与状态（执行 / 忽略 / 稍后），下面才是**接入它面板契约**的插件列表；再下面是**正在跑的会话**（它现在在替你干什么）。同时是**通知与条目出口**：`ctx.workbench.notify()` 是纯通知，`ctx.workbench.raise()` 是**能被处理的条目**（插件按 `kind` 注册动作处理器，点击被路由回去）。送达渠道**可替换、可多选**（桌面通知 / 应用内 / 提示音）。它还是**规则引擎的宿主**：规则文件、命中记录与撤销归它持有，连接器只把事件喂进来、把认识的条件与动作注册进来。界面完全用 DSH 的设计系统（`ui-primitives` 控件 + `--dsw-*` token），不另起一套。另给会话里的 agent 五个工具：`workbench_notify` 主动通知你、`open_session` 在指定目录建工作区并开会话、`session_list` 查有没有人已经在做同一件事、`session_interject` 往正在跑的会话里插话、`session_relay` 把会话的结论转述给另一条链。包内还**内置**了 DSH 宿主动作连接器（`dsh`：会话 / 投递 / 通知 / 脚本 / MCP / HTTP / 大模型，外加向会话插话 `session.interject`、会话间转述 `session.relay`、等会话干完 `session.wait`）、这些动作的等待探针，以及一页**只读的能力总览**（这个部署有哪些工具、宿主服务与自定义能力）|
-| [`@free-lzj/dsh-decision`](packages/decision/README.md) | `0.2.2` | **库，不是插件**（不能 `dsh plugin add`）：来源无关的决策内核——`DecisionEngine` 持有规则文件、条件/动作注册表、命中记录与撤销窗口；连接器依赖它，工作台持有它的实例。
+| [`@free-lzj/dsh-workbench-contract`](packages/workbench-contract/README.md) | `0.1.0` | **库，不是插件**（不能 `dsh plugin add`）：工作台与接入面板共享的浏览器契约——`WorkbenchPanelDescriptor`、`TaskJump`、`useWorkbenchPanel` 与 `workbenchService`。只有类型、常量与纯 helper，构建产物没有运行时 import，也没有 Loader 行 |
+| [`@free-lzj/dsh-host-http`](packages/host-http/README.md) | `0.1.0` | **库，不是插件**（不能 `dsh plugin add`）：各插件 Host 路由共享的 HTTP 边界——same-origin 判断、mutation header + JSON content-type 检查、有上限的 JSON body 读取与 JSON 响应。只提供 Host 能力，没有浏览器半边、没有 Loader 行；各包继续拥有自己的 header、上限与错误文案 |
+| [`@free-lzj/dsh-decision`](packages/decision/README.md) | `0.2.2` | **库，不是插件**（不能 `dsh plugin add`）：来源无关的工作流决策内核——`TaskEngine` 执行流程图、维护任务仓与延迟动作，并通过连接器契约接入条件、动作、触发器与试跑。
 | [`@free-lzj/dsh-mail`](packages/mail/README.md) | `0.5.0` | 邮箱面板：读 / 搜 / 标已读 / 星标 / 移动 / 删除（**不发信**）；同时是**邮件 I/O 提供方**（`ctx.mail`）。再带一套**规则分诊**：把新邮件按邮件头 / 正则 / 附件 / 模型判断分流到已读、移动、开会话、脚本、MCP、HTTP，带**命中记录与撤销**——规则状态与界面在工作台，它作为连接器注册自己的条件与动作。装了工作台时它列在工作台里，不再单独占侧边栏 |
 | [`@free-lzj/dsh-worktree`](packages/worktree/README.md) | `0.5.1` | **工作树管理页**：按**仓库**分组列出全部工作树，可配置检出目录（默认 `<仓库>/.agents/worktrees`）、可开关「创建前拉取上游更新」；会话标题栏与空会话首屏各有一个入口，直接在新检出里开会话，也能进入 / 删除已有检出（**任何** Git 已注册的检出都能删，不只是本插件建的那几个）。原检出不动；布局与官方实验 bundle「Git 工作树」一致 |
 | [`@free-lzj/dsh-browser-use`](packages/browser-use/README.md) | `0.1.3` | 用 `@` 提一个**你自己浏览器里已经开着的标签页**，然后让 agent 读它、点它、填它、上传下载、看控制台与网络——不是新开干净窗口，BrowserSkill 的扩展带着你已有的登录态。插件里嵌了整套 BrowserSkill 工具（`bsk_session` / `bsk_page` / `bsk_inspect` / `bsk_interact` / `bsk_tabs` / `bsk_assist`，以 `mcp__browser-skill__*` 暴露）和一个 `browser-use` 技能，装它就不必再装 `browser-skill` 技能；「加一类可 @ 的东西」在 Host 侧只是再写一个 provider
@@ -33,11 +35,11 @@
 
 ## 可拔插的插件：靠契约，不靠硬依赖
 
-`workbench` 定义接口，其他包接入接口，谁都不是谁的硬依赖。
+`workbench-contract` 定义浏览器接口，`workbench` 提供实现，其他包接入接口；谁都不是谁的硬依赖。
 
 | 接口 | 消费方怎么用 | 没有工作台时 |
 |---|---|---|
-| **面板契约** | 浏览器半边 import `@free-lzj/dsh-workbench/contract` 的 `useWorkbenchPanel` | 面板保留自己的侧边栏图标与 `main` 键，和以前完全一样 |
+| **面板契约** | 浏览器半边从 `@free-lzj/dsh-workbench-contract` import `useWorkbenchPanel` | 面板保留自己的侧边栏图标与 `main` 键，和以前完全一样 |
 | **通知契约** | Host 半边调用 `ctx.workbench?.notify({ title, body, tone, source })` | 调用变成空操作（`?.`），插件照常工作 |
 | **渠道注册表** | 本包把每个送达方式注册成一个策略（`id` / `plan` / `deliver`），配置决定启用哪些 | 不适用（包内扩展点） |
 
@@ -45,7 +47,7 @@
 
 这种「先定义接口、再提供多个实现、最后配置多选」的写法已固化为仓库约束：[`rules/design-patterns.md`](rules/design-patterns.md)——契约、实现、注册表、配置四层分开，并给出了可机械判断的检查项。
 
-## 每个包都是双面包
+## 插件包是双面包
 
 同一个包的两半出自**同一次构建**，由包自己的 `dsh.client` 声明挂在**同一条 Loader 行**上：
 
@@ -127,9 +129,13 @@ dsh plugin --profile web add @free-lzj/dsh-agent-import
 
 pnpm monorepo，`packages/*` 一个目录就是一个包：
 
+当前架构与优化记录：[架构说明](docs/architecture.md) · [优化成果报告](docs/optimization-report.md)。架构图的可编辑源文件在 `docs/images/src/`，PNG 在 `docs/images/`。
+
 | 目录 | 包 |
 |---|---|
 | [`packages/agent-import`](packages/agent-import) | `@free-lzj/dsh-agent-import`（MCP 服务器 + 技能导入） |
+| [`packages/workbench-contract`](packages/workbench-contract) | `@free-lzj/dsh-workbench-contract`（面板契约库：类型、常量与纯 helper） |
+| [`packages/host-http`](packages/host-http) | `@free-lzj/dsh-host-http`（Host 路由共享 HTTP 边界库） |
 | [`packages/workbench`](packages/workbench) | `@free-lzj/dsh-workbench`（工作台首页 + 通知出口） |
 | [`packages/mail`](packages/mail) | `@free-lzj/dsh-mail`（邮箱面板 + 邮件 I/O 服务 + 规则分诊） |
 | [`packages/browser-use`](packages/browser-use) | `@free-lzj/dsh-browser-use`（`@` 提及已打开的标签页 + 内嵌 BrowserSkill 全套 MCP 工具与技能） |
@@ -141,12 +147,12 @@ pnpm monorepo，`packages/*` 一个目录就是一个包：
 pnpm install
 pnpm run typecheck   # 每个包，两个半边一起
 pnpm run build       # tsc 出类型 + tsdown 出 lib/index.js（Node 半边）、lib/client.js（浏览器半边）
-pnpm run test        # vitest：158 个 spec 文件 / 1850 个测试（含 1 个 Windows 跳过项）
+pnpm run test        # vitest：179 个 spec 文件 / 2067 个测试（含 2 个 Windows 跳过项）
 ```
 
-先 `build` 再 `test`：产物本身有契约测试（注册 id、`dsh.client` 声明、`exports["./client"]`、浏览器入口没有向 Host 半边取值，以及 `workbench` 的契约产物仍是可被内联的普通模块），没有 `lib/` 时其中一条会显示为 skipped。
+先 `build` 再 `test`：产物本身有契约测试（注册 id、`dsh.client` 声明、`exports["./client"]`、浏览器入口没有向 Host 半边取值，以及独立契约包的产物仍是零运行时 import 的普通模块），没有 `lib/` 时其中一条会显示为 skipped。
 
-**包之间有构建顺序**：`workbench` 的契约产物由它的构建生成，`mail` 把它内联进自己的浏览器半边。`pnpm run build` 按依赖顺序跑，整仓构建没问题；单独重建 mail 而刚改过 workbench 的契约时，要先把 workbench 建出来。
+**包之间有构建顺序**：`workbench`、`mail`、`backlog` 都把 `@free-lzj/dsh-workbench-contract` 写成普通 workspace 依赖，`pnpm run build` 由 pnpm 按依赖拓扑先建契约包，再建消费方；不再需要两阶段脚本或 CI 预构建。
 
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在 `windows-latest` 上跑：adapter 的 spec 断言 Windows 盘符路径（Codex / Claude Code 主目录用 `C:`、`D:` 夹具），在 Linux 上这些夹具会被当成相对路径。
 
