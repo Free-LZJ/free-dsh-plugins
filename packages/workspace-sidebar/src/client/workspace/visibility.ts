@@ -1,13 +1,13 @@
 /**
- * Visibility filter: the slices of the sidebar the workbench and dsh-sidenote
- * asked this plugin to keep out of the list.
+ * Visibility filter for the slices the workbench and dsh-sidenote ask this
+ * browser to keep out of the list.
  *
- * The fork renders the list itself, so it also has to apply the two hidden
- * sets the shipped component was rewritten to hide: the workbench marks
- * dispatched sessions and their workspaces, and dsh-sidenote records its side
- * chats in localStorage. Both arrive as one {@link HiddenSnapshot}.
+ * This browser renders the list itself, so it applies both hidden sets: the
+ * workbench marks dispatched sessions and their workspaces, and dsh-sidenote
+ * records its side chats in localStorage. Both arrive as one
+ * {@link HiddenSnapshot}.
  *
- * @module @free-lzj/dsh-workspace-sidebar/client/official/visibility
+ * @module @free-lzj/dsh-workspace-sidebar/client/workspace/visibility
  */
 
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -62,8 +62,8 @@ export function visibleSessionList(
 }
 
 /**
- * How the sidebar treats dsh-sidenote's side chats: hidden like the shipped
- * browser, shown like any other Session, or shown alone.
+ * How the sidebar treats dsh-sidenote's side chats: hidden by default, shown
+ * like any other Session, or shown alone.
  */
 export type SideChatFilter = 'hide' | 'show' | 'only'
 

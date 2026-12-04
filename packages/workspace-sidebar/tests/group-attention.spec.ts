@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deriveGroups } from '../src/client/official/tree.ts'
+import { deriveGroups } from '../src/client/workspace/tree.ts'
 import type { ReadState } from '../src/client/read-state.ts'
 
 /**

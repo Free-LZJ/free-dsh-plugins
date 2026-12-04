@@ -1,12 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createWorkspaceViewStore } from '../src/client/official/stores.ts'
+import { createWorkspaceViewStore } from '../src/client/workspace/stores.ts'
 
 /**
- * The view store is a fork of the official one with two deliberate changes:
+ * This package's view store has two deliberate behaviors:
  * a manual order survives a round trip through 'updated', and dragging while
  * 'updated' is selected seeds — but never overwrites — saved manual accounts.
- * These specs pin both behaviours so a future sync with the official store
- * cannot silently restore the overwrite.
+ * These specs pin both behaviors so a refactor cannot restore the overwrite.
  */
 let serial = 0
 /** Backing map of the localStorage stub; scoped store keys land here too. */

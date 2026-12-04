@@ -28,10 +28,10 @@ export const WORKBENCH_EVENTS_PATH = '/dsh-workbench/events'
 /**
  * Slot priority this replacement registers with.
  *
- * `ui-slots` treats priority as a shadowing rank: the lowest non-negative rank
- * renders, and a lower rank shadows a higher one without throwing. The shipped
- * `sidebar.workspaces` registers at the default `0`, so `-1` wins while this
- * plugin is mounted and the shipped component returns the moment it is unmounted.
+ * `ui-slots` treats priority as a shadowing rank: the lowest rank renders, and a
+ * lower rank shadows a higher one without throwing. DSH's `sidebar.workspaces`
+ * registers at the default `0`, so `-1` wins while this plugin is mounted and
+ * DSH's component returns the moment it is unmounted.
  */
 export const SIDEBAR_PRIORITY = -1
 

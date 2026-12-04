@@ -17,9 +17,9 @@ import type { ReadState } from '../read-state.ts'
 
 /**
  * Session identity as the session-controller contract spells it. Taking it from
- * the list snapshot (rather than the `dsh-session` package) keeps this fork on
- * the same branded type as the slot props it receives, which resolve through a
- * different copy of that package in some installations.
+ * the list snapshot keeps this browser on the same branded type as the slot
+ * props it receives, even when an installation resolves multiple copies of the
+ * session package.
  */
 export type SessionId = SessionListState['ids'][number]
 

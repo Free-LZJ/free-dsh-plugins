@@ -1,10 +1,10 @@
 /**
  * The sidebar replacement — Host half.
  *
- * The work happens in the browser half: the shipped `sidebar.workspaces` cell is
- * shadowed by a component that can filter its own data, which is the only way a
- * plugin can keep sessions out of the list (the shipped browser receives its
- * sessions through renderer-global hooks, so it cannot be wrapped).
+ * The work happens in the browser half: this package's browser implementation
+ * shadows the `sidebar.workspaces` cell with a component that can filter its own
+ * data. DSH's built-in browser receives sessions through renderer-global hooks,
+ * so it cannot be wrapped by another plugin.
  *
  * This half exists for two reasons, both about being a well-behaved bundle:
  *

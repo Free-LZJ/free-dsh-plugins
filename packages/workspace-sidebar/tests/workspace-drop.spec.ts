@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planWorkspaceDrop } from '../src/client/official/tree.ts'
+import { planWorkspaceDrop } from '../src/client/workspace/tree.ts'
 
 /**
  * Every Workspace level renders in Host order, so a drag resolves to a plain

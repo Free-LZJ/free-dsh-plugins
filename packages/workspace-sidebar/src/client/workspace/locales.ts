@@ -1,18 +1,16 @@
 /**
- * Sidebar browser copy, in the two locales the shell ships.
+ * Sidebar browser copy, in the two locales the shell supports.
  *
- * `officialZh` / `officialEn` are the shipped ui-workspace dictionaries
- * (DeepSeek Harness 0.2.2-rc.5), copied verbatim: the forked browser renders
- * the same rows, so its copy keys are the shipped ones. `enhancedZh` /
- * `enhancedEn` hold this plugin's own additions (workbench-hidden sessions,
- * side chats, session status tabs); `zh` / `en` merge the two, with the
- * additions winning on a shared key.
+ * `baseZh` / `baseEn` hold the row and dialog copy required by this browser's
+ * DSH-facing slots. `pluginZh` / `pluginEn` hold this package's additions
+ * (workbench-hidden sessions, side chats, session status tabs); `zh` / `en`
+ * merge the two, with the additions winning on a shared key.
  *
- * @module @free-lzj/dsh-workspace-sidebar/client/official/locales
+ * @module @free-lzj/dsh-workspace-sidebar/client/workspace/locales
  */
 
-/** Shipped ui-workspace Chinese copy (0.2.2-rc.5). */
-const officialZh = {
+/** Base sidebar Chinese copy. */
+const baseZh = {
   'defaultWorkspace.failed': '无法创建默认工作区，请通过“选择工作区”选择文件夹',
   'draft.workspaceRequired': '请先选择工作区',
   'draft.initializationFailed': '暂时无法填入草稿，请稍后重试',
@@ -134,8 +132,8 @@ const officialZh = {
   'time.ago': '{t}前',
 } as const
 
-/** Shipped ui-workspace English copy (0.2.2-rc.5). */
-const officialEn: Record<keyof typeof officialZh, string> = {
+/** Base sidebar English copy. */
+const baseEn: Record<keyof typeof baseZh, string> = {
   'defaultWorkspace.failed': 'Unable to create default workspace. Use Choose workspace to select a folder.',
   'draft.workspaceRequired': 'Choose a workspace first.',
   'draft.initializationFailed': 'Could not fill the draft. Please try again shortly.',
@@ -420,10 +418,10 @@ const enhancedEn: Record<keyof typeof enhancedZh, string> = {
 }
 
 /** Chinese copy: the browsing region's primary language. */
-export const zh = { ...officialZh, ...enhancedZh } as const
+export const zh = { ...baseZh, ...enhancedZh } as const
 
 /** English copy mirroring {@link zh}. */
-export const en: Record<keyof typeof zh, string> = { ...officialEn, ...enhancedEn }
+export const en: Record<keyof typeof zh, string> = { ...baseEn, ...enhancedEn }
 
 /** Dictionary key union of this namespace. */
 export type SidebarKey = keyof typeof zh

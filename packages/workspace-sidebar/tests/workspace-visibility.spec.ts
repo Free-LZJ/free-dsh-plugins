@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   filterSideChatList, filterSideChatWorkspaces, sideChatView,
   visibleSessionList, visibleWorkspaces,
-} from '../src/client/official/visibility.ts'
+} from '../src/client/workspace/visibility.ts'
 import type { HiddenSnapshot } from '../src/client/visibility.ts'
 
 const nothingHidden: HiddenSnapshot = { sessions: new Set(), workspaces: new Set() }

@@ -1,16 +1,10 @@
 /**
- * The pure helpers the forked ui-workspace sources import from sibling
- * packages, inlined here so this bundle depends on nothing outside the
- * shell's module table (the two upstream packages are browser-safe folds, not
- * services, so inlining them changes no behavior).
+ * Pure helpers owned by this package.
  *
- * Sources: `@deepseek-ai/dsh-util-values` (assertNever),
- * `@deepseek-ai/dsh-util-workspace-path` (workspaceTitleOf,
- * abbreviateHomePath), `@deepseek-ai/dsh-api-workspace-controller/default-workspace`
- * (DEFAULT_WORKSPACE_DIRECTORY, workspaceDisplayTitle) — all from DeepSeek
- * Harness 0.2.2-rc.5.
+ * They provide the closed-union assertion and Workspace path/title projections
+ * the browser needs without importing Host-oriented workspace packages.
  *
- * @module @free-lzj/dsh-workspace-sidebar/client/official/util
+ * @module @free-lzj/dsh-workspace-sidebar/client/workspace/util
  */
 
 /** Closed-union backstop: unreachable for a well-typed value. */
@@ -57,7 +51,7 @@ function isWindowsStylePath(value: string): boolean {
  * Abbreviate a POSIX home directory for display.
  * @param path - absolute or already-short display path.
  * @param home - Host account home; absent skips abbreviation.
- * @returns `~` or `~/…` for the POSIX home and its descendants, otherwise the path.
+ * @returns `~` or `~/...` for the POSIX home and its descendants, otherwise the path.
  */
 export function abbreviateHomePath(path: string, home?: string): string {
   if (home === undefined || home === '') return path

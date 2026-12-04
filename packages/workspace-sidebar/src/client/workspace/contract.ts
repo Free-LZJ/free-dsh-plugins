@@ -1,34 +1,28 @@
 /**
- * The slice of the shipped ui-workspace contract this fork needs: the browser
- * props (shell owner share + viewing store + injected actions + locale seat)
- * and the owner shares of the seats it declares.
+ * The DSH workspace-browser API this package consumes, plus the narrow owner
+ * shares and plugin-only hooks its own browser renders.
  *
- * Kept narrow on purpose: the row action entries, the Session menu, the toast
- * overlay and the shortcut registrations stay with the shipped plugin, which
- * keeps running at slot priority 0 underneath this entry. Only the
- * `sidebar.workspaces` component itself is forked.
+ * DSH still owns the row actions, Session menu, toast overlay, shortcuts, and
+ * their request state. This package owns only the `sidebar.workspaces` component
+ * and binds its additions through the injected hooks below.
  *
- * @module @free-lzj/dsh-workspace-sidebar/client/official/contract
+ * @module @free-lzj/dsh-workspace-sidebar/client/workspace/contract
  */
 
-import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {
   HostObservable, PropsHooks, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: pull the shell owner share (wide / expandSidebar / section scroller).
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-// Type-only: load the shipped slot declarations (the 'sidebar.workspaces' family
-// and the factory seats the browser renders). Without this import the slot and
+// Type-only: load DSH's slot declarations (the 'sidebar.workspaces' family and
+// the factory seats the browser renders). Without this import the slot and
 // factory maps stay empty and every slot id degrades to `never`.
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import type { WorkspaceBrowserInjected as ShippedBrowserInjected } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { WorkspaceBrowserInjected as DshWorkspaceBrowserInjected } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
-import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { HiddenSnapshot } from '../visibility.ts'
 import type { SessionId } from './tree.ts'
-import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { createWorkspaceViewStore } from './stores.ts'
 
 /** One request for the Workspace rename or delete dialog. */
@@ -80,8 +74,8 @@ export interface SessionRowTrailingOwnerProps {
 /**
  * Transient opening requests the browser consumes: the search focus request,
  * the add-workspace popover, the directory-flow busy flag and the rename
- * request. The shipped plugin owns this state and its shortcut registrations;
- * the fork reads the same source through the shipped entry's injected hooks.
+ * request. DSH owns this state and its shortcut registrations; this browser
+ * reads the same source through DSH's injected hooks.
  */
 export interface WorkspaceShortcutState {
   readonly searchRequest: number
@@ -98,18 +92,11 @@ export type WorkspaceViewStoreHandle = ReturnType<typeof createWorkspaceViewStor
  * Data reads use the global framework hooks; these are the Host actions the
  * browsing region drives.
  */
-export type WorkspaceBrowserInjected = {
-  /** Dismiss the settled Workspace dialog. */
-  settleWorkspaceAction: () => void
-  hooks: {
-    /** True while this surface's directory-flow hole is occupied. */
-    directoryFlow: HostObservable<boolean>
+type DshBrowserHooks = Omit<DshWorkspaceBrowserInjected['hooks'], 'workspaceActionRequest'>
+
+export type WorkspaceBrowserInjected = Omit<DshWorkspaceBrowserInjected, 'hooks'> & {
+  hooks: DshBrowserHooks & {
     workspaceActionRequest: HostObservable<WorkspaceActionRequest | null>
-    contextMenuTarget: HostObservable<ContextMenuTarget | null>
-    /** Fixed Host facts, reached through a hook rather than injected as values. */
-    hostInfo: HostObservable<RemoteHostFacts>
-    workspaceShortcuts: HostObservable<WorkspaceShortcutState>
-    shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
     /**
      * Sessions and Workspaces the workbench asked the sidebar to keep out of
      * the list.
@@ -120,39 +107,6 @@ export type WorkspaceBrowserInjected = {
     /** Whether dsh-sidenote's client half is loaded (it publishes no service to ask). */
     hasSideChats: HostObservable<boolean>
   }
-  /** Request the browser search and focus its input. */
-  requestSearch: () => void
-  /** Request the existing directory picker. */
-  requestAddWorkspace: () => void
-  /** Consume the directory-picker opening request. */
-  closeAddWorkspace: () => void
-  /** Publish directory interaction occupancy for command availability. */
-  setDirectoryBusy: (busy: boolean) => void
-  /** Create a fresh Session, or preserve a reusable blank with explicit draft options. */
-  startSession: ShippedBrowserInjected['startSession']
-  /** Open a real Session. */
-  open: (sessionId: SessionId) => void
-  /** Search current visible conversation messages. */
-  searchSessions: (
-    query: string,
-    signal: AbortSignal,
-  ) => Promise<{ items: readonly SessionSearchResultItem[]; hasMore: boolean }>
-  /** Maximum number of merged rows rendered for one search. */
-  searchResultLimit: number
-  /** Open the Session rename dialog (a row title double-click). */
-  requestSessionRename: (sessionId: SessionId, currentTitle: string) => void
-  /** Tell the user an archived row cannot be opened (a click on it). */
-  notifyArchivedNotOpenable: () => void
-  /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
-  renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>
-  /** Delete only a Host Workspace registration; directory and Session logs remain. */
-  deleteWorkspace: (workspaceId: WorkspaceId) => Promise<void>
-  /** Reorder a Workspace in the durable registry display order. Omitted anchor appends. */
-  insertWorkspaceBefore: (workspaceId: WorkspaceId, beforeWorkspaceId?: WorkspaceId) => Promise<void>
-  /** Remove a Session from the registry-global archived set. */
-  unarchiveSession: (sessionId: SessionId) => Promise<void>
-  /** Adopt a picked host directory as a real Workspace before targeting a Session. */
-  createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
 }
 
 /** Full browser props: shell owner share + viewing store + injected actions + the locale seat. */

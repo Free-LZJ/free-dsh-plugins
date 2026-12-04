@@ -1,8 +1,8 @@
 /**
  * Side chats: conversations dsh-sidenote forked out of a main session.
  *
- * The shipped sidebar never lists them because dsh-sidenote rewrites the
- * shipped `sidebar.workspaces` component and filters its `useSessions` input.
+ * DSH's sidebar never lists them because dsh-sidenote rewrites the built-in
+ * `sidebar.workspaces` component and filters its `useSessions` input.
  * This plugin renders its own component at a shadowing priority, so that
  * rewrite lands on a component nobody renders while we read the raw list — the
  * side chats show up again.

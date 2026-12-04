@@ -1037,7 +1037,7 @@ export function WorkspaceBrowser({
   // Ordering remains live while the rail or search replaces the list body.
   const hiddenSets = useHiddenSets(hidden => hidden)
   // Side chats are a separate, user-owned switch: the workbench's exclusions are
-  // unconditional, these are 'hide' (shipped behaviour) | 'show' | 'only'.
+  // unconditional, these are 'hide' (the default) | 'show' | 'only'.
   const sideChatIds = useSideChats(ids => ids)
   const sideChatsAvailable = useHasSideChats(present => present)
   // 侧边对话三档；早于开关写下的快照没有这个字段，读作「不显示」（官方默认）。
@@ -1048,9 +1048,8 @@ export function WorkspaceBrowser({
   )
   const rawList = useSessions(state => state)
   const rawWorkspaces = useWorkspaces(state => state.items)
-  // The workbench hides dispatched Sessions and their Workspaces. The shipped
-  // component was rewritten to apply that, and this fork builds the list
-  // itself, so it applies it here instead.
+  // The workbench hides dispatched Sessions and their Workspaces. This browser
+  // builds the list itself, so it owns applying that filter here.
   // The Session list arrives after the first paint and the Host grows it in
   // place, so the memo also watches the length: a filter evaluated against the
   // empty first list must run again once the Sessions are there.

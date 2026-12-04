@@ -1,9 +1,9 @@
 /**
- * The sidebar's dictionary: this plugin's copy plus the shipped ui-workspace
- * keys the forked browser renders (one namespace, so the locale seat of the
- * replaced slot resolves every `t()` call the fork makes).
+ * The sidebar's dictionary: this plugin's copy plus the DSH ui-workspace keys
+ * the browser renders. One namespace owns the locale seat, so every `t()` call
+ * resolves from this package.
  *
  * @module @free-lzj/dsh-workspace-sidebar/client/locales
  */
 
-export { en, zh, type SidebarKey } from './official/locales.ts'
+export { en, zh, type SidebarKey } from './workspace/locales.ts'

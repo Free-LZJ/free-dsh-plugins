@@ -91,30 +91,27 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
   return defineStore({
     init: (): WorkspaceViewState => ({
       groupBy: 'workspace',
-      // Manual order is this plugin's default: the takeover exists so a drag
-      // sticks, and the official 0.2.2 build ships 'updated' as its default.
+      // Manual order is this browser's default because the takeover exists so
+      // an explicit drag sticks across reloads.
       orderBy: 'manual',
       groupExpansion: {},
       sessionOrderByAccount: {},
       archivedFilter: 'default',
       statusTab: 'all',
-      // The shipped browser never lists side chats; keep that as the default and
-      // let the presentation menu reveal them.
+      // Side chats stay hidden by default; the presentation menu can reveal
+      // them without changing the stored source.
       sideChat: 'hide',
     }),
-    // Private key: the official plugin still runs (its entry stays registered at
-    // priority 0 and only the component is shadowed), so sharing
-    // 'dsh.workspace.view.v5' would make the two plugins overwrite each other.
+    // Private key: DSH's entry stays registered at priority 0 even though this
+    // component shadows it, so a shared storage key would make both writers
+    // overwrite each other.
     persist: 'dsh.workspace-sidebar.view.v2',
     actions: {
       setGroupBy: (d, mode: SessionGroupBy) => { d.groupBy = mode },
       setOrderBy: (d, mode: SessionOrderBy, initialOrders) => {
         if (mode === d.orderBy) return
-        // Enhancement over the official store: the saved manual order survives a
-        // round trip through 'updated'. The official implementation drops the
-        // account on the way out and reseeds it from the recency view on the way
-        // back, which silently overwrites positions the user dragged. Seed only
-        // when nothing was ever dragged in this browser.
+        // A saved manual order survives a round trip through 'updated'. Seed
+        // only when nothing was ever dragged in this browser.
         if (mode === 'manual' && Object.keys(d.sessionOrderByAccount).length === 0) {
           d.sessionOrderByAccount = copySessionOrders(initialOrders)
         }
