@@ -51,6 +51,7 @@ import {
 import { filterByStatus, STATUS_TABS, type StatusTab } from '../row-status.ts'
 import type { SidebarKey } from '../locales.ts'
 import { WorkspacePickFlow } from './WorkspacePickFlow.tsx'
+import { autoUnarchive, openArchived } from './open-archived.ts'
 import css from './WorkspaceBrowser.module.css.ts'
 
 /**
@@ -1094,17 +1095,19 @@ export function WorkspaceBrowser({
   readSnapshot.current ??= readStoredRead()
   const [read, setRead] = useState<ReadState>(readSnapshot.current.state)
   const readWritable = readSnapshot.current.writable
-  // Archived sessions are not openable: the row stays visible under the
-  // filter but a click explains instead of navigating.
-  const guardedOpen = (sessionId: SessionId): void => {
-    if (archivedSessionIds.includes(sessionId)) {
-      notifyArchivedNotOpenable()
-      return
-    }
+  const openAndMarkRead = (sessionId: SessionId): void => {
     // 打开即已读：水位立刻推进，和宿主清除自己的 completionUnread 是同一刻。
     const session = list.byId[sessionId]
     if (session !== undefined) setRead(current => markSeen(current, String(sessionId), session.updatedAt ?? 0))
     open(sessionId)
+  }
+  // 打开即取消归档：归档行不再拒绝打开，点它就是「把这条会话放回来」。
+  const guardedOpen = (sessionId: SessionId): void => {
+    openArchived(sessionId, archivedSessionIds, {
+      unarchive: (id) => unarchiveSession(id),
+      open: openAndMarkRead,
+      onUnarchiveFailed: notifyArchivedNotOpenable,
+    })
   }
   const leaveArchivedOnly = (): void => { actions.setArchivedFilter('default') }
   const workspaceReady = workspacePhase === 'ready' && workspaceStreamState !== 'loading'
@@ -1113,6 +1116,19 @@ export function WorkspaceBrowser({
   const currentBlank = mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
     ? mainSessionId
     : undefined
+  // 兜底：宿主 `openSession` 不看归档集合，遗留项、工作台任务流、通知、命令都能把归档会话
+  // 选成主视图。这里盯住主视图，一落到归档会话上就把它放回来——每个入口各写一遍是同一个
+  // 规则写四份。（残余竞态：取消归档在途时别的归档变动仍可能先清掉主视图，根因在宿主
+  // `clearArchivedCurrent`，插件层只能兜到这一步。）
+  const autoUnarchiveTried = useRef(new Set<string>())
+  useEffect(() => {
+    autoUnarchive(
+      mainSessionId,
+      archivedSessionIds,
+      autoUnarchiveTried.current,
+      (id) => unarchiveSession(id),
+    )
+  }, [mainSessionId, archivedSessionIds, unarchiveSession])
   const ungroupedMemberIds = useMemo(() => {
     const accounted = new Set(workspaces.flatMap(workspace => workspace.sessionIds))
     return list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id))
@@ -1298,14 +1314,16 @@ export function WorkspaceBrowser({
   const workspaceActionRequest = useWorkspaceActionRequest(value => value)
 
   const openSearchResult = (sessionId: SessionId): void => {
-    if (archivedSessionIds.includes(sessionId)) {
-      notifyArchivedNotOpenable()
-      return
-    }
-    setRevealSessionId(sessionId)
-    setQuery('')
-    changeSearchExpanded(false)
-    open(sessionId)
+    openArchived(sessionId, archivedSessionIds, {
+      unarchive: (archivedId) => unarchiveSession(archivedId),
+      open: (id) => {
+        setRevealSessionId(id)
+        setQuery('')
+        changeSearchExpanded(false)
+        open(id)
+      },
+      onUnarchiveFailed: notifyArchivedNotOpenable,
+    })
   }
   const acknowledgeSessionReveal = (sessionId: SessionId): void => {
     setRevealSessionId(current => current === sessionId ? undefined : current)
