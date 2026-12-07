@@ -21,7 +21,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { BACKLOG_KINDS, type BacklogItem, type BacklogKind, type BacklogSessionInfo, type BacklogStatus } from '../protocol.ts'
 import { BacklogSource, type BacklogCommand } from './source.ts'
-import { canOpenSession, openSession } from './navigation.ts'
+import { canOpenSession, canStartSession, openSession, startSession } from './navigation.ts'
 import { CLS } from './styles.ts'
 import type { BacklogLocaleKey } from './locales.ts'
 import {
@@ -76,6 +76,9 @@ const GROUP_LABEL: Record<BacklogGroupBy, BacklogLocaleKey> = {
 /** Which slice of the document the grid shows. */
 type Filter = 'open' | 'closed' | 'all'
 
+/** Where starting an item sends it: back to its session, or into a fresh one. */
+type DispatchMode = 'session' | 'new'
+
 /** One shared source: a view switch should not refetch what was just read. */
 let shared: BacklogSource | undefined
 
@@ -105,7 +108,9 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
   const [copied, setCopied] = useState<string | undefined>(undefined)
   const [detailId, setDetailId] = useState<string | undefined>(undefined)
   const [dispatchId, setDispatchId] = useState<string | undefined>(undefined)
+  const [dispatchMode, setDispatchMode] = useState<DispatchMode>('session')
   const [draft, setDraft] = useState('')
+  const [cwd, setCwd] = useState('')
   const [sending, setSending] = useState(false)
   const [dispatchError, setDispatchError] = useState<string | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
@@ -163,13 +168,21 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
     if (!answer.ok) setError(answer.message ?? t('openSessionFailed'))
   }, [t])
 
-  const startDispatch = useCallback((item: BacklogItem): void => {
+  // 没有归属工作区的遗留项没有别的出路：在当前工作区开一条空白会话，把这条写进输入框。
+  const createSessionOf = useCallback((item: BacklogItem): void => {
+    const answer = startSession(defaultDispatchMessage(item))
+    if (!answer.ok) setError(answer.message ?? t('createSessionFailed'))
+  }, [t])
+
+  const startDispatch = useCallback((item: BacklogItem, session: BacklogSessionInfo | undefined, mode: DispatchMode): void => {
     setDetailId(undefined)
     setDispatchId(item.id)
-    setDispatchError(undefined)
+    setDispatchMode(mode)
     setDispatchError(undefined)
     setNotice(undefined)
     setDraft(defaultDispatchMessage(item))
+    // 新会话要有地方落地：预填来源工作区，没有来源就留空等人填。
+    setCwd(mode === 'new' ? (session?.workspace?.path ?? '') : '')
   }, [])
 
   const sendDispatch = useCallback((): void => {
@@ -178,9 +191,27 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
     if (item === undefined) return
     const message = draft.trim()
     if (message === '') return
+    const target = cwd.trim()
+    if (dispatchMode === 'new' && target === '') {
+      setDispatchError(t('cwdRequired'))
+      return
+    }
     void (async () => {
       setSending(true)
       setDispatchError(undefined)
+      if (dispatchMode === 'new') {
+        const answer = await source.start(item.id, message, target)
+        setSending(false)
+        if (answer.error !== undefined) {
+          setDispatchError(answer.error)
+          return
+        }
+        setDispatchId(undefined)
+        setNotice(t('startSent'))
+        // 新会话已经存在：把读者直接送进去，否则他刚建的会话在列表里不好找。
+        if (answer.sessionId !== undefined && canOpenSession()) openSession(answer.sessionId)
+        return
+      }
       const failure = await source.dispatch(item.id, message)
       setSending(false)
       if (failure !== undefined) {
@@ -190,7 +221,7 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
       setDispatchId(undefined)
       setNotice(t('dispatchSent'))
     })()
-  }, [dispatchId, draft, sending, source, t])
+  }, [cwd, dispatchId, dispatchMode, draft, sending, source, t])
 
   const items = state.document.items
   itemsRef.current = items
@@ -330,7 +361,8 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
                 onOpenDetail={() => { setDetailId(item.id) }}
                 onRun={run}
                 onOpenSession={openSessionOf}
-                onDispatch={startDispatch}
+                onDispatch={(mode) => { startDispatch(item, sessionOf(item, state.sessions), mode) }}
+                onCreateSession={() => { createSessionOf(item) }}
               />
             ))}
           </ul>
@@ -347,7 +379,8 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
           onCopy={copy}
           onClose={() => { setDetailId(undefined) }}
           onOpenSession={openSessionOf}
-          onDispatch={startDispatch}
+          onDispatch={(mode) => { startDispatch(detail, sessionOf(detail, state.sessions), mode) }}
+          onCreateSession={() => { createSessionOf(detail) }}
         />
       )}
 
@@ -355,28 +388,44 @@ export function BacklogPanel({ t }: BacklogPanelProps): ReactNode {
         <Modal
           open
           onClose={() => { if (!sending) setDispatchId(undefined) }}
-          title={t('dispatchTitle')}
+          title={dispatchMode === 'new' ? t('startNewTitle') : t('dispatchTitle')}
           closeLabel={t('dispatchCancel')}
           footer={(
             <>
               <Button variant="outline" disabled={sending} onClick={() => { setDispatchId(undefined) }}>
                 {t('dispatchCancel')}
               </Button>
-              <Button variant="primary" disabled={sending || draft.trim() === ''} onClick={sendDispatch}>
-                {t('dispatchSend')}
+              <Button
+                variant="primary"
+                disabled={sending || draft.trim() === '' || (dispatchMode === 'new' && cwd.trim() === '')}
+                onClick={sendDispatch}
+              >
+                {dispatchMode === 'new' ? t('startNewSend') : t('dispatchSend')}
               </Button>
             </>
           )}
         >
           <div className={CLS.modalBody}>
-            <p className={CLS.hint}>{t('dispatchHint')}</p>
+            <p className={CLS.hint}>{dispatchMode === 'new' ? t('startNewHint') : t('dispatchHint')}</p>
             <p className={CLS.sourceNote}>{sourceText(dispatchItem, sessionOf(dispatchItem, state.sessions), t)}</p>
+            {dispatchMode === 'new' ? (
+              <input
+                className={CLS.input}
+                type="text"
+                value={cwd}
+                placeholder={t('cwdPlaceholder')}
+                aria-label={t('cwdLabel')}
+                spellCheck={false}
+                data-modal-autofocus
+                onChange={(event) => { setCwd(event.target.value) }}
+              />
+            ) : null}
             <textarea
               className={CLS.dispatchInput}
               rows={8}
               value={draft}
-              aria-label={t('dispatchTitle')}
-              data-modal-autofocus
+              aria-label={dispatchMode === 'new' ? t('startNewTitle') : t('dispatchTitle')}
+              data-modal-autofocus={dispatchMode === 'session' ? true : undefined}
               onChange={(event) => { setDraft(event.target.value) }}
             />
             {dispatchError === undefined ? null : <div className={CLS.error} role="alert">{dispatchError}</div>}
@@ -399,7 +448,8 @@ interface ItemCardProps {
   readonly onOpenDetail: () => void
   readonly onRun: (command: BacklogCommand) => Promise<void>
   readonly onOpenSession: (sessionId: string) => void
-  readonly onDispatch: (item: BacklogItem) => void
+  readonly onDispatch: (mode: DispatchMode) => void
+  readonly onCreateSession: () => void
 }
 
 /**
@@ -407,7 +457,7 @@ interface ItemCardProps {
  * @param props - the item and the actions it offers.
  * @returns the card.
  */
-function ItemCard({ item, t, session, busy, onOpenDetail, onRun, onOpenSession, onDispatch }: ItemCardProps): ReactNode {
+function ItemCard({ item, t, session, busy, onOpenDetail, onRun, onOpenSession, onDispatch, onCreateSession }: ItemCardProps): ReactNode {
   const open = item.status === 'open'
   const sessionId = item.origin?.sessionId
   return (
@@ -456,10 +506,19 @@ function ItemCard({ item, t, session, busy, onOpenDetail, onRun, onOpenSession, 
           variant="outline"
           disabled={sessionId === undefined}
           title={sessionId === undefined ? t('sourceUnknown') : undefined}
-          onClick={() => { onDispatch(item) }}
+          onClick={() => { onDispatch('session') }}
         >
           {t('dispatch')}
         </Button>
+        {open && session?.workspace === undefined ? (
+          <Button size="sm" variant="outline" disabled={busy || !canStartSession()} onClick={onCreateSession}>
+            {t('createSession')}
+          </Button>
+        ) : (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { onDispatch('new') }}>
+            {t('startNew')}
+          </Button>
+        )}
       </div>
     </li>
   )
@@ -474,7 +533,8 @@ interface DetailDialogProps {
   readonly onCopy: (text: string) => void
   readonly onClose: () => void
   readonly onOpenSession: (sessionId: string) => void
-  readonly onDispatch: (item: BacklogItem) => void
+  readonly onDispatch: (mode: DispatchMode) => void
+  readonly onCreateSession: () => void
 }
 
 /**
@@ -482,7 +542,7 @@ interface DetailDialogProps {
  * @param props - the item and what the dialog can do with it.
  * @returns the dialog.
  */
-function DetailDialog({ item, t, session, copied, onCopy, onClose, onOpenSession, onDispatch }: DetailDialogProps): ReactNode {
+function DetailDialog({ item, t, session, copied, onCopy, onClose, onOpenSession, onDispatch, onCreateSession }: DetailDialogProps): ReactNode {
   const sessionId = item.origin?.sessionId
   const workspace = session?.workspace
   const origin = item.origin === undefined
@@ -504,9 +564,18 @@ function DetailDialog({ item, t, session, copied, onCopy, onClose, onOpenSession
       footer={(
         <>
           <Button variant="outline" onClick={onClose}>{t('close')}</Button>
-          <Button variant="primary" disabled={sessionId === undefined} onClick={() => { onDispatch(item) }}>
+          <Button variant="outline" disabled={sessionId === undefined} onClick={() => { onDispatch('session') }}>
             {t('dispatch')}
           </Button>
+          {item.status === 'open' && session?.workspace === undefined ? (
+            <Button variant="primary" disabled={!canStartSession()} onClick={onCreateSession}>
+              {t('createSession')}
+            </Button>
+          ) : (
+            <Button variant="primary" onClick={() => { onDispatch('new') }}>
+              {t('startNew')}
+            </Button>
+          )}
         </>
       )}
     >

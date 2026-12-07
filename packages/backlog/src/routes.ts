@@ -11,6 +11,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   isMutationRequest as sharedMutationRequest,
@@ -26,7 +27,9 @@ import {
   ITEM_PATH,
   MAX_BODY_BYTES,
   MAX_DISPATCH_LENGTH,
+  MAX_LINE_LENGTH,
   MUTATION_HEADER,
+  START_PATH,
   STATE_PATH,
   BacklogInputError,
   type BacklogAddInput,
@@ -37,7 +40,7 @@ import {
 } from './protocol.ts'
 import { readerOrder, type BacklogHost } from './host.ts'
 import { findItem } from './store.ts'
-import { dispatchToSession, sessionInfos } from './sessions.ts'
+import { dispatchToSession, sessionInfos, startInNewSession } from './sessions.ts'
 
 export { MUTATION_HEADER, MAX_BODY_BYTES }
 export type { BodyResult } from '@free-lzj/dsh-host-http'
@@ -356,6 +359,74 @@ export function registerRoutes(ctx: Context, host: BacklogHost): void {
         }, 'dispatching a backlog item'),
       }),
       'backlog: dispatch route',
+    )
+
+    inner.effect(
+      () => inner.webServer.register({
+        kind: 'exact',
+        path: START_PATH,
+        handler: guard(async (req, res) => {
+          if (req.method !== 'POST') {
+            res.setHeader('allow', 'POST')
+            respond(res, 405, { error: 'method not allowed' })
+            return
+          }
+          if (!isMutationRequest(req)) {
+            respond(res, 403, { error: `a mutating request needs ${MUTATION_HEADER}: 1 and a JSON content type` })
+            return
+          }
+          const body = await readJsonBody(req)
+          if (!body.ok) {
+            respond(res, body.status, { error: body.error })
+            return
+          }
+          const payload = (body.value ?? {}) as Record<string, unknown>
+          const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+          const message = typeof payload.message === 'string' ? payload.message.trim() : ''
+          const cwd = typeof payload.cwd === 'string' ? payload.cwd.trim() : ''
+          if (id === '') {
+            respond(res, 400, { error: 'start needs an id' })
+            return
+          }
+          if (message === '') {
+            respond(res, 400, { error: 'start needs a non-empty message' })
+            return
+          }
+          if (message.length > MAX_DISPATCH_LENGTH) {
+            respond(res, 400, { error: `start message is longer than ${MAX_DISPATCH_LENGTH} characters` })
+            return
+          }
+          // 宿主不替人猜目录：新会话落在一个必须已经存在的绝对路径上。
+          if (cwd === '') {
+            respond(res, 400, { error: 'start needs a cwd' })
+            return
+          }
+          if (cwd.length > MAX_LINE_LENGTH) {
+            respond(res, 400, { error: `cwd is longer than ${MAX_LINE_LENGTH} characters` })
+            return
+          }
+          if (!isAbsolute(cwd)) {
+            respond(res, 400, { error: `cwd must be an absolute path: ${cwd}` })
+            return
+          }
+          const item = findItem(await host.sorted(), id)
+          if (item === undefined) {
+            respond(res, 404, { error: `找不到 #${id}` })
+            return
+          }
+          try {
+            const sessionId = await startInNewSession(ctx, cwd, item.title, message)
+            respond(res, 200, { ok: true, sessionId })
+          } catch (error: unknown) {
+            if (error instanceof BacklogInputError) {
+              respond(res, 502, { error: error.message })
+              return
+            }
+            throw error
+          }
+        }, 'starting a backlog item in a new session'),
+      }),
+      'backlog: start route',
     )
   })
 }

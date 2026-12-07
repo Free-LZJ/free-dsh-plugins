@@ -23,6 +23,7 @@ import {
   MAX_DISPATCH_LENGTH,
   MUTATION_HEADER,
   SCHEMA_VERSION,
+  START_PATH,
   STATE_PATH,
   type BacklogDocument,
 } from '../src/protocol.ts'
@@ -597,4 +598,90 @@ describe('POST /dsh-backlog/dispatch', () => {
     expect(error).toContain('另一个 DSH 进程')
     expect(error).not.toContain('write handle')
   })
+
+describe('POST /dsh-backlog/start', () => {
+  it('opens a new session on the given directory and delivers the item', async () => {
+    const created: { cwd?: string }[] = []
+    const renamed: { sessionId: string; title: string }[] = []
+    const delivered: unknown[] = []
+    const services = new Map<string, unknown>([['sessionController', {
+      create: async (request: { cwd?: string }) => {
+        created.push(request)
+        return { sessionId: 'sess-new' }
+      },
+      rename: async (request: { sessionId: string; title: string }) => { renamed.push(request) },
+      resolveAgent: async (sessionId: string) => ({
+        agent: { id: sessionId, followup: (message: unknown) => delivered.push(message) },
+      }),
+    }]])
+    const suite = bench(new BacklogHost(home), services)
+    const { item } = await suite.host.add({ title: '删掉临时目录', origin: { source: 'panel' } })
+    const cwd = join(home, 'repo')
+    const res = await suite.call(
+      START_PATH,
+      request({
+        url: START_PATH,
+        method: 'POST',
+        headers: { [MUTATION_HEADER]: '1', 'content-type': 'application/json' },
+        body: JSON.stringify({ id: item.id, message: '在上面做吧', cwd }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(res.json).toEqual({ ok: true, sessionId: 'sess-new' })
+    expect(created).toEqual([{ cwd }])
+    expect(renamed).toEqual([{ sessionId: 'sess-new', title: '删掉临时目录' }])
+    expect(delivered).toHaveLength(1)
+    expect((delivered[0] as { content: { text: string }[] }).content[0]?.text).toBe('在上面做吧')
+  })
+
+  it('needs a directory that is an absolute path', async () => {
+    const suite = bench()
+    const { item } = await suite.host.add({ title: 'x', origin: { source: 'panel' } })
+    for (const cwd of ['', '   ', 'relative/dir']) {
+      const res = await suite.call(
+        START_PATH,
+        request({
+          url: START_PATH,
+          method: 'POST',
+          headers: { [MUTATION_HEADER]: '1', 'content-type': 'application/json' },
+          body: JSON.stringify({ id: item.id, message: 'y', cwd }),
+        }),
+      )
+      expect(res.status).toBe(400)
+    }
+  })
+
+  it('answers 404 for an item that is not there, and 405 to a read', async () => {
+    const suite = bench()
+    const missing = await suite.call(
+      START_PATH,
+      request({
+        url: START_PATH,
+        method: 'POST',
+        headers: { [MUTATION_HEADER]: '1', 'content-type': 'application/json' },
+        body: JSON.stringify({ id: 'missing', message: 'y', cwd: join(home, 'repo') }),
+      }),
+    )
+    expect(missing.status).toBe(404)
+    const read = await suite.call(START_PATH, request({ url: START_PATH }))
+    expect(read.status).toBe(405)
+    expect(read.headers['allow']).toBe('POST')
+  })
+
+  it('answers 502 when this deployment has no session service', async () => {
+    const suite = bench()
+    const { item } = await suite.host.add({ title: 'x', origin: { source: 'panel' } })
+    const res = await suite.call(
+      START_PATH,
+      request({
+        url: START_PATH,
+        method: 'POST',
+        headers: { [MUTATION_HEADER]: '1', 'content-type': 'application/json' },
+        body: JSON.stringify({ id: item.id, message: 'y', cwd: join(home, 'repo') }),
+      }),
+    )
+    expect(res.status).toBe(502)
+    expect(String((res.json as { error: string }).error)).toContain('会话服务')
+  })
+})
 })

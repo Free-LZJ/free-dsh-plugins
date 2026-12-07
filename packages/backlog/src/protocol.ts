@@ -21,6 +21,9 @@ export const ITEM_PATH = `${ROUTE_PREFIX}/item`
 /** Hand one item to the session that recorded it. */
 export const DISPATCH_PATH = `${ROUTE_PREFIX}/dispatch`
 
+/** Start an item in a session opened on a directory the reader names. */
+export const START_PATH = `${ROUTE_PREFIX}/start`
+
 /** Header a mutating request must carry, together with a JSON content type. */
 export const MUTATION_HEADER = 'x-dsh-backlog'
 

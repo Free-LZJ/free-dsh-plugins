@@ -20,6 +20,7 @@ import {
   MUTATION_HEADER,
   POLL_MS,
   SCHEMA_VERSION,
+  START_PATH,
   STATE_PATH,
   type BacklogDocument,
   type BacklogSessionInfo,
@@ -183,6 +184,32 @@ export class BacklogSource {
       return undefined
     } catch (error: unknown) {
       return messageOf(error)
+    }
+  }
+
+  /**
+   * Hand one item to a session opened on the directory the reader names.
+   * @param id - the item to start.
+   * @param message - what to say as that session's first message.
+   * @param cwd - the absolute directory to open it in.
+   * @returns the new session's id, or the sentence to show the user.
+   */
+  async start(id: string, message: string, cwd: string): Promise<{ readonly sessionId?: string; readonly error?: string }> {
+    const fetchImpl = this.options.fetchImpl ?? globalThis.fetch
+    if (typeof fetchImpl !== 'function') return { error: 'no fetch' }
+    try {
+      const response = await fetchImpl(START_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [MUTATION_HEADER]: '1' },
+        body: JSON.stringify({ id, message, cwd }),
+      })
+      const answer = (await response.json().catch(() => undefined)) as { sessionId?: unknown; error?: unknown } | undefined
+      if (!response.ok) {
+        return { error: typeof answer?.error === 'string' ? answer.error : `HTTP ${response.status}` }
+      }
+      return typeof answer?.sessionId === 'string' ? { sessionId: answer.sessionId } : {}
+    } catch (error: unknown) {
+      return { error: messageOf(error) }
     }
   }
 

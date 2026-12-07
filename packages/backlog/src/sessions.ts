@@ -47,6 +47,10 @@ type ResolvedAgent = { readonly agent: AgentLike } | { readonly error: unknown }
 /** The session controller, as far as this module uses it. */
 interface SessionControllerLike {
   resolveAgent?(sessionId: string): Promise<ResolvedAgent>
+  /** Open a new session on a directory; the runtime answers with its id. */
+  create?(request: { readonly cwd?: string }): Promise<{ readonly sessionId?: string }>
+  /** Give a session a name; older hosts may not expose it. */
+  rename?(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>
 }
 
 /** A persisted session record, as far as reading its title goes. */
@@ -196,6 +200,46 @@ export async function dispatchToSession(ctx: Context, sessionId: string, text: s
     throw new BacklogInputError(`会话 ${shortId(sessionId)} 不接受追加消息`)
   }
   resolved.agent.followup(message)
+}
+
+/**
+ * Open a fresh session on a directory and hand it the item.
+ *
+ * This is the other half of dispatching: an item whose session is gone, or one
+ * that deserves its own conversation, gets a session named after it and the
+ * item as its first message. A deployment without a session controller refuses
+ * with a sentence a person can act on, exactly like {@link dispatchToSession}.
+ * @param ctx - the Host context.
+ * @param cwd - the absolute directory to open the session in.
+ * @param title - the name to give the session.
+ * @param text - what to deliver as its first message.
+ * @returns the new session's id.
+ */
+export async function startInNewSession(ctx: Context, cwd: string, title: string, text: string): Promise<string> {
+  const controller = ctx.get('sessionController') as SessionControllerLike | undefined
+  if (controller?.create === undefined) {
+    throw new BacklogInputError('这个部署没有会话服务（sessionController），无法新建会话')
+  }
+  let created: { readonly sessionId?: string }
+  try {
+    created = await controller.create({ cwd })
+  } catch (error: unknown) {
+    throw new BacklogInputError(`在 ${cwd} 新建会话失败：${explain(error)}`)
+  }
+  const sessionId = created.sessionId
+  if (sessionId === undefined || sessionId === '') {
+    throw new BacklogInputError(`在 ${cwd} 新建会话失败：宿主没有返回会话 id`)
+  }
+  // The title is a convenience: a host that will not rename still gets the item.
+  if (controller.rename !== undefined) {
+    try {
+      await controller.rename({ sessionId, title })
+    } catch {
+      // Keep going: the message matters more than the name.
+    }
+  }
+  await dispatchToSession(ctx, sessionId, text)
+  return sessionId
 }
 
 /**
