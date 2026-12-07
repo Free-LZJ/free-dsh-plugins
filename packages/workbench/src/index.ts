@@ -31,7 +31,7 @@ import { TaskEngine } from '@free-lzj/dsh-decision'
 import { createDshConnector } from './abilities/connector.ts'
 import { activateDesktopWindow } from './activate-window.ts'
 import { customWaitProbe } from './abilities/custom/index.ts'
-import { createDshPorts } from './abilities/ports.ts'
+import { createDshPorts, type DshSessionPort } from './abilities/ports.ts'
 import { registerRoutes as registerAbilitiesRoutes } from './abilities/routes.ts'
 import { HANDED_TO_PAGE, registerBuiltinChannels } from './builtin-channels.ts'
 import { LEGACY_STATE_DIR, migrateStateDir, type StateMigrationReport } from './state-migrate.ts'
@@ -48,6 +48,7 @@ import {
   type HarnessAgentsLike, type SessionRecordLike, type SessionTitleReaderLike,
 } from './workbench/harness-session.ts'
 import { createWorkbenchSessionPort } from './workbench/session-port.ts'
+import { createSessionSignals, type SessionSignals } from './workbench/session-ops.ts'
 import { RunLedger } from './runs/ledger.ts'
 import { RUNS_LIMIT } from './runs/types.ts'
 
@@ -210,6 +211,9 @@ export function apply(ctx: Context, config: Config): void {
   // 看板的真相是任务链：连接器通过 `ctx.workbench.tasks` 把事件喂进来，规则与编排在
   // 引擎里。装配只做两件事——把会话能力挂给工具，把任务读写给页面。
   host.attachRuns(runs)
+  // 会话「怎么结束的」只记一份：工具侧与连接器侧共用，停止信号才不会各记各的。
+  // 它只在内存里——重启后旧任务无从判断（宁可继续等，也别把「不知道」当「跑完了」）。
+  const sessionSignals: SessionSignals = createSessionSignals()
   const hiddenWorkbenchSessions = (): boolean => config.hideWorkbenchSessions !== false
   // agent 用 open_session 建会话是「人让它开的」，默认就该在侧边栏里看得见；
   // 派单/邮件路由那种「工作台自己分配」的会话才默认藏起来。两者共用同一套端
@@ -218,7 +222,7 @@ export function apply(ctx: Context, config: Config): void {
   /** 工作台自己分配的那些会话（派单、邮件路由）归这个专属工作区，空的 config 落到 <home>/workbench。 */
   const workbenchWorkspace = (): string => config.runsWorkspace.trim() === '' ? join(home, 'workbench') : config.runsWorkspace
   // open_session 指定了目录，会话就归那个目录的工作区——专属工作区只接工作台自己分配的活。
-  host.attachSessions(createWorkbenchSessionPort(ctx, (line) => { ctx.logger.warn(line) }, runs, { hidden: hiddenAgentSessions, workspace: workbenchWorkspace }))
+  host.attachSessions(createWorkbenchSessionPort(ctx, (line) => { ctx.logger.warn(line) }, runs, { hidden: hiddenAgentSessions, workspace: workbenchWorkspace, signals: sessionSignals }))
 
   /**
    * 执行体对账：台账只在建会话/投话/改名时写过状态，会话自己跑完不会回来落定。
@@ -267,7 +271,24 @@ export function apply(ctx: Context, config: Config): void {
   // 这个词——内置只是「随工作台一起装进来」，不是特例。
   const lookup = { get: (name: string): unknown => ctx.get(name as never) }
   const log = (line: string): void => { ctx.logger.warn(line) }
-  const ports = createDshPorts(lookup, log, runs, { hidden: hiddenWorkbenchSessions, workspace: workbenchWorkspace })
+  const ports = createDshPorts(lookup, log, runs, { hidden: hiddenWorkbenchSessions, workspace: workbenchWorkspace, signals: sessionSignals })
+  // 会话日志是「它这一轮怎么结束的」的唯一权威记录：完成只能由会话自己报里程碑，
+  // 而「被停止」必须从 `turn/end` 的 reason 里认出来——宿主只报 idle，分不清
+  // 「跑完了」和「用户按了停止」。这两者正是任务卡片误判的来源。
+  ctx.effect(() => {
+    const events = ctx as unknown as {
+      on(
+        event: string,
+        listener: (session: { readonly id?: string }, event: { readonly type?: string; readonly data?: unknown }) => void,
+      ): () => void
+    }
+    const off = events.on('session/event', (session, event) => {
+      const sessionId = session?.id
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      ;(ports.sessions as DshSessionPort).observe(sessionId, event?.type, event?.data)
+    })
+    return () => { off() }
+  }, 'workbench: remember how a session ends')
   ctx.effect(() => decision.register(createDshConnector(lookup, { log, ports, home })), 'workbench: the built-in DSH connector')
   // 等会话能不能醒，靠的是引擎级探针：它同时是连接器那侧「会话跑完了」与判活超时之间的桥梁。
   ctx.effect(() => decision.registerProbe(customWaitProbe(ports)), 'workbench: the built-in wait probe')

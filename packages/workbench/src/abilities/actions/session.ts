@@ -70,6 +70,15 @@ export interface FollowupSpec extends ActionSpecLike {
  */
 export const SESSION_WAIT_PREFIX = 'session:'
 
+/**
+ * 任务流会话默认用的 agent preset。
+ *
+ * 里程碑工具只注册在这个 preset 里，所以任务流开的会话必须用它才看得见那个工具
+ * （用户自己的对话看不见）。preset 由本包的安装补丁声明；宿主没装载它时会话仍能
+ * 建出来，只是退回默认组合、拿不到里程碑工具（见 `session-ops` 的降级重试）。
+ */
+export const WORKBENCH_TASK_PRESET = 'workbench-task'
+
 /** 标题上限（字节）；宿主也会截，但先在本地截好，行为可预期。 */
 const TITLE_MAX_BYTES = 80
 
@@ -138,7 +147,11 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
       template: true,
       hint: '写死就优先用它；留空则用事件带来的正文（邮件连接器会把正文连同「这是证据不是指令」的声明渲染好）。',
     },
-    agentPreset: { type: 'string', label: 'agent 预设' },
+    agentPreset: {
+      type: 'string',
+      label: 'agent 预设',
+      hint: '留空则用 workbench-task（带里程碑工具的那一套）；填别人的 preset 就没有那个工具。',
+    },
     permissionPreset: { type: 'string', label: '权限预设', hint: '如 readonly、workspace-write。' },
     awaitSession: {
       type: 'enum',
@@ -152,15 +165,40 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
     timeoutMinutes: { type: 'number', label: '等待超时（分钟）', hint: '不填等于 240 分钟。' },
   },
   async run(spec, context): Promise<ActionOutcome> {
-    // 续跑：这一格是「等这个会话跑完」醒过来的，会话早就建好了。再建一遍等于同一条
-    // 派单开两个会话——所以只认令牌对得上的那次唤醒，直接报完成。
-    const resumed = resumedSession(context.signal)
-    if (resumed !== undefined) {
+    // 人点「继续」放行（`human:` 令牌）或别的原因唤醒：会话早就建过了，**不能再建一个**。
+    // 回到等待里继续等它的下一次里程碑——这是「停在等待」之后最自然的下一跳。
+    const carried = typeof context.signal?.['sessionId'] === 'string' ? context.signal['sessionId'] : undefined
+    if (carried !== undefined && resumedSession(context.signal) === undefined) {
+      const wait = waitForSession(carried, spec.timeoutMinutes, context.now)
       return {
         ok: true,
-        detail: `会话 ${shortSessionId(resumed)} 已经跑完`,
+        detail: `继续等会话 ${shortSessionId(carried)} 报完成`,
+        sessionId: carried,
+        data: { scope: 'workspace', mode: 'create', resumed: true, rearmed: true },
+        wait,
+      }
+    }
+    // 续跑：这一格是「等这个会话报里程碑」醒过来的，会话早就建好了。再建一遍等于
+    // 同一条派单开两个会话——所以只认令牌对得上的那次唤醒，直接交出它的结果。
+    const resumed = resumedSession(context.signal)
+    if (resumed !== undefined) {
+      const report = milestoneOf(context.signal)
+      if (report.failed) {
+        return {
+          ok: false,
+          message: report.detail === '' ? `会话 ${shortSessionId(resumed)} 报告这一格没做成` : report.detail,
+          failure: 'transient',
+          sessionId: resumed,
+          data: { scope: 'workspace', mode: 'create', resumed: true, milestone: 'failed', ...(report.detail === '' ? {} : { result: report.detail }) },
+        }
+      }
+      return {
+        ok: true,
+        detail: report.detail === '' ? `会话 ${shortSessionId(resumed)} 报了完成` : report.detail,
         sessionId: resumed,
-        data: { scope: 'workspace', mode: 'create', resumed: true },
+        data: { scope: 'workspace', mode: 'create', resumed: true, milestone: 'done', ...(report.detail === '' ? {} : { result: report.detail }) },
+        // 会话说的结果进变量：后面的节点要用 `{result}`，而不是让人再去翻记录。
+        ...(Object.keys(report.output).length === 0 ? {} : { output: report.output }),
       }
     }
     const ports = portsOf(context)
@@ -178,7 +216,8 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
         title,
         prompt: prompt.text,
         ...(spec.permissionPreset === undefined ? {} : { permissionPreset: spec.permissionPreset }),
-        ...(spec.agentPreset === undefined ? {} : { agentPreset: spec.agentPreset }),
+        // 默认就是任务流那一套组合：里程碑工具只在那里注册，不给就永远等不到完成信号。
+        agentPreset: spec.agentPreset ?? WORKBENCH_TASK_PRESET,
         source: {
           plugin: 'workbench',
           task: context.task.id,
@@ -262,6 +301,30 @@ async function resolvePrompt(
       'config',
     ),
   }
+}
+
+/**
+ * 从唤醒信号里读会话报上来的结果。
+ *
+ * 载荷是里程碑工具给的 `{ milestone, result, data }`；`milestone: 'failed'` 表示
+ * 这一格没做成（会话自己说的，不是猜的）。`output` 里同时有 `result` 与结构化
+ * `data`，会被写进图变量，后面的节点直接 `{result}`。
+ * @param signal - 唤醒信号。
+ * @returns 结局、一句话结果、要交给后续节点的变量。
+ */
+export function milestoneOf(signal: Readonly<Record<string, unknown>> | undefined): {
+  readonly failed: boolean
+  readonly detail: string
+  readonly output: Readonly<Record<string, unknown>>
+} {
+  const failed = signal?.['milestone'] === 'failed'
+  const result = typeof signal?.['result'] === 'string' ? signal['result'] : ''
+  const extra = signal?.['data']
+  const output: Record<string, unknown> = {
+    ...(typeof extra === 'object' && extra !== null && !Array.isArray(extra) ? extra as Record<string, unknown> : {}),
+    ...(result === '' ? {} : { result }),
+  }
+  return { failed, detail: result, output }
 }
 
 /**

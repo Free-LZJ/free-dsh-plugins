@@ -36,7 +36,7 @@ import type { DeferredRecord, DeferredStore } from './deferred.ts'
 import type { EmitAck, TaskEvent, TaskTrigger, TriggerOutcome } from './event.ts'
 import type { ActionNode, FailureKind, NodeOutcome } from './node.ts'
 
-import type { NodePatch, Outcome, RunPhase, Task, TaskNodeRecord, Wait } from './record.ts'
+import type { MilestoneAck, MilestoneReport, NodePatch, Outcome, RunPhase, Task, TaskNodeRecord, Wait, WaitProgress, WaitStop, WaitingPhase } from './record.ts'
 import { shortSessionId } from './short-id.ts'
 import type { OwnedRegistry, TriggerRegistry } from './registry.ts'
 import type { TaskStore } from './store.ts'
@@ -80,6 +80,8 @@ export interface ActionRun {
   readonly ok: boolean
   readonly detail: string
   readonly sessionId?: string
+  /** 这一格产出的变量；图执行器把它写进 `vars`，后面的节点读得到。 */
+  readonly output?: Readonly<Record<string, unknown>>
   readonly wait?: SuspendSpec
   /** 失败的性质：透传给图，让它知道该不该中止这一轮。 */
   readonly failure?: FailureKind
@@ -95,6 +97,22 @@ export interface ResumeInput {
   readonly payload?: Readonly<Record<string, unknown>>
   /** 谁唤醒的（`probe` / `human` / 工具名），只用于记录。 */
   readonly actor?: string
+}
+
+/**
+ * 从等待令牌里取会话 id。
+ *
+ * 令牌形如 `session:<id>` 或 `session:<id>:<第几次>`；后者是同一会话推进多个节点时
+ * 用来区分「这次在等哪一回」的，取 id 时要把尾巴切掉。
+ * @param token - 等待令牌。
+ * @returns 会话 id；不是会话等待时 `''`。
+ */
+function sessionOfToken(token: string): string {
+  const prefix = 'session:'
+  if (!token.startsWith(prefix)) return ''
+  const rest = token.slice(prefix.length)
+  const cut = rest.lastIndexOf(':')
+  return cut === -1 ? rest : rest.slice(0, cut)
 }
 
 /** 等待续期的窗口：探针说还在跑，就把到期时间往后推这么久。 */
@@ -777,7 +795,11 @@ export class TaskRunner {
     await write(outcome.ok, outcome.detail, {
       ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }),
       ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
-      ...(outcome.data === undefined ? {} : { data: outcome.data }),
+      // 产出与证据一起落在这一格上：点开记录能看到「这一步算出了什么」，而变量
+      // 本身沿 output 流向后续节点，两处不打架。
+      ...(outcome.data === undefined && outcome.output === undefined
+        ? {}
+        : { data: { ...(outcome.data ?? {}), ...(outcome.output ?? {}) } }),
     })
     // 续跑时会话节点第一遍就挂上了：再挂一格会让看板出现两个同名会话。
     if (outcome.sessionId !== undefined && signal?.['sessionId'] !== outcome.sessionId) {
@@ -798,6 +820,7 @@ export class TaskRunner {
       ok: outcome.ok,
       detail: outcome.detail,
       ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }),
+      ...(outcome.output === undefined ? {} : { output: outcome.output }),
       ...(outcome.wait === undefined ? {} : { wait: outcome.wait }),
       ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
     }
@@ -1003,6 +1026,9 @@ export class TaskRunner {
       const phase = task.phase
       if (phase.phase !== 'waiting') continue
       const wait = phase.wait
+      // 已经转成人处理的等待不再自动探：会话被停止后就走这条路，不再由探针驱动。
+      // 不跳过的话，会话令牌每几秒会被探一次（stopped 会被反复 patch 一次）。
+      if (wait.on === 'human') continue
       // 定时唤醒：到点就是「该继续了」，不是「等输了」。这条分支永远不判失败——
       // 「等一会儿再跑」和「等一个可能永远不来的东西」是两件事，别混成一条超时线。
       if (wait.on === 'time') {
@@ -1035,6 +1061,14 @@ export class TaskRunner {
       }
       // 先探再判超时：「到点了」和「它还活着」可能同时成立，后者优先。
       const verdict = await this.probeWait(task, pending)
+      // 停止优先于超时与完成：人把会话停了，这一格就停下等人，不是等超时判失败，
+      // 更不是当它干完了。转成人处理后下轮直接跳过探针（见上面的 human 分支）。
+      if (verdict?.stopped !== undefined) {
+        await this.holdForHuman(task, pending, verdict.stopped, nowIso)
+        continue
+      }
+      // 进度只是给人看的：更新完继续往下走超时判断，不把它当成「还在跑」。
+      if (verdict?.progress !== undefined) await this.noteProgress(phase, task, verdict.progress, nowIso)
       if (wait.deadline !== undefined && wait.deadline <= nowIso) {
         // 探针说还在跑就续一个窗口——干得久不等于干坏了。封顶用任务诞生时间：
         // 没有上限的话，一个永不结束的会话能让这条链一直挂着。
@@ -1074,6 +1108,66 @@ export class TaskRunner {
       if (roused.ok) woken += 1
     }
     return woken
+  }
+
+  /**
+   * 等待方停了：把这一格从「自动等」转成「等人处理」。
+   *
+   * **不判失败、也不判完成**——人把会话停了，接下来是继续还是放弃该由人决定。
+   * 令牌换成 `human:...`：会话探针不再认领它，这一格就此停在看板的「要我处理」里
+   * （{@link Wait} 的 `human` 是唯一会把看板叫人的等待）。到期时间一并去掉，
+   * 「不自动失败」是这一版的明确选择。
+   * @param task - 停在这一格的任务。
+   * @param pending - 流程层记下的等待。
+   * @param stop - 停止原因（来自探针）。
+   * @param at - 现在（ISO）。
+   */
+  private async holdForHuman(task: Task, pending: PendingWait, stop: WaitStop, at: string): Promise<void> {
+    const sessionId = sessionOfToken(pending.token)
+    const why = stop.reason === 'blocked'
+      ? '说它卡住了'
+      : stop.reason === 'user' ? '被手动停止' : `被中断（${stop.reason}）`
+    const said = stop.detail === undefined || stop.detail.trim() === '' ? '' : `：${stop.detail.trim()}`
+    const detail = sessionId === ''
+      ? `等待方${why}${said}，等你处理`
+      : `会话 ${shortSessionId(sessionId)} ${why}${said}，等你处理`
+    const { dueAt: _dueAt, ...rest } = pending
+    const human: PendingWait = { ...rest, on: 'human', token: `human:${task.id}:${pending.nodeId}`, detail }
+    const since = task.phase.phase === 'waiting' ? task.phase.since : at
+    await this.appendNode(task, 'wait', true, detail, {
+      origin: this.originOf(task, pending.nodeId),
+      data: { stopped: { ...stop, ...(stop.detail === undefined ? {} : { detail: stop.detail }) } },
+    })
+    await this.deps.store.patch(task.id, {
+      phase: {
+        phase: 'waiting',
+        since,
+        // waitOfPending 已经会给出 question/nodeId；贴上停止原因，看板据此说「为什么停」。
+        wait: { ...this.waitOfPending(human), stopped: stop },
+      },
+      ...(task.progress === undefined ? {} : { progress: { ...task.progress, pending: human } }),
+      updatedAt: at,
+    })
+    this.deps.changed()
+  }
+
+  /**
+   * 记下等待方报的进度（会话每轮结束报一次）。
+   *
+   * 只改显示，不改等待：完成仍以探针的 `ready` 为准。同一条上报不重复落盘。
+   * @param phase - 当前等待相位。
+   * @param task - 任务。
+   * @param progress - 上报内容。
+   * @param at - 现在（ISO）。
+   */
+  private async noteProgress(phase: WaitingPhase, task: Task, progress: WaitProgress, at: string): Promise<void> {
+    const before = phase.wait.progress
+    if (before?.at !== undefined && before.at === progress.at && before.status === progress.status && before.detail === progress.detail) return
+    await this.deps.store.patch(task.id, {
+      phase: { phase: 'waiting', since: phase.since, wait: { ...phase.wait, progress } },
+      updatedAt: at,
+    })
+    this.deps.changed()
   }
 
   /**
@@ -1159,6 +1253,59 @@ export class TaskRunner {
     await this.runChain(task.id, signal)
     const after = this.deps.store.get(task.id)
     return { ok: true, message: `已唤醒，现在是 ${phaseLabel(after?.phase)}` }
+  }
+
+  /**
+   * 会话报了一次里程碑；推进或记录等它的那一格。
+   *
+   * 找法是「哪条任务正停在一个 `session:<id>` 的等待上」——不需要会话在建出来时
+   * 记住归属，也不需要任务在会话那边登记。找不到就如实说没人接：这不是错误，
+   * 只是这条会话不在任务流里（普通对话、已经走过这一格的会话都会落到这里）。
+   * @param sessionId - 报上来的会话。
+   * @param report - 它说这一轮干到哪了。
+   * @returns 结果与一句人话。
+   */
+  async reportMilestone(sessionId: string, report: MilestoneReport): Promise<MilestoneAck> {
+    const task = this.waitingOnSession(sessionId)
+    if (task === undefined) {
+      return { ok: false, message: '当前没有任务在等这个会话（可能不是任务流打开的会话，或这一格已经走过去了）' }
+    }
+    const at = this.deps.now().toISOString()
+    if (report.status === 'working') {
+      if (task.phase.phase !== 'waiting') return { ok: false, message: '这一格已经不在等待了' }
+      await this.noteProgress(task.phase, task, {
+        status: 'working',
+        ...(report.result === undefined ? {} : { detail: report.result }),
+        at,
+      }, at)
+      return { ok: true, message: `已记下进度：${report.result ?? '进行中'}` }
+    }
+    if (report.status === 'blocked') {
+      const pending = task.progress?.pending
+      if (pending === undefined) return { ok: false, message: '这一格没有记下在等什么，没法转人工' }
+      await this.holdForHuman(task, pending, { reason: 'blocked', ...(report.result === undefined ? {} : { detail: report.result }), at }, at)
+      return { ok: true, message: '会话说它卡住了，已经转到「等你处理」' }
+    }
+    // done / failed 走同一条唤醒路径：节点从载荷里读出结局，再决定这一格是成了还是失败。
+    const roused = await this.resume({
+      taskId: task.id,
+      payload: {
+        milestone: report.status,
+        ...(report.result === undefined ? {} : { result: report.result }),
+        ...(report.data === undefined ? {} : { data: report.data }),
+      },
+      actor: 'milestone',
+    })
+    return { ok: roused.ok, message: roused.ok ? `会话报${report.status === 'done' ? '完成' : '失败'}，任务已继续` : roused.message }
+  }
+
+  /** 正停在一个会话等待上的那条任务。 */
+  private waitingOnSession(sessionId: string): Task | undefined {
+    return this.deps.store.list().find(
+      task => task.phase.phase === 'waiting'
+        && task.phase.wait.on === 'session'
+        && task.phase.wait.sessionId === sessionId,
+    )
   }
 
   /** 按令牌找在等它的那条任务。 */

@@ -173,9 +173,9 @@ ctx.workbench?.log({
 - `ok: false` 表示「试过但失败了」，日志里标成警告色——日志不能读起来像成功。
 - 它不是审计台账：完整历史留在做事的那个插件里（例如邮件插件自己的命中记录）。
 
-### 7. agent 可调用的五个工具
+### 7. agent 可调用的工具
 
-除了插件之间调的 `ctx.workbench`，Host 半边还给**会话里的 agent** 注册了五个工具（走 `ctx.tools`，同样按可选依赖处理）：
+除了插件之间调的 `ctx.workbench`，Host 半边还给**会话里的 agent** 注册了五个常驻工具（走 `ctx.tools`，同样按可选依赖处理）：
 
 | 工具 | 用途 | 关键约束 |
 |---|---|---|
@@ -185,6 +185,7 @@ ctx.workbench?.log({
 | `session_interject` | 往一个正在跑的会话里插一句话（默认 `steer` 改方向，也可 `followup` 排队） | 不能给自己插话；会话已经不在了会报错，不会静默失败 |
 | `session_relay` | 把某个会话的**最后一条回复**转述给另一个会话（可加前缀、可截断） | 源会话还没有回复时明确失败（transient），不转一段空的过去 |
 
+第六个工具 `task_milestone` **只装在 `workbench-task` 这个 agent preset 里**，不进全局工具表：任务流用 `session` 动作建会话时默认带这个 preset，会话每轮结束调它报一句进度/完成，任务链那一格才往下走。用户自己的对话看不见它——「按需注册」在 DSH 里就是 preset 的作用域，不需要按会话逐个挂载。宿主没装载那条 preset 声明时，建会话会退回默认组合重试（少这一个工具，派单照常跑）。
 `open_session` 解决的是「活要落在某个具体仓库里干」：会话的工作目录在创建那一刻就定了，所以想在读完工单 / 读完邮件之后再决定去哪个仓库，只能让当前会话用这个工具开下一跳。顺序与邮件插件的会话动作一致——先通过工作台的会话端口 `createSession({cwd, agentPreset?})` 建出会话，再 `rename` 起名，最后 `followup` 投递第一条消息。这个端口在本机由 `sessionController` 实现（2026-10-30 实测：`create` / `resolveAgent` / `rename` / `followup` 在 Host 侧可用；`agents.createSession` 不存在）；宿主没有该服务时工具报「这个部署没有提供建会话的能力」，不会建出半成品会话。
 
 会话归它自己的目录：端口先按 `cwd` 找已有工作区，没有就按这个目录建一个，然后用 `workspaceId` 建会话——平台建完即登记，归属失败会直接让这次调用失败，不会留下「建好了却不在任何工作区」的会话。`.agents/worktrees/<单号>` 里的会话按它自己的目录分组；工作台自己的专属工作区只接派单、邮件路由这类工作台分配的活。缺 `workspaceRegistry` 的宿主照样能建会话，只是不归组。
@@ -205,7 +206,9 @@ ctx.workbench?.log({
 
 - 连接器 id `dsh`：`session`（建会话 / 投递 / 等它干完）、`notify`、`script`、`mcp`、`http`、`llm`，外加三个别处没有的动作——`session.interject`（往正在跑的会话里插一句话）、`session.relay`（会话之间转述）、`session.wait`（挂起等某个会话结束）。
 - 等待探针：`session:` 令牌的等待**不只**对这个连接器触发的任务生效。邮件规则里 `session` 之后的等待，即使任务不是 dsh 触发的，也能被它唤醒。
-- **能力总览**（只读）：这个部署现有哪些工具、哪些宿主服务、本包自己加的哪几个自定义能力，按来源分组、可搜索，每条带参数与「本部署有没有」。数据来自 `GET /dsh-workbench/abilities/catalog`（只答同源请求）。
+- **能力总览**（只读）：这个部署现有哪些工具、哪些宿主服务、以及 DSH 连接器提供的**全部动作 kind**（`session` / `followup` / `notify` / `script` / `mcp` / `http` / `llm` 这七个旧 kind 与 `session.interject` / `session.relay` / `session.wait` 三条自造的一起列，参数取自动作自己的 `config`，标题取自它的 `label`）。每条标**来源**（工作台 / 遗留台账 / DSH 宿主 / 某个 MCP 服务器 / 其他插件）、一句**给人看的中文介绍**和参数，按分组折叠、可搜索；同一条能力的规则入口（`session.interject` 这类动作 kind）挂在工具那一行下面，不另画一行。数据来自 `GET /dsh-workbench/abilities/catalog`（只答同源请求）。**表的范围是部署级**：路由侧是不带 scope 的 `ctx.tools.definitions()`，按会话作用域或按权限条件注册的工具（`read` / `pwsh` / `subagent` 这类）拿不到，页面顶上那句话写明这条边界——宁可说清「不在表里」，也不让人以为「部署里没有」。
+
+**来源与介绍从哪来**：工具注册表只给 name / description / parameters，说不清「谁带来的」，DSH 自带的工具也没有中文。第三方 MCP 工具（`mcp__<server>__<tool>`）**不在清单里，也不翻译**：MCP 服务器是用户自己装的，写死一张中文表第二天就过期，所以页面上沿用服务器自带的描述、只取首句（≤120 字，过长按词边界截并标省略号），来源标服务器名。所以本包维护一份归属清单 `src/abilities/inventory.ts`——它同时是**套件清单**（哪些插件随工作台成套安装）和**工具事实**（提供者、一句话介绍、孪生动作）。一处的数据三处用（页面的来源标签、孪生合并、`tests/abilities/inventory.spec.ts` 的守门），别再写第二张表。清单里没有、也不是 `mcp__<server>__<tool>` 形态的工具按「其他插件」标，不冒充宿主。
 
 动作记录里的 `plugin` 是 `workbench`：看板把「谁派的这一格」记成工作台自己，不是某个外部插件。
 
@@ -228,7 +231,7 @@ ctx.workbench?.log({
 
 页面上是统计条 + 两个 `SegmentedControl`（类别 / 时间窗）+ **按归属分组的卡片网格**（未归属的归到「工作台直接发起」）+ 右侧固定详情：点开一张卡看归属、时间、会话、「打开会话 / 停止 / 隐藏 / 归档」。失败原因直接印在卡片上，不用点开才看得见。
 
-**状态怎么落定**：`llm` 行等的是这次调用自己的回调——成功落 `done`，失败落 `failed`，十分钟还没回来落 `stopped`（没有回调会再来了）。`session` 行问的是宿主：插件每 15 秒对一次账，宿主报它正在跑就是 `running`，刚建出来还没动静是 `waiting`，超过一分钟没动静、宿主也不再报它活跃就落 `done`；会话从会话库里消失（被删）落 `stopped`。**这条判定依赖宿主 agent 服务会报活跃状态**：有些部署的 agent 不实现 `isActive()`，那是「问不出来」而不是「没在跑」，此时对账不动会话行（状态停在「进行中」），插件启动时会在日志里说一次。
+**状态怎么落定**：`llm` 行等的是这次调用自己的回调——成功落 `done`，失败落 `failed`，十分钟还没回来落 `stopped`（没有回调会再来了）。`session` 行问的是宿主：插件每 15 秒对一次账，宿主报它正在跑就是 `running`，刚建出来还没动静是 `waiting`，超过一分钟没动静、宿主也不再报它活跃就落 `done`；会话从会话库里消失（被删）落 `stopped`。**这条判定依赖宿主 agent 服务会报活跃状态**：读的是 Agent 的 `status`（`idle` / `running`，转场时宿主发 `agent/status`），更早的部署只给 `isActive()`，这时回落到它。两者都没有才是「问不出来」——那不是「没在跑」，此时对账不动会话行（状态停在「进行中」），插件启动时会在日志里说一次。
 
 台账落在 `$DSH_HOME/dsh-workbench/runs.json`（`0600`、临时文件 + `rename`），最多 500 行，超出按时间挤掉最旧的——**还在跑（`running` / `waiting`）的行不受这条限制**，先挤落定的行。读到旧格式（裸数组、没有 `version`）会被迁移函数接住，不改历史行的语义；文件读坏会改名成 `runs.json.bad-<时间>` 留档，再以空台账继续。
 
@@ -349,7 +352,7 @@ dsh plugin --profile web add @free-lzj/dsh-workbench
 - **LLM 分类器已真机验证**（`--patch` overlay、`workbenchClassifier: llm`、`workbenchModel: deepseek-account/deepseek-chat`）：投一条「导出报表偶发超时」，卡片判据是 `classify-llm`（`model: deepseek-chat`）加一句人话解释，`kind=bug`、`confidence=0.9`、`priority=high`——同一段文字在规则分类器下只是「命中 bug 关键词 1 个」。
 - **LLM 分类器（`workbenchClassifier: 'llm'` + `workbenchModel: 'provider/model'`）**：同一个 `Classifier` 契约的模型实现。调用形状取自宿主自己的 `dsh-session-title-llm`（`llm.prepareCall` → `stream` 的 `text-delta`），不需要 agent、不需要会话。两条硬规则：**绝不抛错**（调用失败、答案读不懂、没配模型都回退到规则分类，并把原因写进卡片判据）、**绝不臆造分类**（答案里的 kind/priority 必须落在看板自己的词表里，否则整条作废）。
 - **连接器页多了一块「执行器」**：列出这个部署**真正注册了**哪些执行器（`已注册`）。路由表指着一个不在名单里的 id 是配置问题，用户得看得见——这也正是文档说的「没有接口就不给假按钮」。
-- **待处理页的「进行中的会话」从宿主 `agents` 注册表读**（`agents.list()` + `isActive()`）；会话**创建**走 `sessionController`（2026-10-30 实测它在 Host 侧可用，`agents.createSession` 不存在）。标题取会话自己的标题投影（`sessions` + `sessionTitle`），取不到时退到首条用户消息摘要；两者都没有时显示「未命名会话 · 短 id」，不印裸 UUID。列表里的「进入会话」走可选依赖 `uiWorkspace.openSession`：没有这个服务的部署只是少一个按钮。
+- **待处理页的「进行中的会话」从宿主 `agents` 注册表读**（`agents.list()` + `status === 'running'`，旧部署回落 `isActive()`）；会话**创建**走 `sessionController`（2026-10-30 实测它在 Host 侧可用，`agents.createSession` 不存在）。标题取会话自己的标题投影（`sessions` + `sessionTitle`），取不到时退到首条用户消息摘要；两者都没有时显示「未命名会话 · 短 id」，不印裸 UUID。列表里的「进入会话」走可选依赖 `uiWorkspace.openSession`：没有这个服务的部署只是少一个按钮。
 - **执行器名单进状态**：`/workbench/state` 现在带 `executors`（`{id,label}[]`），页面因此能区分「还没接」和「接了但坏了」——路由表指着一个不存在的执行器是配置问题，不是点坏了。
 - **重启不留僵尸卡**：落盘时正处在「进行中」的卡片，读回来会回到待处理（会话还在就标「已暂停」，否则 idle）——重启后没有任何运行还活着，说它在跑是假话。那种暂停的会话也**恢复不了**（handle 随进程消失），所以派单会收尾旧会话、开一条新的，而不是把按钮做成假动作。
 - **轮询是增量的，有会话在跑时也是**：页面每两秒带 `?since=<revision>&logsSince=<最新一条日志的时间>` 读一次看板。结构没变、只是会话在打日志时，Host 只回上一次之后的新日志行（`{ revision, logs }`），不重发整份文档；两者都没变才回 `{ unchanged: true }`，且不触发重绘。标签页在后台时不轮询，切回来读一次。

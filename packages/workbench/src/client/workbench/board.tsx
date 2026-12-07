@@ -882,6 +882,16 @@ function TaskList(props: {
                 <span className={CLS.taskCardHint}>
                   {props.t('linkStepCount', { count: task.steps.length })}
                 </span>
+                {task.wait?.stopped === undefined ? null : (
+                  <span className={CLS.taskCardHint}>
+                    {props.t('taskStopped', { detail: task.wait.stopped.detail ?? task.wait.detail })}
+                  </span>
+                )}
+                {task.wait?.progress === undefined ? null : (
+                  <span className={CLS.taskCardHint}>
+                    {props.t('taskProgress', { detail: task.wait.progress.detail ?? task.wait.progress.status })}
+                  </span>
+                )}
                 {last === undefined ? null : (
                   <span className={CLS.taskCardHint}>{new Date(task.updatedAt).toLocaleTimeString()}</span>
                 )}

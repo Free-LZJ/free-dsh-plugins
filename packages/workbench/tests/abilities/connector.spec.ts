@@ -16,6 +16,7 @@ import { followupAction, sessionAction } from '../../src/abilities/actions/sessi
 import { createDshConnector, normalizeDshAction, toolTrigger } from '../../src/abilities/connector.ts'
 import { interjectAction, relayAction, sessionWaitProbe, waitAction } from '../../src/abilities/custom/session.ts'
 import { createDshSessionPort } from '../../src/abilities/ports.ts'
+import { createSessionSignals } from '../../src/workbench/session-ops.ts'
 
 /** 一个只认 `get` 的上下文。 */
 function contextOf(services: Map<string, unknown>): never {
@@ -411,7 +412,7 @@ describe('会话端口：探视完成状态', () => {
     await expect(port.probe('session-9')).resolves.toMatchObject({ ready: false, status: 'running' })
   })
 
-  it('见过它跑之后再看到 idle 才算干完', async () => {
+  it('idle 只是「这一轮停了」，不算干完', async () => {
     // 宿主给的是同一个 agent 对象，状态在它身上变——端口缓存的是这个对象，不是快照。
     const agent: { session: { id: string }; status: 'idle' | 'running'; followup(): void } = {
       session: { id: 'session-9' },
@@ -426,7 +427,20 @@ describe('会话端口：探视完成状态', () => {
     const port = createDshSessionPort(contextOf(services), () => undefined)
     await expect(port.probe('session-9')).resolves.toMatchObject({ ready: false })
     agent.status = 'idle'
-    await expect(port.probe('session-9')).resolves.toMatchObject({ ready: true, status: 'idle' })
+    // 跑完一轮、停下来问问题、被按了停止——宿主都报 idle。完成只能由会话报里程碑。
+    await expect(port.probe('session-9')).resolves.toMatchObject({ ready: false, status: 'idle' })
+  })
+
+  it('会话被用户停止：探针报 stop，且不报完成', async () => {
+    const signals = createSessionSignals()
+    const port = createDshSessionPort(contextOf(states('idle')), () => undefined, undefined, { signals })
+    signals.recordEvent('session-9', 'turn/start', {})
+    signals.recordEvent('session-9', 'turn/end', { reason: { kind: 'aborted', reason: { kind: 'user' } } })
+    // 只看等待开始之后的停止：这里开始时间早于停止，所以认。
+    const since = new Date(Date.now() - 60_000).toISOString()
+    const verdict = await port.probe('session-9', since)
+    expect(verdict.ready).toBe(false)
+    expect(verdict.stop?.reason).toBe('user')
   })
 
   it('刚建好也是 idle，不能当成已经干完', async () => {
@@ -437,13 +451,13 @@ describe('会话端口：探视完成状态', () => {
     await expect(port.probe('session-1')).resolves.toMatchObject({ ready: false })
   })
 
-  it('宿主不报状态时按时间宽限，刚建的不放行', async () => {
+  it('宿主不报状态时也不判完成，继续等人或超时', async () => {
     const services = states(undefined)
     const port = createDshSessionPort(contextOf(services), () => undefined)
     await port.createSession({ cwd: mkdtempSync(join(tmpdir(), 'dsh-probe-')) })
     const verdict = await port.probe('session-1')
     expect(verdict.ready).toBe(false)
-    expect(verdict.detail).toContain('宽限')
+    expect(verdict.detail).toContain('还没报完成')
   })
 
   it('会话没了就是没了，别把链挂到超时', async () => {
@@ -687,7 +701,7 @@ describe('自定义能力：插话 / 转述 / 等会话', () => {
       { kind: 'session.wait', sessionId: 'session-7' },
       taskContext({ ports: { sessions: sessionsOf(calls, { steer: false }) }, signal: { sessionId: 'session-7' } }),
     )
-    expect(outcome).toMatchObject({ ok: true, detail: '会话 session-7 已经跑完' })
+    expect(outcome).toMatchObject({ ok: true, detail: '会话 session-7 报了完成' })
     expect(outcome.ok && outcome.wait).toBeUndefined()
     expect(calls).toEqual([])
   })

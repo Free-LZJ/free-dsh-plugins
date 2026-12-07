@@ -24,7 +24,7 @@ import type { MatchState } from '../match.ts'
 import type { TaskEvent, TaskTrigger } from './event.ts'
 import type { ActionNode, FailureKind, NodeOutcome, TaskNode } from './node.ts'
 import type { FlowNode, PendingWait } from '../flow/types.ts'
-import type { Task } from './record.ts'
+import type { Task, WaitProgress, WaitStop } from './record.ts'
 import type { OwnedRegistry } from './registry.ts'
 
 /**
@@ -155,12 +155,26 @@ export interface LegacyMigration {
 
 /** 一次等待探针的结论。 */
 export interface WaitVerdict {
+  /**
+   * 等到了没有。
+   *
+   * 只有「等的东西明确报了完成」才算到了。宿主报告空闲**不算**——空闲可能只是这
+   * 一轮结束了、用户按了停止、或者会话还没开跑。
+   */
   readonly ready: boolean
   /**
    * 等的东西现在什么状态。`running` 表示「还活着，只是没干完」——执行器据此给
    * 等待续期，别把「干得久」判成「干坏了」。不提供就按时间判超时。
    */
   readonly status?: 'running' | 'idle'
+  /**
+   * 明确停下了：被用户停止、被父级取消、被中断。
+   *
+   * 执行器据此把等待转成人来处理（不自动判超时，也不算完成）。停止优先于超时。
+   */
+  readonly stopped?: WaitStop
+  /** 还没完成，但上报了进度；只用于卡片显示，不改变等待。 */
+  readonly progress?: WaitProgress
   /** 等到了才有：交给节点的载荷。 */
   readonly payload?: Readonly<Record<string, unknown>>
 }

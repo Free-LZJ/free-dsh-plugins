@@ -303,6 +303,20 @@ export interface Failure {
   readonly message: string
 }
 
+/** 等待方上报的进度；只给人看，不代表完成。 */
+export interface WaitProgressView {
+  readonly status: string
+  readonly detail?: string
+  readonly at?: string
+}
+
+/** 等待方已经停下（被用户停止 / 卡住要人决定）。 */
+export interface WaitStopView {
+  readonly reason: string
+  readonly detail?: string
+  readonly at?: string
+}
+
 /** 在等什么。判别字段是 `on`，不是若干可空的平铺字段。 */
 export interface WaitBase {
   /** 唤醒令牌。 */
@@ -311,6 +325,10 @@ export interface WaitBase {
   readonly detail: string
   /** 超时时间（ISO）。到点仍没等到 → 这一轮以 `failed.transient` 收场。 */
   readonly deadline?: string
+  /** 等待方上报的进度（会话每轮结束报一次）。 */
+  readonly progress?: WaitProgressView
+  /** 等待方已经停下：不再自动判超时，等人处理。 */
+  readonly stopped?: WaitStopView
 }
 
 /** 等一个会话干完。 */

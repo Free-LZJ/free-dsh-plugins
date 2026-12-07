@@ -14,7 +14,7 @@ import { homedir } from 'node:os'
 import type { RunLedger } from '../runs/ledger.ts'
 import type { RunPatch } from '../runs/types.ts'
 import { blocksText, type SessionSurfaceEventLike } from '../workbench/session-message.ts'
-import { createSessionOps, type ControllerAgentLike, type SessionProbe } from '../workbench/session-ops.ts'
+import { createSessionOps, type ControllerAgentLike, type SessionProbe, type SessionSignals } from '../workbench/session-ops.ts'
 import type { ActionOutcome, ActionSpecLike, FailureKind, SessionPort, TaskConnector, TaskContext } from '@free-lzj/dsh-decision'
 
 /** 子进程能力。 */
@@ -196,9 +196,12 @@ export interface DshSessionPort extends SessionPort {
   /**
    * 看一眼这个会话干完没有。**不阻塞**：到期扫描每隔几秒就问一遍所有在等的任务。
    * @param sessionId - 宿主会话 id。
+   * @param since - 这条等待是什么时候开始的（ISO）；只看这之后发生的停止。
    * @returns 探视结果。
    */
-  probe(sessionId: string): Promise<SessionProbe>
+  probe(sessionId: string, since?: string): Promise<SessionProbe>
+  /** 记一条会话事件（`session/event`）；工作台在宿主事件里调它。 */
+  observe(sessionId: string, type: string | undefined, data: unknown): void
 }
 
 /**
@@ -218,7 +221,12 @@ export function createDshSessionPort(
   ctx: ServiceLookup,
   log: (line: string) => void,
   runs?: RunLedger,
-  options: { readonly hidden?: () => boolean; readonly workspace?: () => string | undefined } = {},
+  options: {
+    readonly hidden?: () => boolean
+    readonly workspace?: () => string | undefined
+    /** 会话事件信号表：与工具侧共用同一张，停止信号才不会各记各的。 */
+    readonly signals?: SessionSignals
+  } = {},
 ): DshSessionPort {
   const ops = createSessionOps({
     ctx,
@@ -227,6 +235,7 @@ export function createDshSessionPort(
     options: {
       ...(options.hidden === undefined ? {} : { hidden: options.hidden }),
       ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+      ...(options.signals === undefined ? {} : { signals: options.signals }),
       origin: { source: 'session' },
     },
   })
@@ -239,7 +248,8 @@ export function createDshSessionPort(
     followup: (sessionId, text, source) => ops.followup(sessionId, text, source),
     knows: (sessionId) => ops.knows(sessionId),
     agent: (sessionId) => ops.agent(sessionId),
-    probe: (sessionId) => ops.probe(sessionId),
+    probe: (sessionId, since) => ops.probe(sessionId, since),
+    observe: (sessionId, type, data) => ops.observe(sessionId, type, data),
   }
 }
 
@@ -340,7 +350,12 @@ export function createDshPorts(
   ctx: ServiceLookup,
   log: (line: string) => void,
   runs?: RunLedger,
-  options: { readonly hidden?: () => boolean; readonly workspace?: () => string | undefined } = {},
+  options: {
+    readonly hidden?: () => boolean
+    readonly workspace?: () => string | undefined
+    /** 会话事件信号表：与工具侧共用同一张，停止信号才不会各记各的。 */
+    readonly signals?: SessionSignals
+  } = {},
 ): DshPorts {
   const ports: Record<string, unknown> = {
     sessions: createDshSessionPort(ctx, log, runs, options),

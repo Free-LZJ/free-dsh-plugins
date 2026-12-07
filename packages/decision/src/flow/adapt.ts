@@ -48,6 +48,8 @@ export function actionToFlowNode(action: ActionNode<ActionSpecLike, TaskContext>
           ok: true,
           detail: outcome.detail,
           ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }),
+          // 动作产出的变量交给执行器写进 vars：会话报上来的结果要能被后面的节点读到。
+          ...(outcome.output === undefined ? {} : { output: outcome.output }),
         }
       }
       return {

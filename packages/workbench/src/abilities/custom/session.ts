@@ -17,7 +17,7 @@
 
 import { defineAction, shortSessionId } from '@free-lzj/dsh-decision'
 import type { ActionNode, ActionOutcome, ActionSpecLike, SuspendSpec, TaskContext, WaitProbe } from '@free-lzj/dsh-decision'
-import { SESSION_WAIT_PREFIX } from '../actions/session.ts'
+import { milestoneOf, SESSION_WAIT_PREFIX } from '../actions/session.ts'
 import {
   describe, failure, portsOf,
   type DshPorts, type DshSessionPort, type SessionQueryLike,
@@ -290,12 +290,34 @@ export const waitAction: ActionNode<SessionWaitSpec, TaskContext> = defineAction
     if (target === undefined || target === '') {
       return failure('session.wait 缺少 sessionId：要写明等哪个会话', 'config')
     }
-    // 这次唤醒就是它跑完了：直接往下走，不再挂一次。
-    if (context.signal?.['sessionId'] === target) {
-      return { ok: true, detail: `会话 ${shortId(target)} 已经跑完`, sessionId: target, data: { sessionId: target, resumed: true } }
+    // 人点「继续」放行（`human:` 令牌）：回到等待，别把「放行」当成「它报完成」。
+    if (context.signal?.['sessionId'] === target && typeof context.signal['token'] === 'string' && !context.signal['token'].startsWith(SESSION_WAIT_PREFIX)) {
+      const wait = waitForSession(target, spec.minutes, context.now)
+      return { ok: true, detail: wait.detail, sessionId: target, data: { sessionId: target, resumed: true, rearmed: true }, wait }
     }
-    // 已经干完的会话就别挂起了（问一次很便宜，挂一轮是 15 秒起）。
-    const verdict = await (portsOf(context).sessions as DshSessionPort).probe(target).catch(() => undefined)
+    // 这次唤醒就是它报了里程碑：直接往下走，不再挂一次。
+    if (context.signal?.['sessionId'] === target) {
+      const report = milestoneOf(context.signal)
+      if (report.failed) {
+        return {
+          ok: false,
+          message: report.detail === '' ? `会话 ${shortId(target)} 报告这一格没做成` : report.detail,
+          failure: 'transient',
+          sessionId: target,
+          data: { sessionId: target, resumed: true, milestone: 'failed' },
+        }
+      }
+      return {
+        ok: true,
+        detail: report.detail === '' ? `会话 ${shortId(target)} 报了完成` : report.detail,
+        sessionId: target,
+        data: { sessionId: target, resumed: true, milestone: 'done' },
+        ...(Object.keys(report.output).length === 0 ? {} : { output: report.output }),
+      }
+    }
+    // 已经报过完成的会话就别挂起了（问一次很便宜，挂一轮是 15 秒起）。
+    const since = context.task.phase.phase === 'waiting' ? context.task.phase.since : undefined
+    const verdict = await (portsOf(context).sessions as DshSessionPort).probe(target, since).catch(() => undefined)
     if (verdict?.ready === true) {
       return { ok: true, detail: `会话 ${shortId(target)} 本来就干完了`, sessionId: target, data: { sessionId: target, ready: true } }
     }
@@ -317,16 +339,26 @@ export function sessionWaitProbe(ports: DshPorts): WaitProbe {
   return {
     id: 'session',
     prefix: SESSION_WAIT_PREFIX,
-    async probe(wait) {
+    async probe(wait, task) {
       // 只认自己那类等待：别的令牌（工单回信、邮件回信）让提供方回答。
       if (!wait.token.startsWith(SESSION_WAIT_PREFIX)) return undefined
       const sessionId = wait.token.slice(SESSION_WAIT_PREFIX.length)
-      const verdict = await sessions.probe(sessionId)
+      // 只看「这次等待开始之后」发生的停止：上一轮被停过、人又让会话继续跑了的，
+      // 不该让下一次等待一上来就判成停止。
+      // 契约上 `task` 一定有 `phase`，但探针也被单测直接调用；读不到就当「不知道开始时间」，
+      // 那只会让「停止」这条判据更保守（不认历史停止），不会凭空判完成。
+      const phase = (task as { readonly phase?: { readonly phase?: string; readonly since?: string } } | undefined)?.phase
+      const since = phase?.phase === 'waiting' ? phase.since : undefined
+      const verdict = await sessions.probe(sessionId, since)
       return {
         ready: verdict.ready,
         // 状态要一直报出来，不只在 ready 时：执行器靠 running 给等待续期，
         // 否则跑得久的会话到点就被判失败。
         ...(verdict.status === undefined ? {} : { status: verdict.status }),
+        // 停止是明确事实：执行器据此把这一格转成人处理，不判完成、也不判超时失败。
+        ...(verdict.stop === undefined
+          ? {}
+          : { stopped: { reason: verdict.stop.reason, detail: verdict.detail, at: verdict.stop.at } }),
         ...(verdict.ready
           ? { payload: { sessionId, ...(verdict.status === undefined ? {} : { status: verdict.status }) } }
           : {}),

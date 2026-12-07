@@ -46,6 +46,36 @@ export interface Failure {
   readonly message: string
 }
 
+/**
+ * 等待方主动报上来的进度（会话每轮结束时调工具上报一次）。
+ *
+ * 只是给人看的：它**不改变等待**，也不代表完成。完成仍以 {@link WaitStop} 之外的
+ * `ready` 信号为准——把"报了进度"当"干完了"正是这次要修的错。
+ */
+export interface WaitProgress {
+  /** 上报方自己的状态词（例如 `working`）。 */
+  readonly status: string
+  /** 一句话进度；界面直接展示。 */
+  readonly detail?: string
+  /** 上报时间（ISO）。 */
+  readonly at?: string
+}
+
+/**
+ * 等待的主体明确停下了：被用户停止、被父级取消、被宿主中断。
+ *
+ * **不是失败**：这一格留在等待里，人得自己决定继续还是放弃；引擎不自动判超时，
+ * 也不把它算成完成。
+ */
+export interface WaitStop {
+  /** 停止原因：`user` 是用户手动停止，其余是系统中断。 */
+  readonly reason: string
+  /** 给人看的一句话。 */
+  readonly detail?: string
+  /** 停止发生的时刻（ISO）。 */
+  readonly at?: string
+}
+
 /** 在等什么。判别字段是 `on`，不是若干可空的平铺字段。 */
 interface WaitBase {
   /** 唤醒令牌；恢复入口按它找到"在等哪一次"。 */
@@ -54,6 +84,10 @@ interface WaitBase {
   readonly detail: string
   /** 超时时间（ISO）。到点仍没等到 → 这一轮以 `failed.transient` 收场。 */
   readonly deadline?: string
+  /** 等待方上报的进度；只有人会读它。 */
+  readonly progress?: WaitProgress
+  /** 等待方已经停下：不再自动判超时，等人处理。 */
+  readonly stopped?: WaitStop
 }
 
 /** 等一个会话干完（或一个外部主体给出回信）。 */
@@ -358,6 +392,32 @@ export interface Task {
   readonly activeRunId?: string
   /** 只由迁移写入；告诉我它原本是旧模型的哪种状态。 */
   readonly migratedFrom?: MigratedFrom
+}
+
+/**
+ * 会话自己报上来的「这一轮干到哪了」。
+ *
+ * 这是唯一能把「会话这一格」判成完成的信号。宿主报空闲、这一轮正常结束都不算：
+ * 会话可能只是停下来问问题，也可能被用户按了停止。所以会话每轮结束报一次，
+ * 由它说自己完成没完成、结果是什么。
+ */
+export interface MilestoneReport {
+  /**
+   * `working` 只更新看板上的进度；其余三种结束这一格的等待。
+   * `failed` 是「这活干不成」，`blocked` 是「卡住了要人做决定」。
+   */
+  readonly status: 'working' | 'done' | 'failed' | 'blocked'
+  /** 一句话结果；`done` / `failed` 没有它就说不清「完成了什么/卡在哪」。 */
+  readonly result?: string
+  /** 结构化结果；并进唤醒载荷，后续节点可以当变量用。 */
+  readonly data?: Readonly<Record<string, unknown>>
+}
+
+/** 上报的结果。 */
+export interface MilestoneAck {
+  readonly ok: boolean
+  /** 一句人话：记下了、唤醒了，或者为什么没人接。 */
+  readonly message: string
 }
 
 /** 连接器回写节点时要改的那几个字段。 */

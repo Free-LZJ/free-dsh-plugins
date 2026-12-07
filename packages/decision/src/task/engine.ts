@@ -36,7 +36,7 @@ import {
 import type { TaskConnector, TaskTestAnswer, TaskTestRef, WaitProbe } from './connector.ts'
 import type { EmitAck, TaskEvent } from './event.ts'
 import type { ActionNode } from './node.ts'
-import type { Handling, NodePatch, Task, TaskConnectorInfo, TaskState } from './record.ts'
+import type { Handling, MilestoneAck, MilestoneReport, NodePatch, Task, TaskConnectorInfo, TaskState } from './record.ts'
 import { TASK_MIGRATION_VERSION } from './migrate.ts'
 import { OwnedRegistry, RegistrationConflict, TriggerRegistry } from './registry.ts'
 import { TaskRunner, type ResumeInput, type UndoResult } from './runner.ts'
@@ -739,6 +739,23 @@ export class TaskEngine {
   async resume(input: ResumeInput): Promise<UndoResult> {
     await this.readyForTasks()
     const result = await this.runner.resume(input)
+    if (result.ok) this.bump()
+    return result
+  }
+
+  /**
+   * 会话报了一次里程碑：完成、失败、卡住，或只是报个进度。
+   *
+   * 这是「会话这一格什么时候算完成」的唯一答案。宿主状态（running/idle）只用来
+   * 发现**被停止**，从来不用来判完成——会话跑完一轮可能只是停下来问问题。
+   * 会话侧无法自己反查任务，所以按「谁在等这个会话」来认领。
+   * @param sessionId - 报上来的会话。
+   * @param report - 它说这一轮干到哪了。
+   * @returns 结果与一句人话。
+   */
+  async reportMilestone(sessionId: string, report: MilestoneReport): Promise<MilestoneAck> {
+    await this.readyForTasks()
+    const result = await this.runner.reportMilestone(sessionId, report)
     if (result.ok) this.bump()
     return result
   }

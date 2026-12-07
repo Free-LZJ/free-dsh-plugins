@@ -21,6 +21,7 @@
  */
 
 import { DEFAULT_RUN } from './record.ts'
+import type { WaitProgress, WaitStop } from './record.ts'
 import type {
   Failure,
   FailureKind,
@@ -271,7 +272,17 @@ function waitOf(raw: unknown, fallbackToken: string): Wait | undefined {
   const detail = text(source['detail']) ?? ''
   const token = text(source['token']) ?? fallbackToken
   const deadline = text(source['deadline'])
-  const head = { token, detail, ...(deadline === undefined ? {} : { deadline }) }
+  const progress = waitProgressOf(source['progress'])
+  const stopped = waitStopOf(source['stopped'])
+  // 进度与停止对四种等待都适用：读路径不重建它们，写下去的字段就会在存储层被吃掉
+  // （SQLite 仓储走这个严格解析，不是 JSON 原样读）。
+  const head = {
+    token,
+    detail,
+    ...(deadline === undefined ? {} : { deadline }),
+    ...(progress === undefined ? {} : { progress }),
+    ...(stopped === undefined ? {} : { stopped }),
+  }
   switch (source['on']) {
     case 'session': {
       const sessionId = text(source['sessionId'])
@@ -289,6 +300,36 @@ function waitOf(raw: unknown, fallbackToken: string): Wait | undefined {
       return { ...head, on: 'external' }
     default:
       return undefined
+  }
+}
+
+/** 解析等待方上报的进度。 */
+function waitProgressOf(raw: unknown): WaitProgress | undefined {
+  const source = loose(raw)
+  if (source === undefined) return undefined
+  const status = text(source['status'])
+  if (status === undefined) return undefined
+  const detail = text(source['detail'])
+  const at = text(source['at'])
+  return {
+    status,
+    ...(detail === undefined ? {} : { detail }),
+    ...(at === undefined ? {} : { at }),
+  }
+}
+
+/** 解析等待方「已经停下」的事实。 */
+function waitStopOf(raw: unknown): WaitStop | undefined {
+  const source = loose(raw)
+  if (source === undefined) return undefined
+  const reason = text(source['reason'])
+  if (reason === undefined) return undefined
+  const detail = text(source['detail'])
+  const at = text(source['at'])
+  return {
+    reason,
+    ...(detail === undefined ? {} : { detail }),
+    ...(at === undefined ? {} : { at }),
   }
 }
 

@@ -23,11 +23,16 @@
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
     },
+    "./preset-milestone": {
+      "types": "./lib/types/preset/milestone.d.ts",
+      "default": "./lib/preset-milestone.js"
+    },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
   "files": [
     "lib/index.js",
+    "lib/preset-milestone.js",
     "lib/client.js",
     "lib/client.flow-pages.js",
     "lib/types/**/*.d.ts",

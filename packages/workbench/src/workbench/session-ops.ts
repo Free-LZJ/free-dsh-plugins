@@ -82,10 +82,82 @@ export interface ServiceLookup {
 
 /** 一次「会话干完了吗」的探视结果。 */
 export interface SessionProbe {
+  /** 只有会话自己报了完成才为真。宿主空闲**不算**。 */
   readonly ready: boolean
   readonly status?: 'idle' | 'running'
+  /**
+   * 会话明确停下了：用户按了停止、被父级取消、被宿主中断。
+   *
+   * 执行器据此把这一格转成「等人处理」——停止既不是完成，也不该等超时判失败。
+   */
+  readonly stop?: { readonly reason: string; readonly at: string }
   /** 一句给看板/记录看的说明。 */
   readonly detail: string
+}
+
+/**
+ * 会话日志里「上一轮怎么结束的」。
+ *
+ * 记的是事实（`turn/start` / `turn/end` 与结束原因），不是判断：判断留给
+ * {@link SessionOps.probe}。这样宿主事件怎么来、有多少种原因都不影响这里。
+ */
+export interface SessionSignals {
+  /** 记一条会话事件；只认 `turn/start` 与 `turn/end`，别的直接忽略。 */
+  recordEvent(sessionId: string, type: string | undefined, data: unknown): void
+  /** 这个会话最近一次是「被停下」吗；不是就返回 undefined。 */
+  lastStop(sessionId: string): { readonly reason: string; readonly at: string } | undefined
+}
+
+/**
+ * 造一张信号表。
+ *
+ * 用**时间**而不是序号对话：探针只问「这条停止发生在我开始等之后吗」，而任务那边
+ * 记的 `phase.since` 也是时间。一个进程内的时间戳够用，不必引入全局序号。
+ * @returns 信号表。
+ */
+export function createSessionSignals(): SessionSignals {
+  type TurnFact =
+    | { readonly kind: 'start'; readonly at: string }
+    | { readonly kind: 'end'; readonly at: string; readonly stopped?: string }
+  const facts = new Map<string, TurnFact>()
+  return {
+    recordEvent(sessionId, type, data) {
+      if (type !== 'turn/start' && type !== 'turn/end') return
+      const at = new Date().toISOString()
+      if (type === 'turn/start') {
+        facts.set(sessionId, { kind: 'start', at })
+        return
+      }
+      const reason = turnEndReason(data)
+      if (reason === undefined) {
+        facts.set(sessionId, { kind: 'end', at })
+        return
+      }
+      // `aborted` 才是「被停下」；completed / error / max-tokens 都是这一轮正常收尾。
+      facts.set(sessionId, { kind: 'end', at, ...(reason.kind === 'aborted' ? { stopped: cancelKind(reason) } : {}) })
+    },
+    lastStop(sessionId) {
+      const fact = facts.get(sessionId)
+      if (fact?.kind !== 'end' || fact.stopped === undefined) return undefined
+      return { reason: fact.stopped, at: fact.at }
+    },
+  }
+}
+
+/** `turn/end` 的 reason；形状不对时 undefined。 */
+function turnEndReason(data: unknown): { readonly kind: string; readonly reason?: { readonly kind?: string } } | undefined {
+  if (typeof data !== 'object' || data === null) return undefined
+  const reason = (data as { readonly reason?: unknown }).reason
+  if (typeof reason !== 'object' || reason === null) return undefined
+  const kind = (reason as { readonly kind?: unknown }).kind
+  if (typeof kind !== 'string') return undefined
+  return reason as { readonly kind: string; readonly reason?: { readonly kind?: string } }
+}
+
+/** 取消原因（user / parent / hook / disposed）；读不出来时落 unknown。 */
+function cancelKind(reason: { readonly reason?: { readonly kind?: string } }): string {
+  const inner = reason.reason?.kind
+  return typeof inner === 'string' && inner !== '' ? inner : 'unknown'
 }
 
 /** 会话端口的全部动词。 */
@@ -100,7 +172,9 @@ export interface SessionOps {
   /** 取一只活着的 agent：插话要拿到它本体才有 `steer`。 */
   agent(sessionId: string): Promise<ControllerAgentLike | undefined>
   /** 看一眼这个会话干完没有。**不阻塞**：到期扫描每隔几秒就问一遍所有在等的任务。 */
-  probe(sessionId: string): Promise<SessionProbe>
+  probe(sessionId: string, since?: string): Promise<SessionProbe>
+  /** 记一条会话事件（`session/event`）；工作台在宿主事件里调它。 */
+  observe(sessionId: string, type: string | undefined, data: unknown): void
 }
 
 /** 刚建出来的会话。 */
@@ -123,6 +197,8 @@ export interface SessionOpsOptions {
   readonly hidden?: () => boolean
   /** 工作台专属工作区根：只有落在它下面才整块隐藏。 */
   readonly workspace?: () => string | undefined
+  /** 会话事件信号表；不传就自建一张（工具侧与连接器侧要共用同一张才互通）。 */
+  readonly signals?: SessionSignals
   /** 台账归属的来源标签（`open_session`、`session`……）。 */
   readonly origin: RunOrigin
 }
@@ -134,11 +210,6 @@ export interface SessionOpsDeps {
   readonly runs?: RunLedger
   readonly options: SessionOpsOptions
 }
-
-/** 新行在宿主报状态之前的宽限：刚建出来的会话也是 idle。 */
-const PROBE_GRACE_MS = 60_000
-/** 旧宿主不报状态时的放行宽限（给超时那条更准确的原因留余地）。 */
-const PROBE_UNKNOWN_MS = 120_000
 
 /**
  * 造会话端口。
@@ -154,10 +225,8 @@ export function createSessionOps(deps: SessionOpsDeps): SessionOps {
   const agents = new Map<string, ControllerAgentLike>()
   /** 本端口建过的会话集合。 */
   const created = new Set<string>()
-  /** 建出来的时刻：刚建好的会话也是 idle，得靠它区分「还没开跑」与「已经干完」。 */
-  const bornAt = new Map<string, number>()
-  /** 见过它 running 的会话：之后再看到 idle 才算真的干完了。 */
-  const sawRunning = new Set<string>()
+  /** 会话事件的信号表：探针靠它认出「被用户停止」与「这一轮正常收尾」。 */
+  const signals = deps.options.signals ?? createSessionSignals()
   /** 建会话时就定下的归属：`attachSession` 再来一次不必重挂。 */
   const assigned = new Map<string, string>()
 
@@ -233,21 +302,35 @@ export function createSessionOps(deps: SessionOpsDeps): SessionOps {
         }
       }
       const cwd = workspacePath ?? request.cwd
-      let sessionId: string
-      try {
+      const create = async (preset: string | undefined): Promise<string> => {
         const result = await service.create({
           ...(workspaceId === undefined ? { cwd } : { workspaceId }),
-          ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+          ...(preset === undefined ? {} : { agentPreset: preset }),
         })
-        sessionId = result.sessionId
+        return result.sessionId
+      }
+      let sessionId: string
+      try {
+        sessionId = await create(request.agentPreset)
       } catch (error: unknown) {
-        // 工作区是这次调用新建出来的：会话没建成就把它撤掉，否则侧边栏会多一个空工作区，
-        // 用户会以为是「有人在这里建了个空项目」。
-        await rollback(table, freshWorkspace)
-        throw error
+        // preset 用不了（宿主没装那条声明、或它加载失败）不该让整条派单失败：退回默认
+        // 组合再建一次，少的只是里程碑工具，会话照样能干活。没有指定 preset 时不重试——
+        // 那就不是 preset 的问题，再试一次只会把同一个错抛两遍。
+        if (request.agentPreset === undefined) {
+          // 工作区是这次调用新建出来的：会话没建成就把它撤掉，否则侧边栏会多一个空工作区，
+          // 用户会以为是「有人在这里建了个空项目」。
+          await rollback(table, freshWorkspace)
+          throw error
+        }
+        deps.log(`会话 preset「${request.agentPreset}」用不了（${describe(error)}），退回默认组合`)
+        try {
+          sessionId = await create(undefined)
+        } catch (retryError: unknown) {
+          await rollback(table, freshWorkspace)
+          throw retryError
+        }
       }
       created.add(sessionId)
-      bornAt.set(sessionId, Date.now())
       if (workspaceId !== undefined) assigned.set(sessionId, workspaceId)
       const hidden = deps.options.hidden?.() !== false
       const hideWorkspace = hidden && isWorkbenchWorkspace(workspacePath, deps.options.workspace?.())
@@ -322,7 +405,23 @@ export function createSessionOps(deps: SessionOpsDeps): SessionOps {
       return resolved.agent
     },
 
-    async probe(sessionId) {
+    observe(sessionId, type, data) {
+      signals.recordEvent(sessionId, type, data)
+    },
+
+    async probe(sessionId, since) {
+      // 停止优先于一切：会话被用户停掉、被父级取消、被宿主中断时，这一格要停下等人。
+      // 旧实现在这里看 `status === 'idle'` 就判「会话跑完了」——可是用户按了停止也是
+      // idle，于是「我停了它」被当成「它干完了」，后面的节点照常跑。停止是事实，
+      // 不是完成。
+      const stop = signals.lastStop(sessionId)
+      if (stop !== undefined && (since === undefined || stop.at >= since)) {
+        return {
+          ready: false,
+          detail: stop.reason === 'user' ? '会话被手动停止' : `会话被中断（${stop.reason}）`,
+          stop,
+        }
+      }
       const service = controller()
       if (service === undefined) return { ready: false, detail: '这个部署没有会话服务，判不了会话状态' }
       let agent = agents.get(sessionId)
@@ -333,22 +432,15 @@ export function createSessionOps(deps: SessionOpsDeps): SessionOps {
         agents.set(sessionId, agent)
       }
       const status = agent.status
-      // 不是本进程建的会话（重启后接着等的那种）：从第一次看见它开始算宽限，
-      // 否则 `age` 永远是 0，这条链会一直等到超时。
-      const born = bornAt.get(sessionId) ?? Date.now()
-      bornAt.set(sessionId, born)
-      const age = Date.now() - born
-      if (status === 'running') {
-        sawRunning.add(sessionId)
-        return { ready: false, status, detail: '会话还在跑' }
+      if (status === 'running') return { ready: false, status, detail: '会话还在跑' }
+      // 宿主 idle 只说明「这一轮没有 driver」：可能只是停下来问一句话、等下一步输入，
+      // 也可能是刚建出来还没开跑。**完成只能由会话自己报里程碑**（引擎的
+      // reportMilestone），所以这里永远不判 ready——把 idle 当完成是这次要修的错。
+      return {
+        ready: false,
+        ...(status === undefined ? {} : { status }),
+        detail: '会话还没报完成',
       }
-      if (status === 'idle') {
-        // 刚建出来的会话也是 idle：没见过它跑就先宽限一分钟，别把「还没开跑」当成「干完了」。
-        if (sawRunning.has(sessionId) || age >= PROBE_GRACE_MS) return { ready: true, status, detail: '会话跑完了' }
-        return { ready: false, status, detail: '会话还没开跑' }
-      }
-      // 旧宿主不报状态：按时间放行，别让整条链永远挂着（超时那条会给出更准确的原因）。
-      return { ready: age >= PROBE_UNKNOWN_MS, detail: '宿主没报会话状态，按 2 分钟宽限放行' }
     },
   }
 }

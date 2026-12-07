@@ -8,3 +8,13 @@
 - insert:
     - id: workbench
       name: '@free-lzj/dsh-workbench'
+    # 任务流会话专用的工具组合：里程碑工具只装在这里，别的会话看不见它。
+    # 会话动作默认用它（见 actions/session.ts 的 WORKBENCH_TASK_PRESET）；
+    # 宿主没装载这条声明时会话仍能建出来，只是退回默认组合。
+    - id: workbench-task-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: workbench-task
+        plugins:
+          - id: workbench-task-milestone
+            name: '@free-lzj/dsh-workbench/preset-milestone'

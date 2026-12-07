@@ -12,7 +12,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { RunLedger } from '../runs/ledger.ts'
-import { createSessionOps, type ServiceLookup } from './session-ops.ts'
+import { createSessionOps, type ServiceLookup, type SessionProbe, type SessionSignals } from './session-ops.ts'
 
 /** 连接器可以调的那几个会话动词。 */
 export interface WorkbenchSessionPort {
@@ -26,6 +26,10 @@ export interface WorkbenchSessionPort {
   rename(sessionId: string, title: string): Promise<void>
   setPermission(sessionId: string, preset: string): void
   followup(sessionId: string, text: string, source: Readonly<Record<string, unknown>>): Promise<void>
+  /** 看一眼会话状态；`since` 之后发生的停止才算这次等待的。 */
+  probe(sessionId: string, since?: string): Promise<SessionProbe>
+  /** 记一条会话事件；工作台在 `session/event` 里调它。 */
+  observe(sessionId: string, type: string | undefined, data: unknown): void
 }
 
 /**
@@ -42,7 +46,12 @@ export function createWorkbenchSessionPort(
   ctx: Context,
   log: (line: string) => void,
   runs?: RunLedger,
-  options: { readonly hidden?: () => boolean; readonly workspace?: () => string | undefined } = {},
+  options: {
+    readonly hidden?: () => boolean
+    readonly workspace?: () => string | undefined
+    /** 会话事件信号表：与连接器侧共用同一张。 */
+    readonly signals?: SessionSignals
+  } = {},
 ): WorkbenchSessionPort {
   const ops = createSessionOps({
     // 本包是库，跟宿主各自解析到的 cordis 版本可能不同：运行时是同一个对象，
@@ -53,6 +62,7 @@ export function createWorkbenchSessionPort(
     options: {
       ...(options.hidden === undefined ? {} : { hidden: options.hidden }),
       ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+      ...(options.signals === undefined ? {} : { signals: options.signals }),
       origin: { source: 'open_session' },
     },
   })
@@ -62,5 +72,7 @@ export function createWorkbenchSessionPort(
     rename: (sessionId, title) => ops.rename(sessionId, title),
     setPermission: (sessionId, preset) => ops.setPermission(sessionId, preset),
     followup: (sessionId, text, source) => ops.followup(sessionId, text, source),
+    probe: (sessionId, since) => ops.probe(sessionId, since),
+    observe: (sessionId, type, data) => ops.observe(sessionId, type, data),
   }
 }

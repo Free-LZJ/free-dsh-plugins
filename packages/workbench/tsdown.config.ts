@@ -78,6 +78,20 @@ export default defineConfig([
     clean: false,
     outputOptions: { entryFileNames: 'index.js' },
   },
+  {
+    // The task-milestone tool, mounted **only** by the `workbench-task` agent
+    // preset: the tool it registers has to stay invisible to every other
+    // conversation, so it cannot ride along with the global host entry.
+    name: `${PACKAGE_NAME}/preset-milestone`,
+    entry: { 'preset-milestone': 'lib/types/preset/milestone.js' },
+    outDir: 'lib',
+    format: 'esm',
+    platform: 'node',
+    dts: false,
+    sourcemap: true,
+    clean: false,
+    outputOptions: { entryFileNames: 'preset-milestone.js' },
+  },
   // Eager shell. It has no code-split siblings, so the installed module table
   // never has to preload a static dependency before materializing this entry.
   browserFace('client', { client: 'lib/types/client/index.js' }, 'client.js'),

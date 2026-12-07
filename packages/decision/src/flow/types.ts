@@ -261,6 +261,8 @@ export interface FlowContext {
     readonly detail: string
     readonly failure?: FailureKind
     readonly sessionId?: string
+    /** 这一格产出的变量；由执行器写进 {@link FlowContext.vars}。 */
+    readonly output?: Readonly<Record<string, unknown>>
     /** 动作要等外部回信：交回执行器挂起，而不是当作做完。 */
     readonly wait?: SuspendSpec
   }>

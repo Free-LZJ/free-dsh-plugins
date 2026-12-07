@@ -45,6 +45,13 @@ export interface NodeOutcome {
   /** 结构化证据（会话模式、模型名、答案摘要…），写进节点记录的 `data`。 */
   readonly data?: Readonly<Record<string, unknown>>
   /**
+   * 这一格产出的变量：交给图上的后续节点当 `{name}` 用。
+   *
+   * 与 `data` 的区别是**流向**：`data` 只写进记录给人看，`output` 会进图的 `vars`，
+   * 后面的节点真的读得到。会话干完时报上来的结果就走这里。
+   */
+  readonly output?: Readonly<Record<string, unknown>>
+  /**
    * 这一格要等外部回信（会话干完、人工确认、定时到点）。
    *
    * 与 `status` 不冲突：`wait` 表示「派发成功、但还没做完」，链停在这里等信号；
@@ -95,6 +102,8 @@ export type ActionOutcome =
       readonly undo?: () => Promise<void>
       readonly status?: 'continue' | 'stop'
       readonly data?: Readonly<Record<string, unknown>>
+      /** 交给后续节点的变量；与 {@link NodeOutcome.output} 同一个方向。 */
+      readonly output?: Readonly<Record<string, unknown>>
       /** 派发成功但要等回信：这一格挂起，直到 {@link SuspendSpec} 说明的信号到达。 */
       readonly wait?: SuspendSpec
     }
@@ -146,6 +155,7 @@ export function defineAction<TSpec, TContext>(
           ...(outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }),
           ...(outcome.undo === undefined ? {} : { undo: outcome.undo }),
           ...(outcome.data === undefined ? {} : { data: outcome.data }),
+          ...(outcome.output === undefined ? {} : { output: outcome.output }),
           ...(outcome.wait === undefined ? {} : { wait: outcome.wait }),
         }
       }
