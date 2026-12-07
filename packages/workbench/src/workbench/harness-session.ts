@@ -27,7 +27,14 @@ export interface HarnessAgentLike {
   }): unknown
   /** Stop the current turn. */
   cancel?(): unknown
-  /** Whether the agent is driving a turn right now. */
+  /**
+   * 生命周期状态：`running` 表示正驾着一个 turn。
+   *
+   * 宿主 Agent 的权威字段（`@deepseek-ai/dsh-agent` 的 Agent 接口，转场时发
+   * `agent/status`）。探测活跃状态先看它。
+   */
+  readonly status?: string
+  /** 更早的部署给过这个；只在没有 `status` 时回落。 */
   isActive?(): boolean
 }
 
@@ -133,19 +140,36 @@ function summarize(text: string): string {
 }
 
 /**
+ * Is this agent driving a turn right now, or can nobody say?
+ *
+ * `status` is the host's answer (the Agent interface mirrors every `agent/status`
+ * transition); `isActive()` is what older deployments exposed instead. Reading
+ * the wrong one does not fail loudly — it makes every row look permanently live,
+ * which is exactly the bug this ordering fixes.
+ * @param agent - one live agent.
+ * @returns true / false, or undefined when neither source exists.
+ */
+function drivingNow(agent: HarnessAgentLike): boolean | undefined {
+  if (typeof agent.status === 'string') return agent.status === 'running'
+  if (typeof agent.isActive === 'function') return agent.isActive() === true
+  return undefined
+}
+
+/**
  * Whether the host can answer "which session is driving a turn right now".
  *
- * Having `list()` is not enough: only `isActive()` on a live agent separates
- * "nobody is running" from "this deployment cannot say". With a service that
- * never reported activity, treating the empty result as fact would settle every
- * session row as finished — including sessions that are running right now — so
- * the caller asks this first and keeps `active` unknown when it answers false.
+ * Having `list()` is not enough: only a live agent that reports `status` (or,
+ * on older deployments, `isActive()`) separates "nobody is running" from "this
+ * deployment cannot say". With a service that never reported activity, treating
+ * the empty result as fact would settle every session row as finished —
+ * including sessions that are running right now — so the caller asks this first
+ * and keeps `active` unknown when it answers false.
  * @param agents - the agents service, when composed.
- * @returns true when at least one live agent exposes `isActive`.
+ * @returns true when at least one live agent can report activity.
  */
 export function canReportActivity(agents: HarnessAgentsLike | undefined): boolean {
   if (agents?.list === undefined) return false
-  return agents.list().some(agent => typeof agent.isActive === 'function')
+  return agents.list().some(agent => drivingNow(agent) !== undefined)
 }
 
 /**
@@ -160,7 +184,7 @@ export function runningSessionsOf(agents: HarnessAgentsLike | undefined): readon
   if (agents?.list === undefined) return []
   const running: RunningAgent[] = []
   for (const agent of agents.list()) {
-    if (agent.isActive?.() !== true) continue
+    if (drivingNow(agent) !== true) continue
     const sessionId = agent.session?.id
     if (sessionId === undefined) continue
     const cwd = agent.session?.header?.cwd
