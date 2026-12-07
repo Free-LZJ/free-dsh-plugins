@@ -6,7 +6,10 @@
     "jsx": "react-jsx",
     // Keep DSH declarations on this package's physical copies; the contract
     // itself is source-mapped through the root workspace path.
+    // 这里覆盖 paths 会整份替换 tsconfig.base 的映射，工作区库包必须在这里逐个补齐；
+    // 漏掉的包会退回 node_modules → lib/types，而 CI 的 typecheck 跑在 build 之前，那里还没有 lib。
     "paths": {
+      "@free-lzj/dsh-decision": ["../../packages/decision/src/index.ts"],
       "@free-lzj/dsh-host-http": ["../../packages/host-http/src/index.ts"],
       "@free-lzj/dsh-workbench-contract": ["../../packages/workbench-contract/src/index.ts"],
       "@deepseek-ai/*": ["./node_modules/@deepseek-ai/*"]
