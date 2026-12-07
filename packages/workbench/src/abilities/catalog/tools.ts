@@ -6,6 +6,7 @@
  * @module @free-lzj/dsh-workbench/abilities/catalog/tools
  */
 
+import { introOfTool, originOfTool } from '../inventory.ts'
 import type { AbilityEntry, AbilityGroup } from '../protocol.ts'
 import { paramsOf } from './params.ts'
 
@@ -46,6 +47,32 @@ export function groupOfTool(name: string): AbilityGroup {
   return 'other'
 }
 
+/** 一句话的上限：超过这个长度，一行就不再是「一句话」。 */
+const LEAD_LIMIT = 120
+
+/**
+ * 第三方描述只取首句。
+ *
+ * MCP 工具是用户自己装的，写死一张中文表第二天就过期（服务器换版本、加工具、改文案），
+ * 所以**不翻译**：沿用服务器自带的描述，只截到第一句。中文表里不会出现 500 字的英文规格，
+ * 也不会出现「某个主的 MCP 装了个新工具，页面上一片空白」。
+ * @param text - 工具自己的描述。
+ * @returns 首句或描述标题；本来就很短就原样返回。
+ */
+function leadOf(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  // 有些服务器把描述写成「一句话 + ## 功能概述 + 用法」，第一段落就是它的一句话。
+  const heading = flat.search(/ #{1,6} /)
+  const lead = (heading > 0 ? flat.slice(0, heading) : flat).trim()
+  if (lead.length <= LEAD_LIMIT) return lead
+  const head = lead.slice(0, LEAD_LIMIT)
+  const stop = head.search(/[。！？；.!?;]/)
+  // 前 10 个字里出现的句号多半不是句子结尾（`v1.2`、`e.g.`），那种情况按词边界截。
+  if (stop >= 10) return head.slice(0, stop + 1)
+  const space = head.lastIndexOf(' ')
+  return `${space > 40 ? head.slice(0, space) : head}…`
+}
+
 /**
  * 把工具注册表翻成目录条目。
  *
@@ -60,11 +87,17 @@ export function toolAbilities(tools: ToolsLike | undefined): readonly AbilityEnt
   return definitions
     .map(definition => {
       const params = paramsOf(definition.parameters)
+      const description = definition.description ?? ''
+      const origin = originOfTool(definition.name)
       return {
         id: `tool:${definition.name}`,
         title: definition.name,
         group: groupOfTool(definition.name),
-        summary: definition.description ?? '',
+        // 归属与介绍来自本插件的清单：工具注册表只给 name/description/parameters，
+        // 说不清「这个工具是谁带来的」，而这一页的用处正是分清。清单没写介绍的
+        // 只有第三方 MCP 工具：它们的描述只取首句，不硬编中文。
+        summary: introOfTool(definition.name) ?? (origin.kind === 'mcp' ? leadOf(description) : description),
+        origin,
         source: 'tool' as const,
         // 注册在工具表里的东西就是模型能调的，不需要第二张白名单。
         callable: true,

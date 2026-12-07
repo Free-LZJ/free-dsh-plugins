@@ -27,6 +27,30 @@ export const GROUP_ORDER = [
 /** 一个分组。 */
 export type AbilityGroup = (typeof GROUP_ORDER)[number]
 
+/**
+ * 一个条目从哪来。
+ *
+ * 这是**数据不是文案**：插件名、MCP 服务器名都是专有名词（跟自定义能力的中文标题
+ * 一个待遇），不在两套字典里各存一份。
+ */
+export interface AbilityOrigin {
+  /** plugin：套件里的插件；host：DSH 自带；mcp：某个 MCP 服务器；other：认不出归属。 */
+  readonly kind: 'plugin' | 'host' | 'mcp' | 'other'
+  /** 展示名：插件的中文名、MCP 服务器名、「DSH 宿主」。 */
+  readonly label: string
+}
+
+/**
+ * 同一条能力的另一个入口：规则里写的那个动作 kind。
+ *
+ * 只带 id 与中文名：两个入口说的是同一件事，介绍一份就够（合并的意义就在这里），
+ * 页面也不再为同一份说明画两段。
+ */
+export interface AbilityAlternate {
+  readonly id: string
+  readonly title: string
+}
+
 /** 一个参数：够画一行「名字 类型 — 说明」，不多要。 */
 export interface AbilityParam {
   readonly name: string
@@ -45,6 +69,10 @@ export interface AbilityEntry {
   /** 一句话：它能干什么。 */
   readonly summary: string
   readonly source: AbilitySource
+  /** 谁提供的：页面按它区分来源，不再靠工具名猜。 */
+  readonly origin: AbilityOrigin
+  /** 同一条能力的流程入口（工具与动作并成一行后，动作挂在这里）。 */
+  readonly alternates?: readonly AbilityAlternate[]
   /** 能不能当工作流动作（工具默认能，服务按白名单，自定义按声明）。 */
   readonly callable: boolean
   /** 这个部署现在有没有它。 */

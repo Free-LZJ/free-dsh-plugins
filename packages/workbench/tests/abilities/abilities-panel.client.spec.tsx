@@ -14,7 +14,15 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AbilityEntry, AbilityGroup, AbilityParam, AbilitySource, CatalogResult } from '../../src/abilities/protocol.ts'
+import type {
+  AbilityAlternate,
+  AbilityEntry,
+  AbilityGroup,
+  AbilityOrigin,
+  AbilityParam,
+  AbilitySource,
+  CatalogResult,
+} from '../../src/abilities/protocol.ts'
 import { AbilitiesPanel, type AbilitiesPanelProps } from '../../src/client/abilities/AbilitiesPanel.tsx'
 import { zh } from '../../src/client/abilities/locales.ts'
 
@@ -39,20 +47,32 @@ interface EntryRest {
   readonly callable?: boolean
   readonly available?: boolean
   readonly params?: readonly AbilityParam[]
+  readonly origin?: AbilityOrigin
+  readonly alternates?: readonly AbilityAlternate[]
+}
+
+/** Where an entry of each source comes from, when a test does not say. */
+const ORIGIN_OF_SOURCE: Record<AbilitySource, AbilityOrigin> = {
+  tool: { kind: 'host', label: 'DSH 宿主' },
+  service: { kind: 'host', label: 'DSH 宿主' },
+  custom: { kind: 'plugin', label: '工作台' },
 }
 
 /** One catalog entry, with the boring members filled in. */
 function ability(id: string, title: string, group: AbilityGroup, rest: EntryRest = {}): AbilityEntry {
+  const source = rest.source ?? 'tool'
   const base = {
     id,
     title,
     group,
     summary: rest.summary ?? '',
-    source: rest.source ?? 'tool',
+    source,
+    origin: rest.origin ?? ORIGIN_OF_SOURCE[source],
     callable: rest.callable ?? false,
     available: rest.available ?? true,
   }
-  return rest.params === undefined ? base : { ...base, params: rest.params }
+  const withParams = rest.params === undefined ? base : { ...base, params: rest.params }
+  return rest.alternates === undefined ? withParams : { ...withParams, alternates: rest.alternates }
 }
 
 /** The catalog the route serves when a test does not care about failures. */
@@ -93,6 +113,9 @@ describe('the abilities page', () => {
     // The id is shown as-is, in the monospace line under the title.
     expect(screen.getByText('tool:read_file')).toBeTruthy()
     expect(screen.getByText(/共 4 个能力/)).toBeTruthy()
+    // 范围声明必须一直在：这张表只覆盖部署级注册，按会话/条件注册的工具取不到。
+    expect(screen.getByText(/只列部署级注册的能力/)).toBeTruthy()
+    expect(screen.getByText(/按会话作用域或按权限条件注册/)).toBeTruthy()
   })
 
   it('narrows the list by title, id and summary without asking the Host again', async () => {
@@ -147,6 +170,37 @@ describe('the abilities page', () => {
     expect(screen.getByText('string')).toBeTruthy()
     expect(screen.getByText('必填')).toBeTruthy()
     expect(screen.getByText('相对仓库根')).toBeTruthy()
+  })
+
+  it('says where an ability comes from and what it does, twin entry included', async () => {
+    show({
+      entries: [
+        ability('tool:session_interject', 'session_interject', 'session', {
+          summary: '往正在跑的会话里插一句话',
+          source: 'tool',
+          callable: true,
+          origin: { kind: 'plugin', label: '工作台' },
+          alternates: [{ id: 'session.interject', title: '向会话插话' }],
+        }),
+      ],
+      counts: { total: 1, available: 1, callable: 1 },
+    })
+    await screen.findByText('session_interject')
+    // 来源与类型是两个维度：谁是提供者，和它是工具还是流程动作。
+    expect(screen.getByText('工作台')).toBeTruthy()
+    expect(screen.getByText('工具')).toBeTruthy()
+    expect(screen.getByText('往正在跑的会话里插一句话')).toBeTruthy()
+    // 同一条能力的流程入口挂在同一行下面，不另画一行。
+    expect(screen.getByText('流程入口')).toBeTruthy()
+    expect(screen.getByText('session.interject')).toBeTruthy()
+    expect(screen.getByText('向会话插话')).toBeTruthy()
+
+    // 搜来源与搜动作 kind 都能命中同一个条目。
+    const search = screen.getByLabelText('搜索能力')
+    fireEvent.change(search, { target: { value: '工作台' } })
+    expect(screen.getByText('session_interject')).toBeTruthy()
+    fireEvent.change(search, { target: { value: 'session.interject' } })
+    expect(screen.getByText('session_interject')).toBeTruthy()
   })
 
   it('offers a retry when the catalog route fails', async () => {

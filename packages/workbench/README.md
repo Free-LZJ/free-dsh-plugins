@@ -208,7 +208,9 @@ ctx.workbench?.log({
 - 等待探针：`session:` 令牌的等待**不只**对这个连接器触发的任务生效。邮件规则里 `session` 之后的等待，即使任务不是 dsh 触发的，也能被它唤醒。
 - **能力总览**（只读）：这个部署现有哪些工具、哪些宿主服务、以及 DSH 连接器提供的**全部动作 kind**（`session` / `followup` / `notify` / `script` / `mcp` / `http` / `llm` 这七个旧 kind 与 `session.interject` / `session.relay` / `session.wait` 三条自造的一起列，参数取自动作自己的 `config`，标题取自它的 `label`）。每条标**来源**（工作台 / 遗留台账 / DSH 宿主 / 某个 MCP 服务器 / 其他插件）、一句**给人看的中文介绍**和参数，按分组折叠、可搜索；同一条能力的规则入口（`session.interject` 这类动作 kind）挂在工具那一行下面，不另画一行。数据来自 `GET /dsh-workbench/abilities/catalog`（只答同源请求）。**表的范围是部署级**：路由侧是不带 scope 的 `ctx.tools.definitions()`，按会话作用域或按权限条件注册的工具（`read` / `pwsh` / `subagent` 这类）拿不到，页面顶上那句话写明这条边界——宁可说清「不在表里」，也不让人以为「部署里没有」。
 
-**来源与介绍从哪来**：工具注册表只给 name / description / parameters，说不清「谁带来的」，DSH 自带的工具也没有中文。第三方 MCP 工具（`mcp__<server>__<tool>`）**不在清单里，也不翻译**：MCP 服务器是用户自己装的，写死一张中文表第二天就过期，所以页面上沿用服务器自带的描述、只取首句（≤120 字，过长按词边界截并标省略号），来源标服务器名。所以本包维护一份归属清单 `src/abilities/inventory.ts`——它同时是**套件清单**（哪些插件随工作台成套安装）和**工具事实**（提供者、一句话介绍、孪生动作）。一处的数据三处用（页面的来源标签、孪生合并、`tests/abilities/inventory.spec.ts` 的守门），别再写第二张表。清单里没有、也不是 `mcp__<server>__<tool>` 形态的工具按「其他插件」标，不冒充宿主。
+**来源与介绍从哪来**：工具注册表只给 name / description / parameters，说不清「谁带来的」，DSH 自带的工具也没有中文。所以本包维护一份归属清单 `src/abilities/inventory.ts`——它同时是**套件清单**（哪些插件随工作台成套安装）和**工具事实**（提供者、一句话介绍、孪生动作）。一处的数据三处用（页面的来源标签、孪生合并、`tests/abilities/inventory.spec.ts` 的守门），别再写第二张表。清单里没有、也不是 `mcp__<server>__<tool>` 形态的工具按「其他插件」标，不冒充宿主。
+
+第三方 MCP 工具（`mcp__<server>__<tool>`）**不在清单里，也不翻译**：MCP 服务器是用户自己装的，写死一张中文表第二天就过期，所以页面上沿用服务器自带的描述、只取标题句或首句（≤120 字，过长按词边界截并标省略号），来源标服务器名。
 
 动作记录里的 `plugin` 是 `workbench`：看板把「谁派的这一格」记成工作台自己，不是某个外部插件。
 

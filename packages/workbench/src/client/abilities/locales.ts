@@ -32,6 +32,12 @@ export const zh = {
 
   /** The three numbers at the top of the page. */
   counts: '共 {total} 个能力，{available} 个可用，{callable} 个可调用',
+  /**
+   * 这张表的范围：**部署级**注册。按会话作用域注册、或按权限条件注册的工具
+   * 没有 scope 就取不到（`ctx.tools.definitions()` 不带 scope 时只给全局视图），
+   * 所以页面必须把这句话说出来，而不是让人以为「列表里没有＝部署里没有」。
+   */
+  scopeNote: '这张表只列部署级注册的能力：按会话作用域或按权限条件注册的工具（读写文件、跑命令、子代理这类）不在其中——它们只对具体会话可见。',
   /** The per-group item count beside a group heading. */
   groupCount: '{count} 项',
 
@@ -43,6 +49,8 @@ export const zh = {
   sourceTool: '工具',
   sourceService: '服务',
   sourceCustom: '自定义',
+  /** 挂在工具那一行下面的动作 kind：同一条能力的流程入口。 */
+  alternateAction: '流程入口',
 
   callable: '可调用',
   unavailable: '本部署没有',
@@ -84,6 +92,7 @@ export const en: Record<keyof typeof zh, string> = {
   emptyHint: 'No tools, host services or custom abilities answered — usually a plugin that is not mounted, or a bare host.',
 
   counts: '{total} abilities, {available} available, {callable} callable',
+  scopeNote: 'This list covers deployment-level registrations only: tools registered per session scope or behind permission conditions (file access, commands, subagents) are not listed — they are visible to a session, not to a deployment.',
   groupCount: '{count} items',
 
   search: 'Search abilities',
@@ -94,6 +103,7 @@ export const en: Record<keyof typeof zh, string> = {
   sourceTool: 'Tool',
   sourceService: 'Service',
   sourceCustom: 'Custom',
+  alternateAction: 'Workflow action',
 
   callable: 'Callable',
   unavailable: 'Not in this deployment',

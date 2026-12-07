@@ -4,7 +4,7 @@
 
 ## 项目结构
 
-pnpm monorepo。`packages/*` 一个目录就是一个 npm 包，包名统一 `@free-lzj/dsh-<目录名>`。插件包是「Host + 浏览器」双面包（只提供 Host 能力的插件无 `src/client/`）；被插件依赖的库包没有 Loader 行。
+pnpm monorepo。`packages/*` 一个目录就是一个 npm 包，包名统一 `@free-lzj/dsh-<目录名>`。插件包是「Host + 浏览器」双面包（只提供 Host 能力的插件无 `src/client/`）；**全部插件包都是工作台套件成员**——成套安装的清单与各工具的一句话介绍在 [`packages/workbench/src/abilities/inventory.ts`](packages/workbench/src/abilities/inventory.ts)，由 `tests/abilities/inventory.spec.ts` 与磁盘对齐；被插件依赖的库包没有 Loader 行，不在套件里。
 
 ```text
 packages/

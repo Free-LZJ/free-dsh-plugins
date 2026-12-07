@@ -18,6 +18,7 @@
 import { clamped, stringList } from '@free-lzj/dsh-decision'
 import type { ActionNode, ActionSpecLike, TaskConnector, TaskContext, TaskTrigger } from '@free-lzj/dsh-decision'
 import { capabilityActions } from './actions/generic.ts'
+import { paramsOf } from './catalog/params.ts'
 import { followupAction, sessionAction } from './actions/session.ts'
 import { CUSTOM_ABILITY_IDS, customActions, customAbilityOf, sessionWaitProbe, type CustomAbility } from './custom/index.ts'
 import { createDshFlowNodes } from './nodes.ts'
@@ -147,7 +148,8 @@ export function normalizeDshAction(input: unknown): ActionSpecLike | undefined {
  */
 function customFields(ability: CustomAbility, record: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const spec: Record<string, unknown> = {}
-  for (const param of ability.params) {
+  // 参数表从动作的 `config` 现取：登记表里不再各留一份，抄两遍就会漂。
+  for (const param of paramsOf(ability.action.config)) {
     const raw = record[param.name]
     if (raw === undefined) continue
     if (param.type === 'number') {

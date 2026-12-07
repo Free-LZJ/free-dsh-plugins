@@ -40,6 +40,17 @@
 
 消费库包一律使用普通 workspace 依赖；根构建由 pnpm 依赖拓扑排序，不再依赖 `link:../workbench`、特殊 `tsconfig` 或 CI 预构建。
 
+### 套件：哪些包算「一套」
+
+「必须插件」在 dsh 里**装不出来**：`dependencies` 只把代码放进 `node_modules`，不给 Loader 行。所以本仓库把它写成一份**清单**，并让测试守住，而不是靠一句约定：
+
+| 角色 | 成员 | 判据 |
+|---|---|---|
+| 套件插件（随工作台成套安装） | `workbench`、`workspace-sidebar`、`backlog`、`mail`、`worktree`、`browser-use`、`agent-import` | 有 `cordis.patch.yml`（能 `dsh plugin add`），且在清单里 |
+| 库（随消费方自动装，不是插件） | `decision`、`workbench-contract`、`host-http` | 没有 Loader 行、没有 `dsh.client` |
+
+清单是 [`packages/workbench/src/abilities/inventory.ts`](../packages/workbench/src/abilities/inventory.ts)：同一份数据还提供能力总览的「来源」标签和每个工具的一句话中文介绍（工具注册表本身没有归属字段）。[`tests/abilities/inventory.spec.ts`](../packages/workbench/tests/abilities/inventory.spec.ts) 把它与磁盘上的 `packages/*` 对齐——少写一个插件包、或多塞一个库包进去，测试都会失败。新增插件包时顺带在清单里加一行即可。
+
 ## 一条 Loader 行，两个半边
 
 dsh 从一条 Loader 行装载插件。Host 半边是 Node 进程里的 ESM 入口，浏览器半边由 package manifest 的 `dsh.client` 挂在同一条行上。

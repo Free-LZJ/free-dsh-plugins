@@ -34,6 +34,7 @@ import {
   GROUP_ORDER,
   type AbilityEntry,
   type AbilityGroup,
+  type AbilityOrigin,
   type AbilitySource,
   type CatalogResult,
 } from '../../abilities/protocol.ts'
@@ -58,11 +59,15 @@ type Load =
   | { readonly state: 'ready'; readonly catalog: CatalogResult }
   | { readonly state: 'failed'; readonly reason: unknown }
 
-/** Badge tone per source: three sources, three colours. */
-const SOURCE_TONE: Record<AbilitySource, 'info' | 'neutral' | 'success'> = {
-  tool: 'info',
-  service: 'neutral',
-  custom: 'success',
+/**
+ * Badge tone per origin kind: 来源 is the badge people read first, so it carries the
+ * colour; 类型（工具/服务/自定义）is secondary and stays in outline.
+ */
+const ORIGIN_TONE: Record<AbilityOrigin['kind'], 'info' | 'neutral' | 'outline'> = {
+  plugin: 'info',
+  host: 'neutral',
+  mcp: 'outline',
+  other: 'neutral',
 }
 
 /** Badge copy per source. */
@@ -134,6 +139,9 @@ function matches(entry: AbilityEntry, needle: string): boolean {
   return entry.title.toLocaleLowerCase().includes(needle)
     || entry.id.toLocaleLowerCase().includes(needle)
     || entry.summary.toLocaleLowerCase().includes(needle)
+    // 搜「工作台」「遗留台账」「mcp 服务器名」，或直接搜规则里要写的动作 kind。
+    || entry.origin.label.toLocaleLowerCase().includes(needle)
+    || (entry.alternates ?? []).some(twin => twin.id.toLocaleLowerCase().includes(needle))
 }
 
 /**
@@ -299,6 +307,11 @@ export function AbilitiesPanel({ t }: AbilitiesPanelProps) {
             </p>
           )}
         </div>
+        {/*
+          范围声明：Host 侧读目录用的是 `ctx.tools.definitions()`（不带 scope），
+          那只给部署级注册的工具。少了这句，读的人会把「列表里没有」当成「部署里没有」。
+        */}
+        <p className={CLS.hint}>{t('scopeNote')}</p>
         <Input
           className={CLS.search}
           icon={<IconSearchOutlineRegular size={16} />}
@@ -328,13 +341,25 @@ function AbilityRow({ entry, t }: { readonly entry: AbilityEntry; readonly t: Tr
       <div className={CLS.entryHead}>
         <h2 className={CLS.entryTitle}>{entry.title}</h2>
         <span className={CLS.badges}>
-          <Tag tone={SOURCE_TONE[entry.source]}>{t(SOURCE_LABEL[entry.source])}</Tag>
+          <Tag tone={ORIGIN_TONE[entry.origin.kind]}>{entry.origin.label}</Tag>
+          <Tag tone="outline">{t(SOURCE_LABEL[entry.source])}</Tag>
           {entry.callable ? <Tag tone="outline">{t('callable')}</Tag> : null}
           {entry.available ? null : <Tag tone="warning">{t('unavailable')}</Tag>}
         </span>
       </div>
       <p className={CLS.entryId}>{entry.id}</p>
       <p className={CLS.entrySummary}>{entry.summary}</p>
+      {entry.alternates === undefined ? null : (
+        <p className={CLS.alternates}>
+          <span className={CLS.alternatesLabel}>{t('alternateAction')}</span>
+          {entry.alternates.map(twin => (
+            <span key={twin.id} className={CLS.alternate}>
+              <code className={CLS.alternateId}>{twin.id}</code>
+              <span className={CLS.alternateTitle}>{twin.title}</span>
+            </span>
+          ))}
+        </p>
+      )}
       {params.length === 0 ? null : (
         <>
           <Button

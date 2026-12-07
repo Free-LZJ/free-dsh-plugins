@@ -27,9 +27,9 @@ function typeOf(value: unknown): string {
 function paramOf(name: string, spec: unknown, required: boolean): AbilityParam {
   if (typeof spec !== 'object' || spec === null) return { name, type: 'unknown', required }
   const record = spec as Record<string, unknown>
-  // `description` 是 JSON Schema 的写法，`hint` 是本仓 `ConfigField` 的写法：
-  // 两种都当说明读，否则工作流动作那一层画出来只有类型、没有一句话。
-  const description = record['description'] ?? record['hint']
+  // 三种写法都是「这一格是干什么的」：JSON Schema 的 `description`、`ConfigField` 的
+  // `hint` 与 `label`。只认前两种的话，动作参数画出来只有类型、没有一句话。
+  const description = record['description'] ?? record['hint'] ?? record['label']
   return {
     name,
     type: typeOf(record['type']),

@@ -34,6 +34,8 @@ export function serviceAbilities(
     title: service.name,
     group: service.group,
     summary: service.summary,
+    // 服务是宿主自己挂的：这一层不存在第三方归属，也不指望它认得自己的插件。
+    origin: { kind: 'host' as const, label: 'DSH 宿主' },
     source: 'service' as const,
     callable: callable.has(service.name),
     available: get(service.name) !== undefined,

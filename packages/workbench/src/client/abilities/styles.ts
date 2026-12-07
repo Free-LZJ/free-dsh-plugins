@@ -44,6 +44,11 @@ export const CLS = {
   badges: 'dsha-badges',
   entryId: 'dsha-entry-id',
   entrySummary: 'dsha-entry-summary',
+  alternates: 'dsha-alternates',
+  alternatesLabel: 'dsha-alternates-label',
+  alternate: 'dsha-alternate',
+  alternateId: 'dsha-alternate-id',
+  alternateTitle: 'dsha-alternate-title',
   paramsToggle: 'dsha-params-toggle',
   params: 'dsha-params',
   param: 'dsha-param',
@@ -64,6 +69,7 @@ const CSS = `
 .${CLS.title}{margin:0;font-size:15px;line-height:22px;font-weight:500}
 .${CLS.counts}{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
 .${CLS.search}{width:min(360px,100%)}
+.${CLS.header} .${CLS.hint}{max-width:720px}
 .${CLS.banner}{box-sizing:border-box;flex:none;display:flex;align-items:flex-start;gap:8px;padding:10px 20px;background:var(--dsw-alias-state-warn-tertiary);border-bottom:0.5px solid var(--dsw-alias-state-warn-secondary);color:var(--dsw-alias-state-warn-label)}
 .${CLS.bannerBody}{display:flex;flex-direction:column;gap:2px;min-width:0}
 .${CLS.bannerTitle}{margin:0;font-size:13px;line-height:20px;font-weight:500}
@@ -86,6 +92,11 @@ const CSS = `
 .${CLS.badges}{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
 .${CLS.entryId}{margin:0;font-family:var(--ds-font-family-code);font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);word-break:break-all}
 .${CLS.entrySummary}{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.${CLS.alternates}{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;margin:0;font-size:12px;line-height:18px}
+.${CLS.alternatesLabel}{color:var(--dsw-alias-label-tertiary)}
+.${CLS.alternate}{display:flex;align-items:baseline;gap:4px}
+.${CLS.alternateId}{font-family:var(--ds-font-family-code);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.${CLS.alternateTitle}{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .${CLS.entryOff} .${CLS.entryTitle}{font-weight:400;color:var(--dsw-alias-label-tertiary)}
 .${CLS.entryOff} .${CLS.entrySummary}{color:var(--dsw-alias-label-tertiary)}
 .${CLS.paramsToggle}{align-self:flex-start;margin-top:2px}

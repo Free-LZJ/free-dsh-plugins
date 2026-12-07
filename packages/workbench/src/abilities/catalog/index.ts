@@ -8,7 +8,14 @@
  * @module @free-lzj/dsh-workbench/abilities/catalog
  */
 
-import { GROUP_ORDER, type AbilityEntry, type CatalogCounts, type CatalogResult } from '../protocol.ts'
+import { actionOfTool } from '../inventory.ts'
+import {
+  GROUP_ORDER,
+  type AbilityAlternate,
+  type AbilityEntry,
+  type CatalogCounts,
+  type CatalogResult,
+} from '../protocol.ts'
 import { customAbilities } from '../custom/index.ts'
 import { serviceAbilities } from './services.ts'
 import { toolAbilities, type ToolsLike } from './tools.ts'
@@ -42,6 +49,57 @@ function compare(left: AbilityEntry, right: AbilityEntry): number {
 }
 
 /**
+ * 一条目录条目属于哪条**能力**。
+ *
+ * 工具与它的流程动作是同一件事的两个入口（模型调 `session_interject`，规则里写
+ * `session.interject`），所以它们必须共用一个键；其余条目各自成键。
+ * @param entry - 一条条目。
+ * @returns 能力键。
+ */
+function capabilityOf(entry: AbilityEntry): string {
+  if (entry.source === 'tool') {
+    const action = actionOfTool(entry.id.slice('tool:'.length))
+    return action === undefined ? entry.id : `capability:${action}`
+  }
+  if (entry.source === 'custom') return `capability:${entry.id}`
+  return entry.id
+}
+
+/**
+ * 把同一条能力的两个入口并成一行，动作挂在 `alternates` 上。
+ *
+ * 不并的话页面会画成两行看起来重复的能力——「页面上有、规则里没有」和反过来的病
+ * 都从这种分裂开始。合并在合成这一层做，工具的原始描述不动。
+ * @param entries - 去重后的条目。
+ * @returns 每份能力一行。
+ */
+function mergeByCapability(entries: readonly AbilityEntry[]): AbilityEntry[] {
+  const groups = new Map<string, AbilityEntry[]>()
+  for (const entry of entries) {
+    const key = capabilityOf(entry)
+    const bucket = groups.get(key)
+    if (bucket === undefined) groups.set(key, [entry])
+    else bucket.push(entry)
+  }
+  const rows: AbilityEntry[] = []
+  for (const bucket of groups.values()) {
+    const [only] = bucket
+    if (bucket.length === 1 && only !== undefined) {
+      rows.push(only)
+      continue
+    }
+    // 有工具就以工具为主：它是模型真能调的那个，参数与回执都在它身上。
+    const primary = bucket.find(entry => entry.source === 'tool') ?? bucket[0]
+    if (primary === undefined) continue
+    const alternates: AbilityAlternate[] = bucket
+      .filter(entry => entry !== primary)
+      .map(entry => ({ id: entry.id, title: entry.title }))
+    rows.push({ ...primary, alternates })
+  }
+  return rows
+}
+
+/**
  * 合成目录。
  * @param parts - 三层来源。
  * @returns 条目与计数；某层抛错时记在 `failures` 里，其余照常。
@@ -70,12 +128,14 @@ export function buildCatalog(parts: CatalogParts): CatalogResult {
     seen.add(entry.id)
     return true
   })
-  unique.sort(compare)
+  // 一条能力一行：工具与它的流程动作并在一起，计数也按能力算，不按入口算。
+  const merged = mergeByCapability(unique)
+  merged.sort(compare)
 
   const counts: CatalogCounts = {
-    total: unique.length,
-    available: unique.filter(entry => entry.available).length,
-    callable: unique.filter(entry => entry.callable).length,
+    total: merged.length,
+    available: merged.filter(entry => entry.available).length,
+    callable: merged.filter(entry => entry.callable).length,
   }
-  return { entries: unique, counts, ...(failures.length === 0 ? {} : { failures }) }
+  return { entries: merged, counts, ...(failures.length === 0 ? {} : { failures }) }
 }
