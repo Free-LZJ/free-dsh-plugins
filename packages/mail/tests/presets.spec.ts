@@ -82,4 +82,9 @@ describe('发货预设', () => {
       })
     })
   }
+
+  it('github 预设把 CI 失败日志写死成 gh 只读命令', () => {
+    const text = readFileSync(join(PRESETS, 'github.patch.yml'), 'utf8')
+    expect(text).toContain('gh run view <run-id> --repo <owner>/<repo> --log-failed')
+  })
 })
