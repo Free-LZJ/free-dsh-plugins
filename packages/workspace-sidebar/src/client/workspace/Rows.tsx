@@ -291,10 +291,12 @@ function ProjectRow({
   const active = containsCurrentDescendant || (group.expanded && group.containsCurrent)
   const menuOpen = useContextMenuTarget(target => target?.kind === 'workspace' && target.value.workspaceId === row.workspaceId)
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
-  // 组头的状态点：有成员在跑就呼吸，否则有未读就一个绿点；两者都没有就不占位。
-  const attention: 'running' | 'unread' | undefined = row.runningInside
-    ? 'running'
-    : row.unreadInside ? 'unread' : undefined
+  // 组头的状态点：有成员在等你输入就黄呼吸，否则有成员在跑就主色呼吸，
+  // 否则有未读就一个绿点；三者都没有就不占位。
+  const attention: 'pending' | 'running' | 'unread' | undefined = row.pendingInside
+    ? 'pending'
+    : row.runningInside ? 'running' : row.unreadInside ? 'unread' : undefined
+  const attentionLabel = { pending: t('pending'), running: t('status.running'), unread: t('unread') } as const
   const workspaceMenuTarget = row.workspaceId !== undefined && row.cwd !== undefined
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
   const ownRow = (
@@ -327,7 +329,7 @@ function ProjectRow({
           className={css.groupDot}
           data-kind={attention}
           role="img"
-          aria-label={attention === 'running' ? t('status.running') : t('unread')}
+          aria-label={attentionLabel[attention]}
         />
       )}
       <span className={css.projectText}>

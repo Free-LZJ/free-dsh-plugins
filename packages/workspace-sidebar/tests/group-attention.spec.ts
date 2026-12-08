@@ -63,6 +63,32 @@ describe('组头状态点', () => {
     expect(groups.map(group => [group.key, group.runningInside])).toEqual([['ws-a', false], ['ws-b', true]])
   })
 
+  it('有成员在等你输入时，组头亮待确认点（不依赖已读水位）', () => {
+    const group = header(undefined, { pendingInteraction: { kind: 'question' } })
+    expect(group.pendingInside).toBe(true)
+    expect(group.runningInside).toBe(false)
+    expect(group.unreadInside).toBe(false)
+  })
+
+  it('等待输入优先于运行中与未读', () => {
+    const group = header(
+      { version: 1, seenAt: { s1: 0 } },
+      { running: true, pendingInteraction: { kind: 'approval' } },
+    )
+    expect(group.pendingInside).toBe(true)
+    expect(group.runningInside).toBe(false)
+    expect(group.unreadInside).toBe(false)
+  })
+
+  it('归档成员的等待输入不点亮组头', () => {
+    const group = header(
+      { version: 1, seenAt: { s1: 0 } },
+      { pendingInteraction: { kind: 'plan-review' } },
+      showArchived,
+    )
+    expect(group.pendingInside).toBe(false)
+  })
+
   it('有成员未读而无人运行时，组头亮未读点', () => {
     const group = header({ version: 1, seenAt: { s1: 0 } })
     expect(group.unreadInside).toBe(true)

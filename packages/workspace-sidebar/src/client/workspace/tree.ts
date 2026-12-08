@@ -90,9 +90,11 @@ export interface GroupNode {
   expanded: boolean
   /** The group contains the selected session (active folder tint; supplied here so the renderer never scans). */
   containsCurrent: boolean
+  /** A visible member is waiting for the user (approval, plan review, answer): the header breathes amber. */
+  pendingInside: boolean
   /** A visible member (or one of its subagents) is running: the header breathes. */
   runningInside: boolean
-  /** A visible member is unread and nothing in the group is running: the header shows a dot. */
+  /** A visible member is unread and nothing in the group is waiting or running: the header shows a dot. */
   unreadInside: boolean
   /** Visible session rows (empty while the group is folded). */
   sessions: readonly SessionNode[]
@@ -175,12 +177,15 @@ export function orderByRecency(
 
 /**
  * Reconcile a browser-local manual order with current account membership.
- * Saved entries retain their relative order; new ordinary members follow them by recency.
+ * Saved entries retain their relative order; members the saved order has never
+ * seen lead it by recency, so a Session created outside this browser's own
+ * drag history (the workbench, an agent, another window) starts at the top
+ * instead of trailing the list.
  * @param memberIds - authoritative account membership.
  * @param savedOrder - previously saved browser-local order.
  * @param summaries - current Session metadata; unknown new members wait for their summaries.
  * @param rowState - global pin and archive membership; only account members can supplement the order.
- * @returns saved relative positions plus missing members ordered by pin, recency, and archive status.
+ * @returns pins first, then unseen ordinary members by recency, saved relative positions, archives last.
  */
 export function reconcileManualOrder(
   memberIds: readonly SessionId[],
@@ -211,7 +216,7 @@ export function reconcileManualOrder(
     if (archived.has(id)) archives.push(id)
     else ordinary.push(id)
   }
-  return [...pins, ...ordered, ...ordinary, ...archives]
+  return [...pins, ...ordinary, ...ordered, ...archives]
 }
 
 /**
@@ -429,13 +434,14 @@ function sessionNode(
  *
  * The header speaks for the whole group, so it is computed from every visible
  * member rather than from the rendered rows (a folded group renders none).
- * Running wins over unread, matching the row state precedence.
+ * Waiting for the user wins over running, which wins over unread, matching the
+ * row state precedence.
  * @param sessions - the group's visible members.
  * @param list - sessions list snapshot (subagent catalog lookups).
  * @param statuses - unified UI status by Session.
  * @param archived - registry-global archive set; an archived member never lights the header.
  * @param read - read watermark state, when the status filter owns one.
- * @returns the two header facts.
+ * @returns the three header facts.
  */
 function groupAttention(
   sessions: readonly SessionSummary[],
@@ -443,19 +449,25 @@ function groupAttention(
   statuses: SessionStatuses,
   archived: ReadonlySet<SessionId>,
   read: ReadState | undefined,
-): { runningInside: boolean; unreadInside: boolean } {
+): { pendingInside: boolean; runningInside: boolean; unreadInside: boolean } {
+  let pendingInside = false
   let runningInside = false
   let unreadInside = false
   for (const session of sessions) {
     if (archived.has(session.id)) continue
     const status = statuses.get(session.id)
+    const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+    // 等待输入不依赖已读水位：新会话第一次卡在等你时也要亮。
+    if (pendingInteraction !== undefined) {
+      pendingInside = true
+      continue
+    }
     const running = (status?.running ?? session.running) === true
     if (running || runningChildCount(list, session.id, statuses) > 0) {
       runningInside = true
       continue
     }
     if (unreadInside || read === undefined) continue
-    const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
     const state = rowStateOf({
       id: session.id,
       blank: session.blank,
@@ -466,7 +478,7 @@ function groupAttention(
     }, read)
     if (state === 'unread') unreadInside = true
   }
-  return { runningInside, unreadInside }
+  return { pendingInside, runningInside, unreadInside }
 }
 
 /**
@@ -513,6 +525,7 @@ export function deriveGroups(
       sessionCount: g.sessions.length,
       expanded,
       containsCurrent: g.key === currentGroup,
+      pendingInside: attention.pendingInside,
       runningInside: attention.runningInside,
       unreadInside: attention.unreadInside,
       sessions: expanded
