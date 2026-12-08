@@ -47,8 +47,8 @@ type ResolvedAgent = { readonly agent: AgentLike } | { readonly error: unknown }
 /** The session controller, as far as this module uses it. */
 interface SessionControllerLike {
   resolveAgent?(sessionId: string): Promise<ResolvedAgent>
-  /** Open a new session on a directory; the runtime answers with its id. */
-  create?(request: { readonly cwd?: string }): Promise<{ readonly sessionId?: string }>
+  /** Open a new session on a directory, or inside a Workspace; the runtime answers with its id. */
+  create?(request: { readonly cwd?: string; readonly workspaceId?: string }): Promise<{ readonly sessionId?: string }>
   /** Give a session a name; older hosts may not expose it. */
   rename?(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>
 }
@@ -85,9 +85,11 @@ interface WorkspaceLike {
   readonly sessionIds?: readonly string[]
 }
 
-/** The workspace registry, as far as reading its list goes. */
+/** The workspace registry, as far as reading its list and resolving a directory goes. */
 interface WorkspaceRegistryLike {
   list?(): readonly WorkspaceLike[]
+  /** The Workspace owning one canonical directory, without creating or mutating one. */
+  resolveByPath?(path: string): Promise<WorkspaceLike | undefined>
 }
 
 /** The longest first-message summary used when no title has been generated. */
@@ -209,6 +211,11 @@ export async function dispatchToSession(ctx: Context, sessionId: string, text: s
  * that deserves its own conversation, gets a session named after it and the
  * item as its first message. A deployment without a session controller refuses
  * with a sentence a person can act on, exactly like {@link dispatchToSession}.
+ *
+ * A directory that is already a Workspace is named as one, because the Host
+ * attaches the new session to that Workspace only in the `workspaceId` form:
+ * opened on a bare `cwd`, the session is written under the directory's session
+ * grouping and the sidebar never shows it under that Workspace.
  * @param ctx - the Host context.
  * @param cwd - the absolute directory to open the session in.
  * @param title - the name to give the session.
@@ -220,9 +227,10 @@ export async function startInNewSession(ctx: Context, cwd: string, title: string
   if (controller?.create === undefined) {
     throw new BacklogInputError('这个部署没有会话服务（sessionController），无法新建会话')
   }
+  const workspaceId = await workspaceIdAt(ctx, cwd)
   let created: { readonly sessionId?: string }
   try {
-    created = await controller.create({ cwd })
+    created = await controller.create(workspaceId === undefined ? { cwd } : { workspaceId })
   } catch (error: unknown) {
     throw new BacklogInputError(`在 ${cwd} 新建会话失败：${explain(error)}`)
   }
@@ -240,6 +248,27 @@ export async function startInNewSession(ctx: Context, cwd: string, title: string
   }
   await dispatchToSession(ctx, sessionId, text)
   return sessionId
+}
+
+/**
+ * The Workspace owning one directory, when the registry can tell.
+ *
+ * An absent registry, an absent method, and a path that no longer resolves all
+ * answer the same way: the caller opens the session on the bare directory, which
+ * is what this panel did before Workspaces were consulted at all.
+ * @param ctx - the Host context.
+ * @param cwd - the absolute directory requested.
+ * @returns the workspace id, or undefined.
+ */
+async function workspaceIdAt(ctx: Context, cwd: string): Promise<string | undefined> {
+  const registry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+  if (registry?.resolveByPath === undefined) return undefined
+  try {
+    const workspace = await registry.resolveByPath(cwd)
+    return typeof workspace?.id === 'string' && workspace.id !== '' ? workspace.id : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**

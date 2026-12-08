@@ -634,6 +634,42 @@ describe('POST /dsh-backlog/start', () => {
     expect((delivered[0] as { content: { text: string }[] }).content[0]?.text).toBe('在上面做吧')
   })
 
+  it('names the directory as a Workspace when the registry owns it, and as a cwd otherwise', async () => {
+    const created: { cwd?: string; workspaceId?: string }[] = []
+    const repo = join(home, 'repo')
+    const services = new Map<string, unknown>([
+      ['sessionController', {
+        create: async (request: { cwd?: string; workspaceId?: string }) => {
+          created.push(request)
+          return { sessionId: 'sess-new' }
+        },
+        resolveAgent: async (sessionId: string) => ({
+          agent: { id: sessionId, followup: () => { /* delivered and forgotten */ } },
+        }),
+      }],
+      ['workspaceRegistry', {
+        resolveByPath: async (path: string) => (path === repo ? { id: 'ws-1' } : undefined),
+      }],
+    ])
+    const suite = bench(new BacklogHost(home), services)
+    const { item } = await suite.host.add({ title: 'x', origin: { source: 'panel' } })
+    for (const cwd of [repo, join(home, 'loose')]) {
+      const res = await suite.call(
+        START_PATH,
+        request({
+          url: START_PATH,
+          method: 'POST',
+          headers: { [MUTATION_HEADER]: '1', 'content-type': 'application/json' },
+          body: JSON.stringify({ id: item.id, message: 'y', cwd }),
+        }),
+      )
+      expect(res.status).toBe(200)
+    }
+    // A Workspace is named as one so the Host attaches the session to it; a bare
+    // directory stays a cwd, which is all this panel did before.
+    expect(created).toEqual([{ workspaceId: 'ws-1' }, { cwd: join(home, 'loose') }])
+  })
+
   it('needs a directory that is an absolute path', async () => {
     const suite = bench()
     const { item } = await suite.host.add({ title: 'x', origin: { source: 'panel' } })
