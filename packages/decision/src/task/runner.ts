@@ -230,14 +230,18 @@ export class TaskRunner {
       }
       const task = await this.ensureTask(trigger, event, outcome)
       const at = this.deps.now().toISOString()
-      await this.deps.store.appendNode(task.id, {
-        id: `node-${randomUUID()}`,
-        kind: 'trigger',
-        at,
-        ok: true,
-        detail: outcome.detail,
-        data: { triggerId: trigger.id, eventType: event.type, source: event.source, ...(outcome.data ?? {}) },
-      })
+      // 有流程的链，入口那一格由流程自己的 `trigger` 节点记。这里再记一条「收到：…」，
+      // 卡片上就是两条一模一样的「触发」——事件本身已经写进任务的 title 与 event 里了。
+      if (this.pickFlow(trigger.connector, trigger.id) === undefined) {
+        await this.deps.store.appendNode(task.id, {
+          id: `node-${randomUUID()}`,
+          kind: 'trigger',
+          at,
+          ok: true,
+          detail: outcome.detail,
+          data: { triggerId: trigger.id, eventType: event.type, source: event.source, ...(outcome.data ?? {}) },
+        })
+      }
       // 触发器自己已经建好/指向了一个会话（`open_session` 工具就是这样）：链上补一格，
       // 让"工具发起的活"与"规则派出的活"在看板上一模一样。
       if (outcome.sessionId !== undefined) {
@@ -858,20 +862,8 @@ export class TaskRunner {
         ? {}
         : { data: { ...(outcome.data ?? {}), ...(outcome.output ?? {}) } }),
     })
-    // 续跑时会话节点第一遍就挂上了：再挂一格会让看板出现两个同名会话。
-    if (outcome.sessionId !== undefined && signal?.['sessionId'] !== outcome.sessionId) {
-      // 会话是链上的一格：它有自己的 id、状态、可点开，而不是动作身上一个字段。
-      await this.deps.store.appendNode(taskId, {
-        id: `node-${randomUUID()}`,
-        kind: 'session',
-        at,
-        ok: outcome.ok,
-        detail: `会话 ${shortSessionId(outcome.sessionId)}`,
-        sessionId: outcome.sessionId,
-        data: { ...(outcome.data ?? {}) },
-      })
-      this.deps.changed()
-    }
+    // 会话不再另起一格：动作自己那一格已经带着 sessionId，再补一条「会话 xxx」会让
+    // 卡片上同一个会话动作并排出现两格（通道一格 + 这里一格），描述的却是同一件事。
     // `wait` 一路往回传：图上会因此挂起，而不是把「派发成功」当成「做完了」。
     return {
       ok: outcome.ok,

@@ -333,17 +333,21 @@ export async function executeFlow(
         }
         // 把节点放回就绪队列：恢复时直接重跑它，而它的入边仍然满足。
         state.ready = [id]
-        await context.record({
-          nodeId: id,
-          type: spec?.type ?? '?',
-          ok: true,
-          detail: ran.suspend.detail,
-          data: {
-            suspendOn: ran.suspend.on,
-            token,
-            ...(ran.suspend.dueAt === undefined ? {} : { dueAt: ran.suspend.dueAt }),
-          },
-        })
+        // 走动作通道的节点自己已经记了这一格（见 recordsInChannel）：这里再记一条挂起
+        // 记录，卡片上同一个动作就会并排出现两格「开会话」。
+        if (!(outcome.node?.recordsInChannel === true && options.executeAction !== undefined)) {
+          await context.record({
+            nodeId: id,
+            type: spec?.type ?? '?',
+            ok: true,
+            detail: ran.suspend.detail,
+            data: {
+              suspendOn: ran.suspend.on,
+              token,
+              ...(ran.suspend.dueAt === undefined ? {} : { dueAt: ran.suspend.dueAt }),
+            },
+          })
+        }
         // 这一批的 run 都已返回（Promise.all 在上面），挂起时不该再有「正在跑」。
         state.running = []
         await persist()

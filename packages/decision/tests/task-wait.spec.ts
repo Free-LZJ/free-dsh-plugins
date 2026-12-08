@@ -11,8 +11,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { TaskEngine } from '../src/task/engine.ts'
-import type { TaskConnector } from '../src/task/connector.ts'
+import { TaskEngine, defineAction } from '../src/task/index.ts'
+import type { ActionNode, ActionSpecLike, TaskConnector, TaskContext } from '../src/task/index.ts'
 import type { FlowNode } from '../src/flow/types.ts'
 import { phaseName, outcomeKind } from './support/phase.ts'
 
@@ -54,8 +54,25 @@ const produceNode: FlowNode = {
 /** 假探针的状态：什么时候说「好了」、什么时候还在跑。 */
 type FakeState = { ready: boolean; probed: string[]; status?: 'running' | 'idle' }
 
+/** 一个「派发成功但要等回信」的动作：用来验一次动作不在链上记两格。 */
+const dispatchAction: ActionNode<ActionSpecLike, TaskContext> = defineAction({
+  kind: 'dispatch',
+  sideEffect: false,
+  async run() {
+    return {
+      ok: true,
+      detail: '已派发',
+      sessionId: 'session-1',
+      wait: { on: 'event', token: 'probe:1', detail: '等回信' },
+    }
+  },
+})
+
 /** 一台假连接器；`probeWait` 由测试决定什么时候说「好了」。 */
-function connector(state: FakeState): TaskConnector {
+function connector(
+  state: FakeState,
+  actions: readonly ActionNode<ActionSpecLike, TaskContext>[] = [],
+): TaskConnector {
   return {
     id: 'fake',
     label: '假连接器',
@@ -70,7 +87,7 @@ function connector(state: FakeState): TaskConnector {
         return { status: 'continue', ok: true, detail: '收到', seed: { key: 'fake:a:one', title: '一件事' } }
       },
     }],
-    actions: [],
+    actions,
     nodes: [holdNode, produceNode],
     async probeWait(wait) {
       state.probed.push(wait.token)
@@ -105,6 +122,7 @@ async function boot(options: {
   event: string
   workflows?: Record<string, string>
   state?: FakeState
+  actions?: readonly ActionNode<ActionSpecLike, TaskContext>[]
 }) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-task-wait-'))
   mkdirSync(join(home, 'events'), { recursive: true })
@@ -115,7 +133,7 @@ async function boot(options: {
   }
   const state: FakeState = options.state ?? { ready: false, probed: [] }
   const engine = new TaskEngine({ home })
-  engine.register(connector(state))
+  engine.register(connector(state, options.actions))
   await engine.start()
   return { engine, state }
 }
@@ -153,6 +171,33 @@ describe('挂起与唤醒（引擎层）', () => {
       resume: { ticket: 'T1' },
     })
     expect(task?.nodes.some(node => node.detail === '等回信')).toBe(true)
+    engine.stop()
+  })
+
+  it('一次派发在链上只记一格：入口、动作、会话都不重复', async () => {
+    const event = [
+      'id: a',
+      'trigger: fake:a',
+      'connector: fake',
+      'nodes:',
+      '  - id: trigger',
+      '    type: trigger',
+      '    out: [{ to: dispatch }]',
+      '  - id: dispatch',
+      '    type: dispatch',
+      '  - id: end',
+      '    type: end',
+      '',
+    ].join('\n')
+    const { engine } = await boot({ event, actions: [dispatchAction] })
+    await suspendOnce(engine)
+    const nodes = engine.view().tasks[0]?.nodes ?? []
+    // 入口那一格只由流程里的 trigger 节点出，fanout 不再补一条「收到：…」。
+    expect(nodes.filter(node => node.kind === 'trigger')).toHaveLength(1)
+    expect(nodes.filter(node => node.nodeId === 'dispatch')).toHaveLength(1)
+    // 动作自己那一格已经带着 sessionId，不再另补一格「会话 xxx」。
+    expect(nodes.filter(node => node.kind === 'session')).toHaveLength(0)
+    expect(phaseName(engine.view().tasks[0])).toBe('waiting')
     engine.stop()
   })
 
