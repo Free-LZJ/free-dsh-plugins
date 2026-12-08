@@ -66,6 +66,7 @@ rules/                 # 开发规则（约束的唯一权威位置）
 | [`rules/plugin-ui.md`](rules/plugin-ui.md) | 改任何插件的浏览器半边界面（`src/client/**` 的组件、样式、文案）时；排查 DSH 自身的渲染或布局行为时 |
 | [`rules/testing.md`](rules/testing.md) | 改 `src/` 之后、新增路由 / 组件 / 产物契约时；需要在真实运行的 DSH 里验证插件行为时 |
 | [`rules/git-release.md`](rules/git-release.md) | **执行 Git 写操作之前**；`npm publish` 或改版本号之前（只读 `status`/`diff`/`log` 不需要） |
+| [`rules/secrets.md`](rules/secrets.md) | 往仓库里加真实业务产物（邮件、工单、会话记录、日志、截图、导出、fixture 样本）时；改 `.gitignore` 时 |
 | [`rules/workspace.md`](rules/workspace.md) | 需要写脚本、抓数据、截图、存调研产物时 |
 
 ## 文档索引（`docs/`）

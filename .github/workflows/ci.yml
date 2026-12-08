@@ -24,5 +24,7 @@ jobs:
       # 发版脚本与两份根 README 的版本表必须对得上；失败信息会直接指出哪个包不一致。
       - run: node scripts/versions.mjs check
       - run: pnpm run typecheck
+      # 真实业务数据脱敏后才能进仓库；规则见 rules/secrets.md。
+      - run: pnpm run check:leaks
       - run: pnpm run build
       - run: pnpm run test

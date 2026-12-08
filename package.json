@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "release:patch": "node scripts/versions.mjs bump",
-    "version:check": "node scripts/versions.mjs check"
+    "version:check": "node scripts/versions.mjs check",
+    "check:leaks": "node scripts/check-leaks.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.0",
