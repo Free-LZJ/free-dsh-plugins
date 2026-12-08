@@ -80,8 +80,8 @@ describe('parseTriageHeaders', () => {
   it('accepts bytes and decodes them as latin1', () => {
     // 0xE9 is `é` in latin1 and a lone continuation byte in utf8 — decoding it
     // as utf8 would turn the value into a replacement character.
-    const bytes = Buffer.from('X-QQ-Csender: caf\user@example.org\n\n', 'latin1')
-    expect(parseTriageHeaders(bytes)['x-qq-csender']).toBe('café@qq.com')
+    const bytes = Buffer.from('X-QQ-Csender: caf\xe9@example.org\n\n', 'latin1')
+    expect(parseTriageHeaders(bytes)['x-qq-csender']).toBe('café@example.org')
     expect(parseTriageHeaders(bytes)).toEqual(parseTriageHeaders(bytes.toString('latin1')))
   })
 
