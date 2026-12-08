@@ -457,7 +457,9 @@ export class TaskRunner {
     const resuming = task.phase.phase === 'waiting' && task.progress !== undefined
     const runId = resuming ? (task.activeRunId ?? `run-${randomUUID()}`) : `run-${randomUUID()}`
     const event = this.projectEvent(task)
-    const restored = this.restoreFlowContext(task, flow, resuming ? task.progress : undefined)
+    // 上一轮落盘的变量先进来打底：动作节点的产出只记在节点记录里、恢复时按
+    // `recordsInChannel` 跳过（见 restoreFlowContext），只有 `task.vars` 这条路能把它带回来。
+    const restored = this.restoreFlowContext(task, flow, resuming ? task.progress : undefined, { ...task.vars })
 
     if (!resuming) {
       // 新的一轮：换 runId，清掉上一轮的进度。节点记录靠 runId 分组，历史不动。
@@ -546,8 +548,13 @@ export class TaskRunner {
           )
           // `wait` 必须原样上去：它是「派发成功但要等回信」，丢在这一层就变成假完成了。
           const sessionId = outcome.sessionId === undefined ? {} : { sessionId: outcome.sessionId }
+          // 产出也要原样上去：图执行器靠它把动作算出的变量写进 `vars`，后面的节点
+          // 才拿得到（`{work_dir}`、`{dispatch}` 这些）。以前只传了 detail 和 sessionId，
+          // 于是变量只进了节点记录、没进链上的 vars——2026-12-08 第二段会话因为
+          // `{work_dir}` 缺值直接报 config 失败。
+          const output = outcome.output === undefined ? {} : { output: outcome.output }
           return outcome.ok
-            ? { ok: true, detail: outcome.detail, ...sessionId, ...(outcome.wait === undefined ? {} : { wait: outcome.wait }) }
+            ? { ok: true, detail: outcome.detail, ...sessionId, ...output, ...(outcome.wait === undefined ? {} : { wait: outcome.wait }) }
             : { ok: false, detail: outcome.detail, failure: outcome.failure ?? ('transient' as const), ...sessionId }
         },
         // 子工作流：从 `workflows/` 找图，用同一个执行器跑，进度独立。
@@ -596,6 +603,13 @@ export class TaskRunner {
               } as never)
               this.deps.changed()
             },
+            // 子图算出来的变量要冒泡回父图：子图的执行器拿的是一份 vars 副本，
+            // 而落盘只发生在父图那一侧。不合并的话，子图里会话动作报回来的结论
+            // （work_dir / dispatch / result）永远进不了任务记录——看板和后续节点
+            // 都读不到，2026-12-08 的派单就是这样只剩事件投影。
+            saveProgress: async (_progress, vars) => {
+              if (vars !== undefined) Object.assign(outer.vars as Record<string, unknown>, vars)
+            },
           })
           // 子图挂起不是失败：把它「在等什么」连同进度交给父图，父图照原样停在 workflow 这一格。
           if (nested.status === 'suspended') {
@@ -642,14 +656,19 @@ export class TaskRunner {
           })
           this.deps.changed()
         },
-        saveProgress: async (progress) => {
+        saveProgress: async (progress, vars) => {
           // 每跑一步都会到这里：`startedAt` 必须沿用这一轮第一次进入 running 的时刻，
           // 否则「跑了多久」会随着进度回写一路归零。
           const current = this.deps.store.get(task.id)?.phase
           const startedAt = current?.phase === 'running' ? current.startedAt : this.deps.now().toISOString()
           const node = progress.running?.[progress.running.length - 1]
+          // 节点产出并进任务的 `vars`：那是**落盘、看板和后续模板都读得到**的那一份。
+          // 只写事件投影的话，上游抽出的工单号、会话报回来的结论都只活在内存里——
+          // 一挂起、一重启就没了（2026-12-08 派单的通知标题空括号就是这么来的）。
+          const merged = vars === undefined ? undefined : this.mergeVars(task.vars, vars)
           await this.deps.store.patch(task.id, {
             progress,
+            ...(merged === undefined ? {} : { vars: merged }),
             phase: { phase: 'running', startedAt, ...(node === undefined ? {} : { node }) },
           })
         },
@@ -660,6 +679,37 @@ export class TaskRunner {
     if (result.error !== undefined) this.deps.warn(`流程图执行出错：${result.error}`)
     this.forgetClassifications(task.id)
     this.deps.changed()
+  }
+
+  /**
+   * 把这一轮的变量并进任务记录的 `vars`。
+   *
+   * 任务记录的 `vars` 是**字符串表**（模板只吃字符串，落盘也只需要一份扁平投影），
+   * 所以值统一转字符串；`__` 开头的是执行器的内部标记（动作序号），不属于任务。
+   * 转不动（循环引用）就不记这一项：落盘失败会把整条任务卡住，比少一个变量糟得多。
+   * @param base - 任务记录里已有的变量（事件投影）。
+   * @param vars - 这一轮到此刻算出来的变量。
+   * @returns 合并后的字符串表。
+   */
+  private mergeVars(
+    base: Readonly<Record<string, string>>,
+    vars: Readonly<Record<string, unknown>>,
+  ): Record<string, string> {
+    const out: Record<string, string> = { ...base }
+    for (const [key, value] of Object.entries(vars)) {
+      if (key.startsWith('__')) continue
+      if (typeof value === 'string') out[key] = value
+      else if (typeof value === 'number' || typeof value === 'boolean') out[key] = String(value)
+      else if (value === undefined || value === null) continue
+      else {
+        try {
+          out[key] = JSON.stringify(value)
+        } catch {
+          // 循环引用之类的：跳过这一项。
+        }
+      }
+    }
+    return out
   }
 
   /** Resume persisted outputs from their existing node records; memory outputs stay ephemeral. */
@@ -783,7 +833,14 @@ export class TaskRunner {
 
     let outcome: NodeOutcome
     try {
-      outcome = await action.run(spec, this.contextOf(task, ports, nodeId, spec.kind, signal, graphVars, memory))
+      // 上下文里的「这一格」用**图上的节点 id**（origin），不是这一格的记录 id：
+      // 动作要靠它认出「这条信号是不是我等来的」，而信号里记的是图上节点 id。
+      // 2026-12-08 传的是随机记录 id，于是每次唤醒都被当成「不是我的」，同一条链
+      // 的同一个会话节点会反复建新会话。
+      outcome = await action.run(
+        spec,
+        this.contextOf(task, ports, origin?.nodeId ?? nodeId, spec.kind, signal, graphVars, memory),
+      )
     } catch (thrown: unknown) {
       // 契约要求动作不抛（折成失败结果），但真抛了也不能让它悄悄穿过去：这一格的
       // 记账在这一层，抛出去就没有记录了。
@@ -1243,11 +1300,22 @@ export class TaskRunner {
     if (input.token !== undefined && input.token !== wait.token) {
       return { ok: false, message: '信号对不上这条任务在等的东西' }
     }
+    // 真正挂起的那一格在最里层：事件流 → 子工作流这条路上，父图的 `pending` 是
+    // workflow 节点（`call-ticket`），它的 `nested.progress.pending` 才是
+    // 子图里那个会话节点。信号要是带成父图的 id，子图里的动作永远对不上自己，
+    // 于是每唤醒一次就再做一遍（2026-12-08：同一条派单反复建会话）。
+    let innermost = pending
+    while (innermost.nested?.progress.pending !== undefined) innermost = innermost.nested.progress.pending
     const signal: Record<string, unknown> = {
-      ...(pending.resume ?? {}),
+      ...(innermost.resume ?? {}),
       ...(input.payload ?? {}),
       ...(input.actor === undefined ? {} : { actor: input.actor }),
       token: wait.token,
+      // 这个信号是**哪一格**等来的（最内层那个）。信号会一路传给链上后面的节点，
+      // 而它们不该把「上一格的会话回来了」当成「我这一格的会话回来了」——2026-12-08
+      // 的派单拆成两个 session 节点后，第二格就是这样把第一格的完成信号认成了
+      // 自己的，于是它压根没建会话。
+      nodeId: innermost.nodeId,
     }
     await this.appendNode(task, 'signal', true, `收到信号：${wait.detail}`, { origin: this.originOf(task, pending.nodeId) })
     await this.runChain(task.id, signal)

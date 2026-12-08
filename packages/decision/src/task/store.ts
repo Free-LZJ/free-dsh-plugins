@@ -159,6 +159,7 @@ export function createTaskStore(path: string): TaskStore {
         ...(patch.handling === undefined ? {} : { handling: patch.handling }),
         ...(patch.undoableUntil === undefined ? {} : { undoableUntil: patch.undoableUntil }),
         ...(patch.progress === undefined ? {} : { progress: patch.progress }),
+        ...(patch.vars === undefined ? {} : { vars: patch.vars }),
         ...(patch.activeRunId === undefined ? {} : { activeRunId: patch.activeRunId }),
         updatedAt: patch.updatedAt ?? new Date().toISOString(),
       }))

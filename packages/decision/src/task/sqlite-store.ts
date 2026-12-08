@@ -181,6 +181,7 @@ export async function createSqliteTaskStore(dir: string, log: (line: string) => 
         ...(patch.handling === undefined ? {} : { handling: patch.handling }),
         ...(patch.undoableUntil === undefined ? {} : { undoableUntil: patch.undoableUntil }),
         ...(patch.progress === undefined ? {} : { progress: patch.progress }),
+        ...(patch.vars === undefined ? {} : { vars: patch.vars }),
         ...(patch.activeRunId === undefined ? {} : { activeRunId: patch.activeRunId }),
         ...(patch.updatedAt === undefined ? {} : { updatedAt: patch.updatedAt }),
       }

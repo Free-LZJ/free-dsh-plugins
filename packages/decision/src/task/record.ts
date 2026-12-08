@@ -436,6 +436,14 @@ export interface TaskPatch {
   readonly updatedAt?: string
   /** 节点图执行器的进度；每跑一步回写一次。 */
   readonly progress?: FlowProgress
+  /**
+   * 这一轮到此刻算出来的变量（含节点产出）。
+   *
+   * 和 {@link progress} 一起回写：进度只说明「跑到哪一格」，变量才说明「那几格算出了
+   * 什么」。两个存储实现都必须认这一项——漏掉的话跑起来一切正常，只是落盘的
+   * `vars` 永远停在事件投影上。
+   */
+  readonly vars?: Task['vars']
   /** 当前这一轮的 id。 */
   readonly activeRunId?: string
 }

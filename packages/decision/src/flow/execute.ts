@@ -29,8 +29,19 @@ export interface FlowDeps {
   /** 记一格。按发生顺序调用；返回 Promise 时执行器会等它落盘。 */
   readonly record: (entry: NodeRecordInput) => Promise<void> | void
   readonly log: (line: string) => void
-  /** 进度落盘；省略表示这一轮不持久化（测试与干跑）。 */
-  readonly saveProgress?: (progress: FlowProgress) => Promise<void> | void
+  /**
+   * 进度落盘；省略表示这一轮不持久化（测试与干跑）。
+   *
+   * 顺带把**这一轮算出来的变量**交出去：进度只说明「跑到哪一格」，变量才说明
+   * 「那几格算出了什么」。只存进度的话，任务落盘的 `vars` 永远只有事件投影，
+   * 后面的模板、看板、重启后的续跑都读不到上游产出。
+   * @param progress - 这一轮的图进度。
+   * @param vars - 到此刻为止的变量快照（含节点产出）。
+   */
+  readonly saveProgress?: (
+    progress: FlowProgress,
+    vars?: Readonly<Record<string, unknown>>,
+  ) => Promise<void> | void
   /**
    * 干跑：走完整张图，但**有副作用的节点只记录不执行**。
    *
@@ -181,7 +192,7 @@ export async function executeFlow(
   let matched: string | undefined
 
   const persist = async (): Promise<void> => {
-    await deps.saveProgress?.(snapshot())
+    await deps.saveProgress?.(snapshot(), { ...context.vars })
   }
   const snapshot = (): FlowProgress => ({
     done: [...state.done],

@@ -64,6 +64,15 @@ function writeAction() {
   })
 }
 
+/** 一个只算变量的动作：产出要能顺着链传给后面的节点。 */
+function outputAction() {
+  return defineAction<ActionSpecLike, TaskContext>({
+    kind: 'out2',
+    sideEffect: false,
+    async run() { return { ok: true, detail: '算出了', output: { plan: 'P-9' } } },
+  })
+}
+
 /** 假连接器：两个动作 + 一个触发器，够跑通图。 */
 function connector(undoWindowSeconds: number, delayHold = false): TaskConnector {
   return {
@@ -80,11 +89,15 @@ function connector(undoWindowSeconds: number, delayHold = false): TaskConnector 
         return { status: 'continue', ok: true, detail: '收到', seed: { key: 'fake:a:one', title: '一件事' } }
       },
     }],
-    actions: [holdAction(delayHold) as never, writeAction() as never],
+    actions: [holdAction(delayHold) as never, writeAction() as never, outputAction() as never],
     nodes: [{
       type: 'ticket', label: 'ticket', group: 'action',
       outputs: [{ key: 'ticket', label: 'ticket' }],
       async run() { return { ok: true, detail: 'ticket created', output: { ticket: 'T-42' } } },
+    }, {
+      // 读一眼链上的 vars：动作产出的变量有没有真的传下来，靠它验。
+      type: 'reader', label: 'reader', group: 'action',
+      async run(_spec, context) { return { ok: true, detail: '看到 ' + String(context.vars['plan'] ?? '空') } },
     }],
     judge: {
       conditions: { get: () => undefined } as never,
@@ -273,6 +286,41 @@ describe('动作节点：顶层图与子工作流必须同一条通道', () => {
     const sub = await emit(nested.engine)
     expect(sub?.nodes.filter(node => node.kind === 'write2').length).toBe(1)
     nested.engine.stop()
+  })
+})
+
+describe('动作产出要顺着链传下去', () => {
+  it('动作算出的变量，后面的节点读得到', async () => {
+    // 动作的 output 曾经只进了节点记录、没进链上的 vars：下一格拿 `{work_dir}` 直接
+    // 报「模板缺少值」，看板上的通知也是空括号。
+    const flow = [
+      'id: a', 'trigger: fake:a', 'connector: fake', 'nodes:',
+      '  - id: calc', '    type: out2', '    out: [{ to: read }]',
+      '  - id: read', '    type: reader', '',
+    ].join('\n') + '\n'
+    const { engine } = await boot({ event: flow })
+    try {
+      const task = await emit(engine)
+      const reader = task?.nodes.find(node => node.nodeId === 'read')
+      expect(reader?.detail).toBe('看到 P-9')
+    } finally { engine.stop() }
+  })
+})
+
+describe('子工作流的产出也要冒泡', () => {
+  it('子工作流里动作算出的变量，进得了任务的 vars', async () => {
+    // 子图的执行器拿的是一份 vars 副本，落盘只发生在父图那一侧。不合并的话，
+    // 子图里会话报回来的 work_dir/dispatch 永远进不了任务记录。
+    const flow = [
+      'id: w1', 'connector: fake', 'nodes:',
+      '  - id: calc', '    type: out2', '    out: [{ to: after }]',
+      '  - id: after', '    type: reader', '',
+    ].join('\n') + '\n'
+    const { engine } = await boot({ event: NESTED_FLOW, workflows: { 'w1.yml': flow } })
+    try {
+      const task = await emit(engine)
+      expect(task?.vars['plan']).toBe('P-9')
+    } finally { engine.stop() }
   })
 })
 

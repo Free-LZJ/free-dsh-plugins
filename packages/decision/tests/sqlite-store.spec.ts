@@ -59,6 +59,16 @@ describe('SQLite 任务仓', () => {
     expect(store.get('a')?.nodes[0]?.detail).toBe('命中')
   })
 
+  it('patch 认得 vars：变量和进度一起回写', async () => {
+    // 两个存储实现都得认这一项。漏掉时跑起来一切正常，只是落盘的 vars 永远停在
+    // 事件投影上——重启后上游算出的工单号、会话结论全没了。
+    const store = await createSqliteTaskStore(dirOf(), () => undefined)
+    await store.load()
+    await store.create(taskOf('a', '2026-11-11T01:00:00.000Z'))
+    await store.patch('a', { vars: { issueKey: 'PROJ-1', dispatch: 'new' } })
+    expect(store.get('a')?.vars).toEqual({ issueKey: 'PROJ-1', dispatch: 'new' })
+  })
+
   it('list 按更新时间由新到旧', async () => {
     const store = await createSqliteTaskStore(dirOf(), () => undefined)
     await store.load()

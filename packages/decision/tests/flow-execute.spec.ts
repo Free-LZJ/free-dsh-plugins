@@ -89,6 +89,20 @@ describe('开始 / 结束：入参出参的软校验', () => {
 })
 
 describe('executeFlow：顺序与上下文', () => {
+  it('变量随进度一起交出去：任务落盘的 vars 能看到节点产出', async () => {
+    // 进度只说明「跑到哪一格」，变量才说明「那几格算出了什么」。只存进度的话，
+    // 任务记录里的 vars 永远只有事件投影，挂起/重启后上游产出就没了。
+    const { deps } = harness([
+      fakeNode('a', async () => ({ ok: true, detail: 'a', output: { issueKey: 'PROJ-1', round: 2 } })),
+    ])
+    const seen: Array<Readonly<Record<string, unknown>> | undefined> = []
+    await executeFlow(chain('a'), { taskId: 't', runId: 'r', event: {} }, {
+      ...deps,
+      saveProgress: (_progress, vars) => { seen.push(vars) },
+    })
+    expect(seen[seen.length - 1]).toMatchObject({ issueKey: 'PROJ-1', round: 2 })
+  })
+
   it('按出边顺序跑完，产出进 vars', async () => {
     const { deps, records } = harness([
       fakeNode('a', async () => ({ ok: true, detail: 'a', output: { x: 1 } })),
