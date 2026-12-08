@@ -172,6 +172,15 @@ export class BskMcpChannel {
   /** Session starts in flight, keyed the same way, so two openings share one start. */
   readonly #startings = new Map<string, Promise<string>>()
   #disposed = false
+  /** 拉起子进程的方式；测试替换它，生产永远是真的 `spawn`。 */
+  readonly #spawnProcess: typeof spawn
+
+  /**
+   * @param spawnProcess - 创建子进程的函数，默认 `node:child_process` 的 `spawn`。
+   */
+  constructor(spawnProcess: typeof spawn = spawn) {
+    this.#spawnProcess = spawnProcess
+  }
 
   /**
    * Tabs of every connected browser, in the order those browsers were opened.
@@ -187,6 +196,10 @@ export class BskMcpChannel {
   async listTabsPerBrowser(signal: AbortSignal): Promise<readonly BrowserTabs[]> {
     const browsers = parseBrowsers(await this.#tool('bsk_session', { action: 'browsers' }, signal, LIST_TIMEOUT_MS))
     if (browsers.length === 0) {
+      // 一个在浏览器连上 daemon 之前就起来的 `bsk mcp`，会一直给出「没有浏览器」的视角，
+      // 自己却从不退出：`@` 菜单于是每次都报「浏览器不可用」，和扩展真没装长得一模一样。
+      // 陈旧会话的自愈思路在这里同样成立——丢掉这个子进程，下一次 `@` 重建一个。
+      this.#discardChild()
       throw new Error('browser-use: bsk is running, but no browser is connected to the daemon')
     }
     // Reusing the session the tools half already opened only makes sense while
@@ -333,6 +346,21 @@ export class BskMcpChannel {
     }
   }
 
+  /**
+   * 丢掉子进程，让下一次调用重新拉起一个。
+   *
+   * 只在「这个子进程的视角已经不可能变好」时调用：它退出本来就会清缓存、了结在途
+   * 请求，所以复用同一条清理路径，而不是另写一份。
+   */
+  #discardChild(): void {
+    const child = this.#child
+    if (child === undefined) return
+    this.#child = undefined
+    this.#forgetSessions()
+    this.#rejectAll('browser-use: bsk mcp discarded')
+    child.kill()
+  }
+
   /** Drop every cached session id so the next call resolves them again. */
   #forgetSessions(): void {
     this.#sessions.clear()
@@ -455,7 +483,7 @@ export class BskMcpChannel {
     for (const command of candidates()) {
       // `env` is passed so the whole `bsk mcp` → daemon tree inherits the
       // auto-update setting; a daemon spawned by anything else would keep its own.
-      const child = spawn(command, ['mcp'], {
+      const child = this.#spawnProcess(command, ['mcp'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         env: bskEnv(),

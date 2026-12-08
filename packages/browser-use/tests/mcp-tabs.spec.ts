@@ -7,8 +7,9 @@
  * 哪个字段算会话 id，哪些报错说明缓存的那个会话已经没了。
  */
 
+import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
-import { isStaleSessionFailure, parseBrowsers, sessionFromLedger } from '../src/mcp-tabs.ts'
+import { BskMcpChannel, isStaleSessionFailure, parseBrowsers, sessionFromLedger } from '../src/mcp-tabs.ts'
 
 describe('sessionFromLedger', () => {
   it('reads the session id a bound scope answers with', () => {
@@ -75,5 +76,94 @@ describe('parseBrowsers', () => {
   it('answers nothing for a payload without browsers', () => {
     expect(parseBrowsers({})).toEqual([])
     expect(parseBrowsers({ browsers: 'nope' })).toEqual([])
+  })
+})
+
+/** One JSON-RPC call a fake server was asked to answer. */
+interface FakeCall {
+  readonly name?: string
+  readonly arguments?: Record<string, unknown>
+}
+
+/**
+ * A `bsk mcp` that exists only in this file.
+ *
+ * The real one needs a daemon, an extension and a person's browser; what the
+ * channel actually decides — keep the child, or throw it away — is driven by the
+ * answers alone, so the transport is the only part worth faking.
+ */
+class FakeChild extends EventEmitter {
+  readonly pid = 4242
+  killed = false
+  readonly writes: string[] = []
+  readonly stdin = {
+    write: (line: string): void => {
+      this.writes.push(line)
+      this.#answer(line)
+    },
+  }
+  readonly stdout = new EventEmitter()
+  readonly stderr = new EventEmitter()
+
+  constructor(private readonly reply: (call: FakeCall) => Record<string, unknown>) {
+    super()
+    queueMicrotask(() => { this.emit('spawn') })
+  }
+
+  kill(): boolean {
+    this.killed = true
+    this.emit('exit', 0)
+    return true
+  }
+
+  #answer(line: string): void {
+    const message = JSON.parse(line) as { id?: number, method?: string, params?: FakeCall }
+    if (typeof message.id !== 'number') return
+    const result = message.method === 'initialize'
+      ? { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'fake' } }
+      : {
+        content: [{ type: 'text', text: JSON.stringify(this.reply(message.params ?? {})) }],
+        isError: false,
+      }
+    this.stdout.emit('data', Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n'))
+  }
+}
+
+describe('BskMcpChannel 的自愈', () => {
+  it('丢掉了「没有浏览器」的子进程，下一次重新拉起一个', async () => {
+    let spawns = 0
+    const children: FakeChild[] = []
+    const spawnProcess = (() => {
+      spawns += 1
+      const round = spawns
+      const child = new FakeChild((call) => {
+        if (call.name === 'bsk_session' && call.arguments?.['action'] === 'browsers') {
+          // 第一轮：这个子进程的视角里没有浏览器，和线上那次一模一样。
+          return round === 1
+            ? { browsers: [] }
+            : { browsers: [{ instance_id: 'chrome-1', browser_name: 'chrome', connected_at_ms: 1 }] }
+        }
+        if (call.name === 'bsk_ledger') return {}
+        if (call.name === 'bsk_session') return { session_id: 'aaaa' }
+        if (call.name === 'bsk_tabs') return { tabs: [] }
+        return {}
+      })
+      children.push(child)
+      return child
+    }) as unknown as typeof import('node:child_process').spawn
+
+    const channel = new BskMcpChannel(spawnProcess)
+    try {
+      await expect(channel.listTabsPerBrowser(new AbortController().signal))
+        .rejects.toThrow(/no browser is connected/)
+      expect(children).toHaveLength(1)
+      expect(children[0]?.killed).toBe(true)
+
+      const answers = await channel.listTabsPerBrowser(new AbortController().signal)
+      expect(children).toHaveLength(2)
+      expect(answers.map(answer => answer.browser.instanceId)).toEqual(['chrome-1'])
+    } finally {
+      channel.dispose()
+    }
   })
 })
