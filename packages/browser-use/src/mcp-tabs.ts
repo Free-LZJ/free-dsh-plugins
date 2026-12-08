@@ -38,11 +38,12 @@ const START_TIMEOUT_MS = 15_000
 const PROTOCOL_VERSION = '2024-11-05'
 
 /**
- * Name of the session the menu opens when the Host has none yet.
+ * Prefix of the session the menu opens per browser.
  *
- * The agent's own tools resolve to this same session (both halves share one
- * caller scope), so the name mostly shows up in `bsk session list` and in the
- * error the person reads when a tab cannot be listed.
+ * One session drives exactly one browser instance, so a person with Chrome and
+ * Edge both online gets one session each; the browser name is appended to keep
+ * `bsk session list` readable. With a single browser the agent's own tools
+ * resolve to the same session (both halves share one caller scope).
  */
 const MENTION_SESSION_NAME = 'dsh-mention'
 
@@ -69,6 +70,48 @@ function readTab(value: unknown): BrowserTab | undefined {
   const url = typeof row.url === 'string' ? row.url.trim() : ''
   if (title === '' && url === '') return undefined
   return { tabId, title: title === '' ? url : title, url, active: row.active === true }
+}
+
+/** One browser instance the daemon knows, as `bsk_session browsers` reports it. */
+export interface BrowserInstance {
+  /** Daemon-assigned id; what `bsk_session start browser=` takes. */
+  readonly instanceId: string
+  /** Browser family, lowercase: `chrome`, `edge`, `chromium`, … */
+  readonly name: string
+  /** When that instance connected; ordering by it is "the order they were opened". */
+  readonly connectedAtMs: number
+}
+
+/** One browser's tabs: which instance, the session driving it, and what it shows. */
+export interface BrowserTabs {
+  readonly browser: BrowserInstance
+  /** Session bound to that instance; travels in the mention ref. */
+  readonly session: string
+  readonly tabs: readonly BrowserTab[]
+}
+
+/**
+ * Read the `bsk_session browsers` answer into instances, oldest connection first.
+ *
+ * Sorting is the menu's group order, so "the order they were opened" is decided
+ * here rather than by whatever order the daemon happens to serialize. Rows that
+ * cannot name an instance are dropped: an id is what a session needs.
+ * @param answer - the parsed tool payload.
+ * @returns every browser with a usable instance id.
+ */
+export function parseBrowsers(answer: Record<string, unknown>): BrowserInstance[] {
+  const rows = Array.isArray(answer['browsers']) ? answer['browsers'] : []
+  const instances: BrowserInstance[] = []
+  for (const row of rows) {
+    if (typeof row !== 'object' || row === null) continue
+    const record = row as Record<string, unknown>
+    const instanceId = record['instance_id']
+    if (typeof instanceId !== 'string' || instanceId === '') continue
+    const name = typeof record['browser_name'] === 'string' ? record['browser_name'].toLowerCase() : 'browser'
+    const connectedAtMs = typeof record['connected_at_ms'] === 'number' ? record['connected_at_ms'] : 0
+    instances.push({ instanceId, name, connectedAtMs })
+  }
+  return instances.sort((a, b) => a.connectedAtMs - b.connectedAtMs)
 }
 
 /**
@@ -124,35 +167,66 @@ export class BskMcpChannel {
   #buffer = ''
   #seq = 1
   readonly #pending = new Map<number, Pending>()
-  #session: string | undefined
-  #starting: Promise<string> | undefined
+  /** One session per browser instance: a session drives exactly one browser. */
+  readonly #sessions = new Map<string, string>()
+  /** Session starts in flight, keyed the same way, so two openings share one start. */
+  readonly #startings = new Map<string, Promise<string>>()
   #disposed = false
 
   /**
-   * Tabs in the user's own windows, most useful first.
+   * Tabs of every connected browser, in the order those browsers were opened.
+   *
+   * One session is bound to one browser instance, so "all my tabs" needs one
+   * session per browser; asking with no browser at all is refused outright as
+   * soon as two are online (multiple_browsers_online). A browser that cannot be
+   * listed is left out rather than costing the menu the other one, and only when
+   * every browser fails does a reason travel back to the person.
    * @param signal - caller cancellation; a cancelled call stops waiting, not the server.
-   * @returns the tabs, or none when the browser is unreachable.
+   * @returns each reachable browser with its tabs; empty when none is connected.
    */
-  /** The session this channel drives, when one was started already. */
-  currentSession(): string | undefined {
-    return this.#session
+  async listTabsPerBrowser(signal: AbortSignal): Promise<readonly BrowserTabs[]> {
+    const browsers = parseBrowsers(await this.#tool('bsk_session', { action: 'browsers' }, signal, LIST_TIMEOUT_MS))
+    if (browsers.length === 0) {
+      throw new Error('browser-use: bsk is running, but no browser is connected to the daemon')
+    }
+    // Reusing the session the tools half already opened only makes sense while
+    // one browser is online: nothing in the ledger says which browser a session
+    // drives, so with two online the wrong adoption would list the wrong window.
+    const adoptable = browsers.length === 1
+    const answers: BrowserTabs[] = []
+    let failure: Error | undefined
+    for (const browser of browsers) {
+      if (signal.aborted) return answers
+      try {
+        answers.push(await this.#tabsOf(browser, adoptable, signal))
+      } catch (error: unknown) {
+        // One unreachable browser is one missing section, not a failed menu.
+        if (failure === undefined) failure = error instanceof Error ? error : new Error(String(error))
+      }
+    }
+    if (answers.length === 0 && failure !== undefined) throw failure
+    return answers
   }
 
-  /** @returns the session this channel drives, starting it if needed. */
-  async ensureSession(signal: AbortSignal): Promise<string> {
-    return this.#ensureSession(signal)
-  }
-
-  async listUserTabs(signal: AbortSignal): Promise<readonly BrowserTab[]> {
+  /**
+   * One browser's tabs, retried once when the cached session had ended.
+   * @param browser - the instance to ask.
+   * @param adoptable - whether the scope's existing session may be reused.
+   * @param signal - caller cancellation.
+   * @returns the browser, the session driving it, and its tabs.
+   */
+  async #tabsOf(browser: BrowserInstance, adoptable: boolean, signal: AbortSignal): Promise<BrowserTabs> {
+    const session = await this.#sessionFor(browser, adoptable, signal)
     try {
-      return await this.#listUserTabs(await this.#ensureSession(signal), signal)
+      return { browser, session, tabs: await this.#listUserTabs(session, signal) }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error)
-      // The agent may have stopped the session between two menu openings. Take
-      // the sentence at its word, forget the cached id, and resolve once more.
+      // The agent may have stopped the session between two menu openings, or the
+      // browser went away. Take the sentence at its word and resolve once more.
       if (!isStaleSessionFailure(message)) throw error
-      this.#forgetSession()
-      return this.#listUserTabs(await this.#ensureSession(signal), signal)
+      this.#sessions.delete(browser.instanceId)
+      const fresh = await this.#sessionFor(browser, adoptable, signal)
+      return { browser, session: fresh, tabs: await this.#listUserTabs(fresh, signal) }
     }
   }
 
@@ -182,41 +256,57 @@ export class BskMcpChannel {
       pending.reject(new Error('browser-use: channel disposed'))
       this.#pending.delete(id)
     }
+    this.#forgetSessions()
     this.#child?.kill()
     this.#child = undefined
   }
 
   /**
-   * The session this channel drives, started on first use.
+   * The session driving one browser, started on first use.
+   * @param browser - the instance to drive.
+   * @param adoptable - whether the shared scope's existing session may be reused.
    * @param signal - caller cancellation while waiting for the start.
    * @returns the session id.
    */
-  async #ensureSession(signal: AbortSignal): Promise<string> {
-    if (this.#session !== undefined) return this.#session
-    if (this.#starting === undefined) {
-      const starting = this.#resolveSession(signal)
-        .then(session => {
-          this.#session = session
-          return session
-        })
-      this.#starting = starting
-      // A failed resolve must not be cached, or the next `@` never retries.
-      starting.catch(() => {
-        if (this.#starting === starting) this.#starting = undefined
+  async #sessionFor(browser: BrowserInstance, adoptable: boolean, signal: AbortSignal): Promise<string> {
+    const cached = this.#sessions.get(browser.instanceId)
+    if (cached !== undefined) return cached
+    const running = this.#startings.get(browser.instanceId)
+    if (running !== undefined) return running
+    const starting = this.#resolveSession(browser, adoptable, signal)
+      .then(session => {
+        this.#sessions.set(browser.instanceId, session)
+        return session
       })
-    }
-    return this.#starting
+    this.#startings.set(browser.instanceId, starting)
+    // A failed resolve must not be cached, or the next menu opening never retries.
+    void starting
+      .finally(() => {
+        if (this.#startings.get(browser.instanceId) === starting) this.#startings.delete(browser.instanceId)
+      })
+      .catch(() => undefined)
+    return starting
   }
 
   /**
-   * The session this channel should drive: the Host's own when one exists.
+   * The session this channel should drive for one browser.
+   * @param browser - the instance to drive.
+   * @param adoptable - whether the scope's existing session may be reused.
    * @param signal - caller cancellation.
    * @returns the session id.
    */
-  async #resolveSession(signal: AbortSignal): Promise<string> {
-    const adopted = await this.#adoptSession(signal)
-    if (adopted !== undefined) return adopted
-    const answer = await this.#tool('bsk_session', { action: 'start', name: MENTION_SESSION_NAME }, signal)
+  async #resolveSession(browser: BrowserInstance, adoptable: boolean, signal: AbortSignal): Promise<string> {
+    if (adoptable) {
+      const adopted = await this.#adoptSession(signal)
+      if (adopted !== undefined) return adopted
+    }
+    const answer = await this.#tool(
+      'bsk_session',
+      // One browser per session, and a name that says which: two sessions
+      // showing up as the same word in `bsk session list` reads like a leak.
+      { action: 'start', browser: browser.instanceId, name: MENTION_SESSION_NAME + ':' + browser.name },
+      signal,
+    )
     const session = answer['session_id']
     if (typeof session !== 'string' || session === '') {
       throw new Error('browser-use: bsk_session start answered without a session_id')
@@ -243,10 +333,10 @@ export class BskMcpChannel {
     }
   }
 
-  /** Drop the cached session id so the next call resolves one again. */
-  #forgetSession(): void {
-    this.#session = undefined
-    this.#starting = undefined
+  /** Drop every cached session id so the next call resolves them again. */
+  #forgetSessions(): void {
+    this.#sessions.clear()
+    this.#startings.clear()
   }
 
   /**
@@ -343,9 +433,9 @@ export class BskMcpChannel {
     // starts a fresh one rather than waiting on a dead pipe.
     child.on('exit', () => {
       if (this.#child === child) this.#child = undefined
-      // The session lived in that process. Keeping the id would make every
-      // later call fail with "session unknown" instead of starting a new one.
-      this.#forgetSession()
+      // The sessions lived in that process. Keeping the ids would make every
+      // later call fail with "session unknown" instead of starting new ones.
+      this.#forgetSessions()
       this.#rejectAll('browser-use: bsk mcp exited')
     })
     await this.#request('initialize', {

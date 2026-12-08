@@ -10,7 +10,7 @@
  */
 
 /** One repair, so a caller can tell "load this plugin's extension" from "repair bsk". */
-export type DiagnosisKind = 'bsk-missing' | 'daemon' | 'extension' | 'unknown'
+export type DiagnosisKind = 'bsk-missing' | 'daemon' | 'extension' | 'multiple-browsers' | 'unknown'
 
 /** One explanation: what went wrong, and the shortest thing that would fix it. */
 export interface Diagnosis {
@@ -56,6 +56,23 @@ const NO_BROWSER: Diagnosis = {
 }
 
 /**
+ * Several browsers online at once.
+ *
+ * `bsk` refuses a bare session start in that state (`multiple_browsers_online`),
+ * and its wording contains both "browser" and "session" — which is why it used
+ * to fall through to {@link NO_BROWSER} and send the person to check a
+ * perfectly healthy extension. Tested before the detached branch for that reason.
+ */
+const MULTIPLE_BROWSERS: readonly string[] = ['more than one browser', 'multiple_browsers_online']
+
+/** The named repair: the person has to say which browser, not reinstall anything. */
+const SAY_WHICH_BROWSER: Diagnosis = {
+  kind: 'multiple-browsers',
+  reason: 'Chrome、Edge 等多个浏览器同时在线，BrowserSkill 不知道这次该用哪个',
+  action: '先用 bsk_session browsers 看在线实例，再在会话里带上 browser=<instance_id>；或关掉其余浏览器再试',
+}
+
+/**
  * Explain one provider failure.
  * @param message - the failure text, already prefixed with the provider id.
  * @returns the cause, one next step, and which repair it belongs to.
@@ -71,6 +88,10 @@ export function explainBsk(message: string): Diagnosis {
       action: `在终端跑 ${CHECK_COMMAND} 确认；有多个 bsk 时用 DSH_BSK_PATH 指到对的那个`,
     }
   }
+  // Several browsers online is not a missing extension: `bsk` is healthy and so
+  // are they, it just refuses to guess which one. Must precede the detached and
+  // loose branches, whose wording this sentence contains by accident.
+  if (MULTIPLE_BROWSERS.some((wording) => text.includes(wording))) return SAY_WHICH_BROWSER
   // No browser attached: the CLI is fine, the extension is not. Checked before
   // the daemon branch because this wording mentions the daemon too.
   if (DETACHED.some((wording) => text.includes(wording))) return NO_BROWSER

@@ -37,7 +37,7 @@ import { registerBrowserProfileTools } from './profiles/tools.ts'
 import { BROWSER_SKILL } from './skill.ts'
 import { daemonMismatchNotice, incompatibilityNotice, probeBskVersion, probeDaemonProtocol } from './version.ts'
 
-export { BskMcpChannel } from './mcp-tabs.ts'
+export { BskMcpChannel, parseBrowsers, type BrowserInstance, type BrowserTabs } from './mcp-tabs.ts'
 export { bskCommand, bskEnv, bskScopeEnv, bskScopeName } from './bsk-command.ts'
 export { browserMentionProvider } from './browser-mention.ts'
 export { MentionRegistry, type CollectedMentions, type MentionProvider } from './mention.ts'

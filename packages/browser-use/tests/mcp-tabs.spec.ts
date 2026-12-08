@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { isStaleSessionFailure, sessionFromLedger } from '../src/mcp-tabs.ts'
+import { isStaleSessionFailure, parseBrowsers, sessionFromLedger } from '../src/mcp-tabs.ts'
 
 describe('sessionFromLedger', () => {
   it('reads the session id a bound scope answers with', () => {
@@ -43,5 +43,37 @@ describe('isStaleSessionFailure', () => {
     )).toBe(false)
     expect(isStaleSessionFailure('browser-use: bsk_tabs: bsk_tabs timed out after 8000ms')).toBe(false)
     expect(isStaleSessionFailure('browser-use: channel disposed')).toBe(false)
+  })
+})
+describe('parseBrowsers', () => {
+  it('orders instances by when they connected, not by the daemon\'s serialization', () => {
+    expect(parseBrowsers({
+      browsers: [
+        { instance_id: 'edge-2', browser_name: 'edge', connected_at_ms: 200 },
+        { instance_id: 'chrome-1', browser_name: 'chrome', connected_at_ms: 100 },
+      ],
+    }).map(browser => browser.instanceId)).toEqual(['chrome-1', 'edge-2'])
+  })
+
+  it('drops rows a session cannot be started on', () => {
+    expect(parseBrowsers({
+      browsers: [
+        { instance_id: '', browser_name: 'chrome' },
+        { browser_name: 'edge' },
+        null,
+        'junk',
+        { instance_id: 'ok', browser_name: 'chrome' },
+      ],
+    }).map(browser => browser.instanceId)).toEqual(['ok'])
+  })
+
+  it('keeps a family-less instance addressable', () => {
+    expect(parseBrowsers({ browsers: [{ instance_id: 'x' }] })[0])
+      .toEqual({ instanceId: 'x', name: 'browser', connectedAtMs: 0 })
+  })
+
+  it('answers nothing for a payload without browsers', () => {
+    expect(parseBrowsers({})).toEqual([])
+    expect(parseBrowsers({ browsers: 'nope' })).toEqual([])
   })
 })

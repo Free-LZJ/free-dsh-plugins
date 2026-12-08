@@ -8,16 +8,30 @@
  * @module @free-lzj/dsh-browser-use/browser-mention
  */
 
-import type { BskMcpChannel } from './mcp-tabs.ts'
+import type { BrowserTabs, BskMcpChannel } from './mcp-tabs.ts'
 import { explainBsk } from './diagnose.ts'
 import type { MentionProvider } from './mention.ts'
-import type { BrowserTab } from './protocol.ts'
+import type { BrowserTab, MentionItem } from './protocol.ts'
 
 /** The provider id; also the `<provider>:` prefix of every ref it returns. */
 const PROVIDER_ID = 'browser'
 
 /** Section heading the client renders when it has no translation of its own. */
 const PROVIDER_LABEL = '浏览器'
+
+/**
+ * Menu heading for one browser family.
+ *
+ * Fixed words, not the version the daemon reports: a heading that changes
+ * with an update ("Chrome 158") is noise in a menu whose other rows are the
+ * person's own page titles. An unknown family keeps its own name.
+ * @param name - lowercase family from the daemon ("chrome", "edge", …).
+ * @returns the heading, capitalized.
+ */
+export function browserLabel(name: string): string {
+  if (name === '') return PROVIDER_LABEL
+  return name.charAt(0).toUpperCase() + name.slice(1)
+}
 
 /**
  * Describe one tab in a menu row.
@@ -65,13 +79,13 @@ export function browserMentionProvider(cli: BskMcpChannel): MentionProvider {
   return {
     id: PROVIDER_ID,
     label: PROVIDER_LABEL,
-    async candidates(query: string, signal: AbortSignal): Promise<readonly { ref: string; label: string; description?: string }[]> {
+    async candidates(query: string, signal: AbortSignal): Promise<readonly MentionItem[]> {
       const needle = query.trim().toLowerCase()
-      // Listing starts a session the first time, which is the one call worth
-      // abandoning when the user has already typed past this menu.
-      let tabs: readonly BrowserTab[]
+      // Listing starts a session per browser the first time, which is the one
+      // call worth abandoning when the user has already typed past this menu.
+      let answers: readonly BrowserTabs[]
       try {
-        tabs = await cli.listUserTabs(signal)
+        answers = await cli.listTabsPerBrowser(signal)
       } catch (error: unknown) {
         // `bsk` writes a precise cause and no remedy; translated here so the
         // registry stays ignorant of browsers and the menu can show the sentence
@@ -80,22 +94,28 @@ export function browserMentionProvider(cli: BskMcpChannel): MentionProvider {
         throw new Error(`${diagnosis.reason}。${diagnosis.action}`)
       }
       if (signal.aborted) return []
-      // The session id travels with the tab id: the agent must borrow into the
-      // session this menu already started instead of opening another one. A
-      // stale id costs one failed call, never a new window.
-      const session = cli.currentSession()
-      return tabs
-        .filter(tab => matches(tab, needle))
-        // An empty page is the session's own scratch tab, never something the
-        // person meant to hand over.
-        .filter(tab => tab.url !== 'about:blank' && tab.url !== '')
-        .map(tab => ({
-          ref: session === undefined
-            ? `${PROVIDER_ID}:${tab.tabId}`
-            : `${PROVIDER_ID}:${tab.tabId}#${session}`,
-          label: tab.title,
-          description: describe(tab),
-        }))
+      const items: MentionItem[] = []
+      for (const answer of answers) {
+        // One section per browser, in the order they were opened: a person
+        // with Chrome and Edge both online sees both windows, not a refusal.
+        const section = browserLabel(answer.browser.name)
+        for (const tab of answer.tabs) {
+          if (!matches(tab, needle)) continue
+          // An empty page is the session's own scratch tab, never something the
+          // person meant to hand over.
+          if (tab.url === 'about:blank' || tab.url === '') continue
+          // The session id travels with the tab id: the agent must borrow into
+          // the session driving that browser instead of opening another one. A
+          // stale id costs one failed call, never a new window.
+          items.push({
+            ref: `${PROVIDER_ID}:${tab.tabId}#${answer.session}`,
+            label: tab.title,
+            description: describe(tab),
+            section,
+          })
+        }
+      }
+      return items
     },
   }
 }

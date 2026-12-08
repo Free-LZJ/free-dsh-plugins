@@ -22,6 +22,14 @@ export interface MentionItem {
   readonly ref: string
   readonly label: string
   readonly description?: string
+  /**
+   * Sub-heading this row belongs to, when one provider answers for several
+   * sources (one row per browser, one section per browser).
+   *
+   * The menu inserts the heading wherever this value changes, so a provider
+   * that leaves it out keeps the single section it always had.
+   */
+  readonly section?: string
 }
 
 /** Candidates of one provider, rendered as one menu section. */

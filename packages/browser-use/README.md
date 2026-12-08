@@ -10,9 +10,11 @@
 
 ## 它给 dsh 添三样东西
 
-**一、`@` 菜单里的「浏览器」组**
+**一、`@` 菜单里的「浏览器」组（排在最前）**
 
-列出你窗口里的所有标签页（当前激活的排前面，每行带站点与路径），选中插入原子提及：
+列出你窗口里的所有标签页（当前激活的排前面，每行带站点与路径），选中插入原子提及。
+
+Chrome 和 Edge 同时开着也一起列：**每个浏览器一段**，按浏览器连上来的先后排序（标题就是 `Chrome`、`Edge`）。BrowserSkill 一个会话只能驱动一个浏览器，所以插件给每个浏览器各起一个会话，`@` 出来的引用各自带对的那个。某个浏览器没有普通标签页时那一段不出现。
 
 ```text
 @[AI场景设置](dsh-browser:299872373#owfy)
@@ -150,7 +152,7 @@ export interface MentionProvider {
 - **`@` 分组标题只有中英两份**：将来的新 provider 没配翻译时用它在 Host 侧给的 `label`，不会空着，但也不跟界面语言切换。
 - **图标借用 `session` 字形**：`ui-primitives` 里还没有专门的窗口图标。
 - **不做上下文注入**：选中的标签页不会自动把内容塞进上下文，agent 得自己 `observe` 一次。
-- **`bsk` 会话归 BrowserSkill 管**：插件的 `@` 侧自己维持一个常驻 bsk 会话用来列标签页，dsh 正常退出会停掉；进程被强杀时会留在 `bsk session list` 里，需要手动 `bsk session stop <id>`。
+- **`bsk` 会话归 BrowserSkill 管**：插件的 `@` 侧按浏览器维持常驻 bsk 会话用来列标签页（两个浏览器就是两个会话，`bsk session list` 里形如 `dsh-mention:chrome`、`dsh-mention:edge`），dsh 正常退出会停掉；进程被强杀时会留在 `bsk session list` 里，需要手动 `bsk session stop <id>`。
 - **要装本仓库 fork 过的扩展**：就地接管、不新开窗口、不在用户窗口里留空白页这些行为都在 `vendor/browser-skill` 的 fork 里，商店版装上仍是老行为。随包分发的是 fork 的构建产物，加载步骤见上面「装之前」，构建细节与已知问题见 [docs/browser-skill-fork.md](../../docs/browser-skill-fork.md)。
 - **扩展只认 `bsk` 的 2.x 世代**：随包分发的扩展是上游 protocol 2.0（`dsh-plugin-v0.6.0`）的 fork，与 1.x / 3.x 的 `bsk` 都不握手。插件拉起 `bsk` 时会替你补上 `BSK_AUTO_UPDATE=off`（显式设过就尊重你的设置），常规路径不会被自动更新换掉；真出现跨世代（你手动设为 `on`，或 daemon 由终端里别的 `bsk` 拉起），启动日志与工具失败回执会说明版本世代不符并给出修法（升级 `bsk` 到 2.x，或用 `DSH_BSK_PATH` 指回 2.x 的可执行文件）。
 - **写动作导致整页跳转时回执是 `committed`**：点一个普通链接把页面跳走，回执是 `permission_denied / reason: control_context_invalid` 加 `effect_state: committed`——意思是**动作已经生效、页面已经换掉**，旧的 `@eN` 作废。不重放，先 `sync` 拿新页面的引用再继续。导航还在路上（比如服务端 5 秒才响应）时仍会是 `effect_state: unknown`：那一刻确实不知道，等页面落定后 `sync` 即可。

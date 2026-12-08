@@ -46,6 +46,20 @@ describe('explainBsk', () => {
     expect(reason).not.toContain('daemon')
   })
 
+  it('reads several online browsers as a choice, not a missing extension', () => {
+    const { kind, reason, action } = explainBsk(JSON.stringify({
+      code: 'multiple_browsers_online',
+      message: 'more than one browser is online — pass --browser <id-or-label>',
+      hint: "pass browser=<instance_id-or-label> on bsk_session(action='open'|'start')",
+      exit_code: 1,
+    }))
+    expect(kind).toBe('multiple-browsers')
+    expect(reason).toContain('同时在线')
+    // Not the extension repair: both browsers are connected and healthy.
+    expect(reason).not.toContain('没有浏览器')
+    expect(action).toContain('browser=')
+  })
+
   it('falls back to a check rather than guessing', () => {
     const { kind, reason, action } = explainBsk('browser: something unexpected')
     expect(kind).toBe('unknown')

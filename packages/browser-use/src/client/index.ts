@@ -36,8 +36,14 @@ export const inject = ['inputTriggers', 'locale']
 /** Source name. Unique within `@`, and the serializer routing key of every chip this source inserts. */
 const SOURCE_NAME = 'mention'
 
-/** Registration order against `ui-reference`; the file/session group stays first. */
-const SOURCE_ORDER = 10
+/**
+ * Registration order against `ui-reference` (lower = higher in the menu).
+ *
+ * Browsers come first: a tab is what this menu is usually opened for, and
+ * files and sessions are one keystroke away in their own sections below.
+ * `ui-reference` registers at the default 0.
+ */
+const SOURCE_ORDER = -10
 
 /**
  * The mention scheme a ref is rewritten to.
@@ -138,7 +144,9 @@ function rowsOf(group: MentionGroup, section: string): InputTriggerCandidate[] {
       // The harness's own glyph set is file/folder/session; a window-ish row
       // reads best as a session until a dedicated icon exists.
       icon: 'session',
-      section,
+      // A provider that answers for several sources (one section per browser)
+      // overrides the group heading on the row that starts its block.
+      section: item.section ?? section,
       value,
     } satisfies InputTriggerCandidate
   })
