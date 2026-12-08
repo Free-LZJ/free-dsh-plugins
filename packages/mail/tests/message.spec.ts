@@ -141,9 +141,9 @@ describe('toSummary', () => {
       hasAttachments: false,
       preview: '',
       source: 'Received: a very long chain\r\nDKIM-Signature: …truncated before List-Id…\r\n',
-      headers: 'List-Id: example-org/repo-c\n <repo-c.example-org.github.com>\r\nX-GitHub-Reason: author\r\n',
+      headers: 'List-Id: example-org/example-repo\n <example-repo.example-org.github.com>\r\nX-GitHub-Reason: author\r\n',
     })
-    expect(summary.headers['list-id']).toBe('example-org/repo-c <repo-c.example-org.github.com>')
+    expect(summary.headers['list-id']).toBe('example-org/example-repo <example-repo.example-org.github.com>')
     expect(summary.headers['x-github-reason']).toBe('author')
   })
 

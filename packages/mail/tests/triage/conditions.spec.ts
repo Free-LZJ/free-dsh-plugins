@@ -22,7 +22,7 @@ function mail(overrides: Partial<MailSummaryLike> = {}): MailSummaryLike {
     uid: 7,
     uidValidity: 3,
     subject: 'Run failed: E2E',
-    from: { address: 'notifications@github.com', name: 'lzj' },
+    from: { address: 'notifications@github.com', name: 'alice' },
     date: '2026-10-21T00:00:00.000Z',
     seen: false,
     flagged: false,

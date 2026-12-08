@@ -2476,7 +2476,7 @@
      "date": "2026-11-11T02:33:47.000Z",
      "headers": {
       "to": "252015170 <user@example.com>",
-      "list-unsubscribe": "<mailto:user@example.com>, <https://etrack05.com/track/unsubscribe2.do?p=eNpljksOwjAMRO9isUwjx7Hjdsc9EKpSp0WIT1UKK8TdoXTBAs1bjfRGsxNVFAfgIGjDMTGTosY2St20NWOdqCVG8rNVAb9oU5GE6njtxse1HEbckBAGCYrbafI2XsDhJzDk89wvy5i8imdPDL925V-FzKGkwmaasPQ0dJRjRjMhLbkraRX7-y3bCWWVni-3PHYc928kfjVw>",
+      "list-unsubscribe": "<mailto:user@example.com>, <https://etrack05.com/track/unsubscribe2.do?p=REDACTED>",
       "list-unsubscribe-post": "List-Unsubscribe=One-Click"
      },
      "snippet": "",
@@ -2982,7 +2982,7 @@
      "subject": "示例主题 33",
      "date": "2026-11-12T07:07:13.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "rullerzhou-afk/repo-d <user@example.com>",
       "cc": "lzj <user@example.com>,  Mention <user@example.com>",
       "precedence": "list",
@@ -3108,7 +3108,7 @@
      "subject": "示例主题 34",
      "date": "2026-11-12T07:07:28.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "rullerzhou-afk/repo-d <user@example.com>",
       "cc": "lzj <user@example.com>,  Mention <user@example.com>",
       "precedence": "list",
@@ -3235,7 +3235,7 @@
      "subject": "示例主题 35",
      "date": "2026-11-12T08:12:55.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "rullerzhou-afk/repo-d <user@example.com>",
       "cc": "lzj <user@example.com>,  Mention <user@example.com>",
       "precedence": "list",
@@ -3485,7 +3485,7 @@
      "subject": "示例主题 37",
      "date": "2026-11-12T10:57:45.000Z",
      "headers": {
-      "x-qq-csender": "010101a1cf680df6-204d30a0-8aba-44e6-a0f7-ebe0e4ef39aa-000000@us-west-2-amazonses.示例发件人js.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "free_lzj <user@example.com>",
       "feedback-id": "::1.us-west-2.SP4jS9pUJ+M4uD/sycLKpVVnoGmqEtLf2TdrNvu+tcM=:AmazonSES"
      },
@@ -3728,7 +3728,7 @@
      "subject": "示例主题 39",
      "date": "2026-11-12T11:01:51.000Z",
      "headers": {
-      "x-qq-csender": "010101a1cf6bcf3d-76a6fa62-4e64-44a8-933c-536fcc3a985e-000000@us-west-2-amazonses.示例发件人js.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "free_lzj <user@example.com>",
       "feedback-id": "::1.us-west-2.SP4jS9pUJ+M4uD/sycLKpVVnoGmqEtLf2TdrNvu+tcM=:AmazonSES"
      },
@@ -3837,7 +3837,7 @@
      "subject": "示例主题 40",
      "date": "2026-11-12T11:23:03.000Z",
      "headers": {
-      "x-qq-csender": "010101a1cf7f360a-5620aac3-829e-4543-b8ab-a1b571e05652-000000@us-west-2-amazonses.示例发件人js.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "free_lzj <user@example.com>",
       "feedback-id": "::1.us-west-2.SP4jS9pUJ+M4uD/sycLKpVVnoGmqEtLf2TdrNvu+tcM=:AmazonSES"
      },
@@ -4058,7 +4058,7 @@
      "subject": "示例主题 42",
      "date": "2026-11-13T01:34:03.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -4202,7 +4202,7 @@
      "subject": "示例主题 43",
      "date": "2026-11-13T07:40:00.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -4346,7 +4346,7 @@
      "subject": "示例主题 44",
      "date": "2026-11-13T09:27:00.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -4762,7 +4762,7 @@
      "subject": "示例主题 48",
      "date": "2026-11-16T08:12:00.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -4956,7 +4956,7 @@
      "subject": "示例主题 50",
      "date": "2026-11-16T20:52:51.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "feedback-id": "::1.us-east-1.Agi3DfXsTpOlLrFRV/erEfc+6Id+si7U8tPF82Z9YTo=:AmazonSES"
      },
@@ -5221,7 +5221,7 @@
      "subject": "示例主题 52",
      "date": "2026-11-17T13:05:23.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "list-unsubscribe-post": "List-Unsubscribe=One-Click",
       "list-unsubscribe": "<https://go.jetbrains.com/u/NDI2LVFWRC0xMTQAAAGliJViUoKUi1hnjsSL3E31K1RTZldSTFptxZ9j-z5zvNOl2CwOhJfvxSgraFFqJcePbSdJnnk=?emailAddress=REDACTED>, <mailto:IVXDC5CEKAZVQ6RWOZSXCR3CKZCUQZKLM5KHCVRWK44F6SLCJVFUKTTTLF2W26LRG5DGGPI=user@example.com>"
@@ -5556,7 +5556,7 @@
      "subject": "示例主题 55",
      "date": "2026-11-18T08:03:06.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -5787,7 +5787,7 @@
      "subject": "示例主题 57",
      "date": "2026-11-18T08:56:00.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -6100,7 +6100,7 @@
      "subject": "示例主题 60",
      "date": "2026-11-18T08:46:04.000Z",
      "headers": {
-      "x-qq-csender": "bounces-f1gxg-no-reply=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "<user@example.com>",
       "feedback-id": "77.32.148.244:8563844_474:8563844:Sendinblue",
       "list-id": "REDACTED= <REDACTED=.list-id.mailin.fr>",
@@ -6678,7 +6678,7 @@
      "subject": "示例主题 63",
      "date": "2026-11-20T03:15:00.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -7050,7 +7050,7 @@
      "subject": "示例主题 64",
      "date": "2026-11-20T06:40:59.000Z",
      "headers": {
-      "x-qq-csender": "return+default.2c201ebe-252015170=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com"
      },
      "snippet": "",
@@ -9439,7 +9439,7 @@
      "subject": "示例主题 75",
      "date": "2026-11-22T18:57:28.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "feedback-id": ":1.us-east-2.dthrEFCCtP4ZBTW4oY1C5TK172KN7azYXgq6i7yoZ1Ysrl3uUj4BduEhzln0eC/nrCBgbX+hwkCahP+xlE4UoT3hKixtBsRz8BR0M/gMIKGitGAf9Zx7d7sJN0iqF/c2pOrENDwH2WKib8KXb+FnTPgAc33AUJ0a18+4dil/PQXHDIt/nStHBDBJNsx0SLlqcT/wv7b8Jrwknmn+fCX2wA==:1.us-east-2.lyd5a/vRrkxE+s0QfSN3pNQJ1AprHquT+yFD1MZICok=:AmazonSES"
      },
@@ -11921,7 +11921,7 @@
      "subject": "示例主题 86",
      "date": "2026-11-24T06:48:55.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "feedback-id": ":1.us-east-1.U151U2VZWiReJwink4lV5Bga07rSeYhg6s1/MDIrtmZecaumYyPyUC5baj9MOcV9XJqPvms2i6VPqFaHiPPmV1YMgk8aTbWCJPH5CAbOljhAMjOxNp5in5A755TktEmmXL8QXhdMCsVcH0QLXX9fbGTOKjtzEw7jYXVaiWnZzE0=:1.us-east-1.bUdgMqWxfG2SVsrQjgiKGviqCgupN9bd/NLnQooLs3w=:AmazonSES"
      },
@@ -12168,7 +12168,7 @@
      "subject": "示例主题 87",
      "date": "2026-11-24T08:53:03.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -12340,7 +12340,7 @@
      "subject": "示例主题 88",
      "date": "2026-11-24T15:58:28.000Z",
      "headers": {
-      "x-qq-csender": "user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "list-unsubscribe-post": "List-Unsubscribe=One-Click",
       "list-unsubscribe": "<mailto:user@example.com>, <https://donate.torproject.org/civicrm/mailing/unsubscribe?reset=1&jid=5994&qid=31525336&h=rgoeb4ltfmzgdjf7>",
       "precedence": "bulk",
@@ -12989,7 +12989,7 @@
      "subject": "示例主题 91",
      "date": "2026-11-25T10:06:06.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",
@@ -13238,7 +13238,7 @@
      "subject": "示例主题 92",
      "date": "2026-11-25T10:13:00.000Z",
      "headers": {
-      "x-qq-csender": "user+auto_=free_lzj=user@example.com",
+      "x-qq-csender": "redacted@example.org",
       "to": "user@example.com",
       "auto-submitted": "auto-generated",
       "precedence": "bulk",

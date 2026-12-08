@@ -353,9 +353,9 @@ describe('节点配置里的变量', () => {
   it('{变量} 换成这次的值，嵌套与数组也换', () => {
     const got = resolveParams(
       { subject: 'Re: {subject}', to: ['{owner}', 'fixed'], nested: { id: '{messageId}' } },
-      { subject: 'PROJ-1', owner: 'lzj', messageId: 'm-1' },
+      { subject: 'PROJ-1', owner: 'alice', messageId: 'm-1' },
     )
-    expect(got.actual).toEqual({ subject: 'Re: PROJ-1', to: ['lzj', 'fixed'], nested: { id: 'm-1' } })
+    expect(got.actual).toEqual({ subject: 'Re: PROJ-1', to: ['alice', 'fixed'], nested: { id: 'm-1' } })
     expect(got.missing).toEqual([])
   })
 

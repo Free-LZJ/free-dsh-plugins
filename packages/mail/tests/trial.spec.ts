@@ -31,7 +31,7 @@ function githubDetail(overrides: Partial<MailDetail> = {}): MailDetail {
     uid: 1480,
     uidValidity: 1763311123,
     subject: '[Free-LZJ/dsh-sidenote] Run failed: CI - main (3b5d6d8)',
-    from: { name: 'lzj', address: 'runner' + String.fromCharCode(64) + 'github.com' },
+    from: { name: 'alice', address: 'runner' + String.fromCharCode(64) + 'github.com' },
     date: '2026-11-23T09:06:22.000Z',
     seen: true,
     flagged: false,
