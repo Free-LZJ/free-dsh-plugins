@@ -75,7 +75,7 @@ describe('里程碑工具（preset 条目）', () => {
     const tool = registered[0] as RegisteredTool
     const answer = await tool.execute(
       { status: 'done', result: '修好了', data: { pr: 7 } },
-      { agent: { sessionId: 'session-1' } },
+      { agent: { session: { id: 'session-1' } } },
     )
     expect(answer).toMatchObject({ ok: true, message: '会话报完成，任务已继续' })
     expect(calls).toEqual([{
@@ -84,11 +84,30 @@ describe('里程碑工具（preset 条目）', () => {
     }])
   })
 
+  it('认宿主真实形状（agent.session.id），也兼容早期的 agent.sessionId', async () => {
+    const registered: RegisteredTool[] = []
+    const calls: string[] = []
+    const services = registry(registered)
+    services.set('workbench', {
+      tasks: {
+        async reportMilestone(sessionId: string) {
+          calls.push(sessionId)
+          return { ok: true, message: 'ok' }
+        },
+      },
+    })
+    apply(contextOf(services))
+    const tool = registered[0] as RegisteredTool
+    await tool.execute({ status: 'working' }, { agent: { session: { id: 'session-real' } } })
+    await tool.execute({ status: 'working' }, { agent: { sessionId: 'session-legacy' } })
+    expect(calls).toEqual(['session-real', 'session-legacy'])
+  })
+
   it('引擎不在时说人话，而不是半挂', async () => {
     const registered: RegisteredTool[] = []
     apply(contextOf(registry(registered)))
     const tool = registered[0] as RegisteredTool
-    const answer = await tool.execute({ status: 'working' }, { agent: { sessionId: 'session-1' } })
+    const answer = await tool.execute({ status: 'working' }, { agent: { session: { id: 'session-1' } } })
     expect(answer.ok).toBe(false)
     expect(answer.message).toContain('没有任务引擎')
   })
@@ -107,7 +126,7 @@ describe('里程碑工具（preset 条目）', () => {
     })
     apply(contextOf(services))
     const tool = registered[0] as RegisteredTool
-    await tool.execute({ status: 'done', result: '   ' }, { agent: { sessionId: 'session-1' } })
+    await tool.execute({ status: 'done', result: '   ' }, { agent: { session: { id: 'session-1' } } })
     expect(calls).toEqual([{ status: 'done' }])
   })
 })

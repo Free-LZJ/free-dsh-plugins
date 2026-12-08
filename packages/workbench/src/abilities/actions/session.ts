@@ -167,8 +167,14 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
   async run(spec, context): Promise<ActionOutcome> {
     // 人点「继续」放行（`human:` 令牌）或别的原因唤醒：会话早就建过了，**不能再建一个**。
     // 回到等待里继续等它的下一次里程碑——这是「停在等待」之后最自然的下一跳。
-    const carried = typeof context.signal?.['sessionId'] === 'string' ? context.signal['sessionId'] : undefined
-    if (carried !== undefined && resumedSession(context.signal) === undefined) {
+    //
+    // 但只认**本节点**等来的信号：信号会一路传给链上后面的节点，链上有两个 session
+    // 节点时，后一个拿到前一个的 sessionId 会误以为「我的会话已经在跑了」，于是既不
+    // 建会话也不做事。信号带了 nodeId 且不是我就跳过这条分支。
+    const fromNode = context.signal?.['nodeId']
+    const mine = typeof fromNode !== 'string' || fromNode === context.node.id
+    const carried = mine && typeof context.signal?.['sessionId'] === 'string' ? context.signal['sessionId'] : undefined
+    if (carried !== undefined && resumedSession(context.signal, context.node.id) === undefined) {
       const wait = waitForSession(carried, spec.timeoutMinutes, context.now)
       return {
         ok: true,
@@ -180,7 +186,7 @@ export const sessionAction: ActionNode<SessionSpec, TaskContext> = defineAction(
     }
     // 续跑：这一格是「等这个会话报里程碑」醒过来的，会话早就建好了。再建一遍等于
     // 同一条派单开两个会话——所以只认令牌对得上的那次唤醒，直接交出它的结果。
-    const resumed = resumedSession(context.signal)
+    const resumed = resumedSession(context.signal, context.node.id)
     if (resumed !== undefined) {
       const report = milestoneOf(context.signal)
       if (report.failed) {
@@ -331,10 +337,21 @@ export function milestoneOf(signal: Readonly<Record<string, unknown>> | undefine
  * 这次唤醒是不是「我建的那个会话跑完了」。
  *
  * 只认自己发的令牌：别的信号（人工放行、别的等待）不该让这一格跳过建会话。
+ *
+ * 还要认**哪一格等来的**：唤醒信号会一路传给链上后面的节点，而一条链里可以有两个
+ * session 节点（派单判定 + 建修复会话）。后一个节点如果只看令牌，就会把前一个节点
+ * 的完成信号当成自己的，直接「续跑」而不建会话——2026-12-08 实测就是这样：
+ * 第二格拿到了第一格的里程碑，一步没干就报成功。
  * @param signal - 上下文里的唤醒信号。
+ * @param nodeId - 当前节点 id；信号标了别的节点时就当作不是给我的。
  * @returns 会话 id；不是本动作的唤醒时 undefined。
  */
-function resumedSession(signal: Readonly<Record<string, unknown>> | undefined): string | undefined {
+function resumedSession(
+  signal: Readonly<Record<string, unknown>> | undefined,
+  nodeId?: string,
+): string | undefined {
+  const from = signal?.['nodeId']
+  if (nodeId !== undefined && typeof from === 'string' && from !== nodeId) return undefined
   const sessionId = signal?.['sessionId']
   if (typeof sessionId !== 'string' || sessionId === '') return undefined
   return signal?.['token'] === `${SESSION_WAIT_PREFIX}${sessionId}` ? sessionId : undefined

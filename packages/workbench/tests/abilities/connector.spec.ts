@@ -78,6 +78,8 @@ function taskContext(input: {
   readonly vars?: Readonly<Record<string, string>>
   readonly signal?: Readonly<Record<string, unknown>>
   readonly memory?: Readonly<Record<string, unknown>>
+  /** 图上节点 id；默认 `node-1`。真实运行时这里是 flow 里的 `session__0` 这种 id。 */
+  readonly nodeId?: string
 }): TaskContext {
   return {
     task: {
@@ -96,7 +98,7 @@ function taskContext(input: {
     },
     event: { type: 'workbench.tool.invoked', source: 'dsh', payload: {} },
     vars: input.vars ?? {},
-    node: { id: 'node-1', kind: 'session' },
+    node: { id: input.nodeId ?? 'node-1', kind: 'session' },
     ports: input.ports,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(input.memory === undefined ? {} : { memory: input.memory }),
@@ -333,6 +335,44 @@ describe('session 动作', () => {
       taskContext({
         ports: { sessions: port },
         signal: { ticket: 'T1', token: '票:T1:1' },
+      }),
+    )
+    expect(outcome).toMatchObject({ ok: true, sessionId: 'session-1' })
+    expect(calls).toContain(`create:${cwd}`)
+  })
+
+  it('同一节点等来的信号：续跑，不再建会话', async () => {
+    // 上下文里的「这一格」是**图节点 id**（session__1），信号里记的也是它；
+    // 两者一致才说明这条完成信号是我等的。
+    const calls: string[] = []
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
+    const outcome = await sessionAction.run(
+      { kind: 'session', workspace: cwd, instructions: '干活' },
+      taskContext({
+        ports: { sessions: port },
+        nodeId: 'session__1',
+        signal: { sessionId: 'session-1', token: 'session:session-1', nodeId: 'session__1', milestone: 'done' },
+      }),
+    )
+    expect(outcome).toMatchObject({ ok: true, sessionId: 'session-1' })
+    expect(outcome.data).toMatchObject({ resumed: true })
+    expect(calls).toEqual([])
+  })
+
+  it('上一个会话节点的完成信号，不该让这一格跳过建会话', async () => {
+    // 一条链里可以有两个 session 节点（派单判定 + 建修复会话）。信号会一路传给链上
+    // 后面的节点，只看令牌的话，第二格会把第一格等来的完成当成自己的，于是它一步
+    // 没干就报成功、一个会话都不建。信号里的 nodeId 就是用来分开这一点的。
+    const calls: string[] = []
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-'))
+    const port = createDshSessionPort(contextOf(controller(calls)), () => undefined)
+    const outcome = await sessionAction.run(
+      { kind: 'session', workspace: cwd, instructions: '干活' },
+      taskContext({
+        ports: { sessions: port },
+        nodeId: 'session__1',
+        signal: { sessionId: 'session-1', token: 'session:session-1', nodeId: 'session__0', milestone: 'done' },
       }),
     )
     expect(outcome).toMatchObject({ ok: true, sessionId: 'session-1' })

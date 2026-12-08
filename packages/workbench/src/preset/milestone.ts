@@ -73,7 +73,14 @@ export default function apply(ctx: Context): void {
       render: (_args, value) => [{ type: 'text', text: value.message ?? '' }],
     },
     async execute(args, exec) {
-      const sessionId = (exec?.agent as { readonly sessionId?: unknown } | undefined)?.sessionId
+      // 会话 id 在 Agent 的 `session.id` 上；`agent.sessionId` 是早期猜测的字段，宿主从没给过。
+      // 两个都读一遍：老实现按 sessionId 判，新实现按 session.id 判，谁在就认谁。
+      const agent = exec?.agent as
+        | { readonly sessionId?: unknown; readonly session?: { readonly id?: unknown } }
+        | undefined
+      const sessionId = typeof agent?.session?.id === 'string' && agent.session.id !== ''
+        ? agent.session.id
+        : agent?.sessionId
       if (typeof sessionId !== 'string' || sessionId === '') {
         return { ok: false, message: '这个工具只能在会话里调用（拿不到当前会话 id）' }
       }
