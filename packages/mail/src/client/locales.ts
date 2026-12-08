@@ -12,6 +12,7 @@ export const zh = {
   panel: '邮件',
   title: '邮件面板',
   taskResult: '任务结果',
+  openSource: '打开邮件',
   description: '读、搜、标已读、星标与删除，新邮件可按规则交给 agent',
 }
 
@@ -20,6 +21,7 @@ export const en = {
   panel: 'Mail',
   title: 'Mail panel',
   taskResult: 'Task result',
+  openSource: 'Open email',
   description: 'Read, search, flag and delete; hand new mail to an agent by rule',
 }
 

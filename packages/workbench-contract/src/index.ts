@@ -96,6 +96,14 @@ export interface WorkbenchPanelDescriptor {
   readonly acceptsTask?: (task: TaskJump) => boolean
   /** Take over a task after the workbench has selected this panel. */
   readonly openTask?: (task: TaskJump) => void
+  /**
+   * 任务详情里「打开来源」那个按钮的文案（如「打开邮件」）。
+   *
+   * 与 {@link acceptsTask} / {@link openTask} 配套，但**分开放**：文案归面板
+   * 自己——它才知道源头叫什么——workbench 只负责把这段文案画成按钮，点击时
+   * 切到本面板再调 {@link openTask}。不给 = 这条面板不为任务提供来源入口。
+   */
+  readonly openTaskLabel?: () => string
 }
 
 /**

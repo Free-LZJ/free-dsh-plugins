@@ -147,7 +147,7 @@ function face(overrides: Partial<BoardFace> = {}): BoardFace {
     retry: async () => ({ ok: true }),
     openRules: () => {},
     flow: async () => ({ flows: [], bands: {}, nodeTypes: [] }),
-    canJumpTo: () => false,
+    openTaskLabel: () => undefined,
     jumpTo: () => ({ ok: false }),
     ...overrides,
   }
@@ -418,6 +418,32 @@ describe('看板画出来', () => {
     const board = face({ source: still([one]), canOpenSession: () => false })
     render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
     expect(screen.queryByRole('button', { name: '打开会话' })).toBeNull()
+  })
+
+  it('任务详情里的来源按钮用连接器给的文案，点它把连接器 key 交回去', async () => {
+    const now = Date.now()
+    const at = new Date(now).toISOString()
+    const jumped: { connector: string; key: string }[] = []
+    const one = task({ id: 't1', at, updatedAt: at, key: 'mail:v3:message-id:acc-1:abc%40host' })
+    const board = face({
+      source: still([one]),
+      openTaskLabel: () => '打开邮件',
+      jumpTo: (target) => { jumped.push(target); return { ok: true } },
+    })
+    render(<BoardView face={board} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
+    fireEvent.click(screen.getByLabelText('PROJ-1 崩了'))
+    fireEvent.click(await screen.findByRole('button', { name: '打开邮件' }))
+    expect(jumped).toEqual([{ connector: 'mail', key: 'mail:v3:message-id:acc-1:abc%40host' }])
+  })
+
+  it('没有连接器给文案时详情里不长来源按钮', async () => {
+    const now = Date.now()
+    const at = new Date(now).toISOString()
+    const one = task({ id: 't1', at, updatedAt: at })
+    render(<BoardView face={face()} t={t} data={{ tasks: buildTasks([one], now, t), loaded: true }} />)
+    fireEvent.click(screen.getByLabelText('PROJ-1 崩了'))
+    await waitFor(() => { expect(screen.getByRole('dialog')).toBeTruthy() })
+    expect(screen.queryByRole('button', { name: '打开邮件' })).toBeNull()
   })
 
   it('跑到哪一格就点亮哪一格，下一步也标出来', async () => {

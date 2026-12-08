@@ -74,6 +74,8 @@ export function apply(ctx: ClientContext): void {
     openTask: (task) => {
       if (isMailKey(task.key)) focusMail(task.key)
     },
+    // 「打开来源」的文案由本面板给：看板不认识邮件，只有这里知道源头叫「邮件」。
+    openTaskLabel: () => t('openSource'),
   }, {
     locale: NS,
     order: 40,

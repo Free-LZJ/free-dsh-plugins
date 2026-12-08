@@ -85,7 +85,7 @@ function face(): BoardFace {
     retry: async () => ({ ok: true }),
     openRules: () => {},
     flow: async () => ({ flows: [FLOW], bands: {}, nodeTypes: TYPES }),
-    canJumpTo: () => false,
+    openTaskLabel: () => undefined,
     jumpTo: () => ({ ok: false }),
   }
 }

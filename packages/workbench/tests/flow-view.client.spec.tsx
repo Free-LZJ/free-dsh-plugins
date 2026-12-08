@@ -129,11 +129,18 @@ async function draw(source: TriageSource): Promise<void> {
   await waitFor(() => { expect(screen.queryByText('正在读事件流…')).toBeNull() })
 }
 
+/** 等一个方块挂上画布：React Flow 量完容器尺寸才挂节点，慢机器上会晚一帧。 */
+async function mounted(id: string): Promise<Element> {
+  return waitFor(() => {
+    const element = document.querySelector(`.react-flow__node[data-id="${id}"]`)
+    expect(element).not.toBeNull()
+    return element as Element
+  })
+}
+
 /** 点一个方块（jsdom 里跑不了 d3 的拖拽，只发 click）。 */
-function pick(id: string): void {
-  const element = document.querySelector(`.react-flow__node[data-id="${id}"]`)
-  expect(element).not.toBeNull()
-  fireEvent.click(element as Element)
+async function pick(id: string): Promise<void> {
+  fireEvent.click(await mounted(id))
 }
 
 /** 一次执行记录，只填用例关心的字段。 */
@@ -211,7 +218,7 @@ describe('属性面板', () => {
       status: 'failed',
     })
     await draw(engine({ runs: async () => [failed] }).source)
-    pick('call-a')
+    await pick('call-a')
     await waitFor(() => { expect(screen.getByText(/第 1 次：失败/)).toBeTruthy() })
     expect(screen.getByText('第 2 步挂了')).toBeTruthy()
     expect(screen.getByText('上游（谁连到它）')).toBeTruthy()
@@ -243,7 +250,7 @@ describe('属性面板', () => {
       ],
     })
     await draw(engine({ runs: async () => [looped] }).source)
-    pick('call-a')
+    await pick('call-a')
     await waitFor(() => { expect(screen.getByText(/这一轮跑过 2 次/)).toBeTruthy() })
     expect(screen.getByText('第一次')).toBeTruthy()
     expect(screen.getByText('第二次')).toBeTruthy()
@@ -253,7 +260,7 @@ describe('属性面板', () => {
 
   it('入口节点没有上游是正常的，不说成孤岛', async () => {
     await draw(engine().source)
-    pick('trigger')
+    await pick('trigger')
     await waitFor(() => { expect(screen.getByText(/入口：由事件进来/)).toBeTruthy() })
     expect(screen.queryByText(/没有人连到它/)).toBeNull()
   })
@@ -296,7 +303,7 @@ describe('删除', () => {
   it('删节点先问一句：它不经过保存按钮，点了就是写盘', async () => {
     const removed: string[] = []
     await draw(engine({ removeFlowNode: async (nodeId) => { removed.push(nodeId); return { ok: true } } }).source)
-    pick('call-a')
+    await pick('call-a')
     fireEvent.click(await screen.findByRole('button', { name: '删除这个节点' }))
     expect(removed).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
@@ -320,7 +327,7 @@ describe('删除', () => {
   it('键盘 Delete 删除选中节点，但仍要确认；输入框里不接管', async () => {
     const removed: string[] = []
     await draw(engine({ removeFlowNode: async (nodeId) => { removed.push(nodeId); return { ok: true } } }).source)
-    pick('call-a')
+    await pick('call-a')
 
     const box = document.createElement('input')
     document.body.append(box)
@@ -360,7 +367,7 @@ describe('连线', () => {
   it('不拖线也能连：选一个还没连过的节点就建边', async () => {
     const added: { from: string; to: string; flowId?: string }[] = []
     await draw(engine({ addFlowEdge: async (input) => { added.push(input); return { ok: true } } }).source)
-    pick('route')
+    await pick('route')
     const add = await screen.findByLabelText('加一条出边')
     const options = [...(add as HTMLSelectElement).options].map((option) => option.value).filter((value) => value !== '')
     expect(options).toEqual(['trigger', 'end'])
@@ -422,7 +429,7 @@ describe('调用方对账', () => {
       ],
     }
     await draw(engine({ flow: async () => ({ flows: [caller, target], bands: {} }) }).source)
-    pick('call-a')
+    await pick('call-a')
 
     await waitFor(() => { expect(screen.getByText(/它调用的「推广归档」需要/)).toBeTruthy() })
     // 必填且没传：直接说跑到它会停。
@@ -534,7 +541,7 @@ describe('新建', () => {
 describe('Esc 与键盘', () => {
   it('Esc 退出选中，画布和面板一起清空', async () => {
     await draw(engine().source)
-    pick('call-a')
+    await pick('call-a')
     await waitFor(() => { expect(screen.getByText('上游（谁连到它）')).toBeTruthy() })
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => { expect(screen.queryByText('上游（谁连到它）')).toBeNull() })
@@ -572,7 +579,7 @@ describe('入参表单', () => {
     // 子工作流不在默认那一栏里：先切过去。
     fireEvent.click(screen.getByRole('button', { name: /子工作流/ }))
     await waitFor(() => { expect(document.querySelector('.react-flow__node[data-id="start__0"]')).not.toBeNull() })
-    pick('start__0')
+    await pick('start__0')
 
     // 已有的 `subject` 摆成一行可编辑的输入框，而不是躺在 JSON 文本里。
     await waitFor(() => { expect(screen.getByDisplayValue('subject')).toBeTruthy() })
@@ -664,20 +671,20 @@ describe('读得懂（中文名与简介）', () => {
 
   it('画布上写子工作流的中文名，不写 workflow 这个词', async () => {
     await draw(source())
-    const node = document.querySelector('.react-flow__node[data-id="call-promo"]')
+    const node = await mounted('call-promo')
     expect(node?.textContent).toContain('带退订头的群发')
     expect(node?.textContent).not.toBe('workflow')
   })
 
   it('节点的第二行是该子工作流的简介，不是它的内部第一个动作', async () => {
     await draw(source())
-    const node = document.querySelector('.react-flow__node[data-id="call-promo"]')
+    const node = await mounted('call-promo')
     expect(node?.textContent).toContain('标为已读并挪进「推广」文件夹')
   })
 
   it('「去向」的每个选项都是人话：中文名 + 编号，一眼看出走到哪', async () => {
     await draw(source())
-    pick('route')
+    await pick('route')
     await waitFor(() => { expect(screen.getByText(/分支（从上往下判定/)).toBeTruthy() })
     const labels = [...document.querySelectorAll('select option')]
       .map((option) => option.textContent ?? '')
@@ -692,7 +699,7 @@ describe('读得懂（中文名与简介）', () => {
     await draw(source({
       moveFlowEdge: async (input) => { moved.push({ from: input.from, index: input.index, direction: input.direction }); return { ok: true } },
     }))
-    pick('route')
+    await pick('route')
     // 按钮上写的是箭头，title 只是悬停提示，无障碍名取的是箭头。
     // route 有两条出边：↑ 两个，第二个才可点。
     const ups = await screen.findAllByRole('button', { name: '↑' })

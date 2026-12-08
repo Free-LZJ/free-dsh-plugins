@@ -521,8 +521,12 @@ export interface BoardFace {
     readonly nodeTypes: readonly TriageNodeType[]
     readonly error?: string
   }>
-  /** 有没有插件认领这条任务（邮件面板认领邮件，等等）。 */
-  readonly canJumpTo: (task: TaskJump) => boolean
+  /**
+   * 认领这条任务的面板给的「打开来源」文案（如「打开邮件」）；没有就是没有入口。
+   *
+   * 文案归连接器：workbench 只负责画按钮，不认识任何具体产品名。
+   */
+  readonly openTaskLabel: (task: TaskJump) => string | undefined
   /** 让认领它的插件打开自己那条记录。 */
   readonly jumpTo: (task: TaskJump) => { readonly ok: boolean; readonly message?: string }
 }
@@ -1279,8 +1283,6 @@ function NodeDetail(props: {
   const mark = markIn(task, scope, nodeId)
   const records = recordsIn(task, scope, nodeId)
   const params = resolveParams(definition.config, task.vars)
-  const target: TaskJump = { connector: task.connector, key: task.key }
-  const canJump = props.face.canJumpTo(target)
   const canOpen = props.face.canOpenSession?.() === true
   return (
     <div className={CLS.flowNodeCard}>
@@ -1329,22 +1331,6 @@ function NodeDetail(props: {
             })}
           </ul>
         )}
-      {canJump
-        ? (
-          <div className={CLS.detailActions}>
-            <Button
-              size='sm'
-              variant='outline'
-              onClick={() => {
-                const answer = props.face.jumpTo(target)
-                if (!answer.ok) props.onFailure(answer.message ?? t('jumpFailed'))
-              }}
-            >
-              {t('jumpToSource')}
-            </Button>
-          </div>
-        )
-        : null}
     </div>
   )
 }
@@ -1382,6 +1368,10 @@ function TaskDetail(props: {
   const sessions = task.steps.filter(step => step.sessionId !== undefined)
   // 流程图画「最后一轮」：重跑会换一条 task，旧轮次的记录留在下面的时间线里。
   const latest = task.tasks[task.tasks.length - 1]
+  // 来源入口的文案归认领这条任务的连接器（邮件给「打开邮件」）；没人认领就没有。
+  const openLabel = latest === undefined
+    ? undefined
+    : props.face.openTaskLabel({ connector: latest.connector, key: latest.key })
   return (
     <Modal
       open
@@ -1457,6 +1447,18 @@ function TaskDetail(props: {
           </p>
         )}
         <div className={CLS.detailActions}>
+          {openLabel === undefined || latest === undefined ? null : (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                const answer = props.face.jumpTo({ connector: latest.connector, key: latest.key })
+                if (!answer.ok) props.onFailure(answer.message ?? t('jumpFailed'))
+              }}
+            >
+              {openLabel}
+            </Button>
+          )}
           {canOpen && sessions.map((step) => {
             const info = sessionInfo(step)
             return (

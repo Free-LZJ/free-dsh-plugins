@@ -234,7 +234,11 @@ export function apply(ctx: ClientContext): void {
       const [graph, nodeTypes] = await Promise.all([triage.flow(), triage.nodeTypes()])
       return { flows: graph.flows, bands: graph.bands, nodeTypes, ...(graph.error === undefined ? {} : { error: graph.error }) }
     },
-    canJumpTo: (target) => registry.findTaskOpener(target) !== undefined,
+    /**
+     * 按钮文案由认领它的面板给：workbench 不认识「邮件」这类具体产品名。
+     * 没有面板认领、或面板不给文案，就是没有入口。
+     */
+    openTaskLabel: (target) => registry.findTaskOpener(target)?.descriptor.openTaskLabel?.(),
     /** 切到认领它的面板，再让它自己定位那条记录（邮件面板按 `mail:...` 找那封信）。 */
     jumpTo: (target) => {
       const panel = registry.findTaskOpener(target)

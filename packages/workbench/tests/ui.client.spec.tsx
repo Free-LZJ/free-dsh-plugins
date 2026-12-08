@@ -463,7 +463,7 @@ describe('the workbench on screen', () => {
       retry: async () => ({ ok: true }),
       openRules: () => {},
       flow: async () => ({ flows: [], bands: {}, nodeTypes: [] }),
-      canJumpTo: () => false,
+      openTaskLabel: () => undefined,
       jumpTo: () => ({ ok: false }),
     } satisfies BoardFace
     render(<WorkbenchShell {...face} board={boards} />)
