@@ -12,6 +12,8 @@ lib/
 # 本地插件打包产物（dsh plugin add 指向的就是它，不进仓库）
 packages/*/*.tgz
 *.log
+# 本地会话/派单转储：含真实工单号与内网路径，不随仓库分发
+*-dump.jsonl
 .DS_Store
 /.idea/
 /.dsh-work/
