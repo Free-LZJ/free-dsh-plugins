@@ -259,11 +259,58 @@ describe('removeWorktree', () => {
 
   it('refuses a directory that exists but is not a checkout of this repository', async () => {
     const repo = repository()
-    const outsider = join(repo, '.agents', 'worktrees', 'outsider')
+    // Outside the managed parent on purpose: a leftover there belongs to this
+    // plugin (see below), while an unrelated directory is the user's.
+    const outsider = join(repo, 'outsider')
     mkdirSync(outsider, { recursive: true })
     await expect(removeWorktree(repo, outsider, false)).rejects.toThrow(/不是这个仓库/)
     expect(existsSync(outsider)).toBe(true)
   })
+
+  // Git drops the worktree registration before it deletes the files, so a
+  // deletion that stops partway leaves a directory no `git worktree` entry
+  // answers for. The list was built from Git alone, which made that leftover
+  // invisible — and therefore undeletable from the page.
+  it('lists a leftover directory Git no longer registers, and clears it', async () => {
+    const repo = repository()
+    const leftover = join(repo, '.agents', 'worktrees', 'leftover')
+    mkdirSync(leftover, { recursive: true })
+    writeFileSync(join(leftover, 'stray.txt'), 'leftover\n', 'utf8')
+
+    const { worktrees } = await listWorktrees(repo)
+    expect(worktrees.find(entry => entry.orphan === true)).toMatchObject({ path: leftover })
+
+    const answer = await removeWorktree(repo, leftover, true)
+
+    expect(answer).toMatchObject({ removed: leftover, orphan: true })
+    expect(existsSync(leftover)).toBe(false)
+  })
+
+  // The reported bug: a checkout holding `node_modules` has paths past Windows'
+  // MAX_PATH, and Git deletes half of it before giving up.
+  it.skipIf(process.platform !== 'win32')(
+    'removes a checkout holding paths past the Windows MAX_PATH limit',
+    async () => {
+      const repo = repository()
+      const created = createManaged(repo, 'long-paths')
+      // Node's filesystem layer reaches these paths; Git's own deletion is what
+      // the plugin has to survive.
+      let deep = join(created, 'deep')
+      const segments: string[] = []
+      while (deep.length < 300) {
+        const segment = `segment-${String(segments.length).padStart(3, '0')}-padding`
+        segments.push(segment)
+        deep = join(deep, segment)
+      }
+      mkdirSync(deep, { recursive: true })
+      writeFileSync(join(deep, 'file.txt'), 'deep\n', 'utf8')
+
+      await removeWorktree(repo, created, true, true)
+
+      expect(existsSync(created)).toBe(false)
+      expect(git(repo, ['branch', '--list', 'long-paths']).trim()).toBe('')
+    },
+  )
 
   it('keeps an unmerged branch, saying the checkout is already gone', async () => {
     const repo = repository()

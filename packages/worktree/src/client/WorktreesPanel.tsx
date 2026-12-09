@@ -239,21 +239,21 @@ export function WorktreesPanel({
     <li key={entry.path} className={CLS.row}>
       <span className={CLS.rowText}>
         <span className={CLS.rowTitle} title={entry.path}>
-          {entry.branch ?? t('detached')}
+          {entry.orphan === true ? tail(entry.path, 1) : entry.branch ?? t('detached')}
           {entry.main ? <span className={CLS.tag}>{t('mainCheckout')}</span> : null}
           {entry.locked ? <span className={CLS.tag}>{t('locked')}</span> : null}
+          {entry.orphan === true ? <span className={CLS.tag}>{t('orphan')}</span> : null}
           {entry.dirty !== undefined && entry.dirty > 0
             ? <span className={CLS.tag}>{t('dirtyCount', { count: entry.dirty })}</span>
             : null}
         </span>
         <span className={CLS.rowMeta} title={entry.path}>
           {entry.main ? tail(entry.path, 1) : below(repo, entry.path)}
-          {' · '}
-          {entry.head.slice(0, 8)}
+          {entry.head === '' ? null : ` · ${entry.head.slice(0, 8)}`}
         </span>
       </span>
       <span className={CLS.rowActions}>
-        {entry.main ? null : (
+        {entry.main || entry.orphan === true ? null : (
           <Button variant="ghost" size="sm" disabled={busy} onClick={() => { enter(entry.path) }}>
             {t('enter')}
           </Button>
@@ -461,9 +461,13 @@ export function WorktreesPanel({
         footer={(
           <>
             <Button variant="outline" disabled={removing} onClick={dismiss}>{t('cancel')}</Button>
-            <Button variant="outline" disabled={removing} onClick={() => { confirm(true) }}>
-              {t('forceRemove')}
-            </Button>
+            {pending?.entry.orphan === true
+              ? null
+              : (
+                <Button variant="outline" disabled={removing} onClick={() => { confirm(true) }}>
+                  {t('forceRemove')}
+                </Button>
+              )}
             <Button variant="primary" disabled={removing} onClick={() => { confirm(false) }}>
               {removing ? t('busy') : t('remove')}
             </Button>
@@ -472,12 +476,18 @@ export function WorktreesPanel({
       >
         <div className={CLS.field}>
           <p className={CLS.hint}>{t('removePath')}：{pending?.entry.path ?? ''}</p>
-          <p className={CLS.hint}>{t('removeBranch')}：{pending?.entry.branch ?? t('detached')}</p>
-          {dirty === undefined
-            ? null
-            : dirty > 0
-              ? <p className={CLS.hint}>{t('removeDirty', { count: dirty })}</p>
-              : <p className={CLS.hint}>{t('removeClean')}</p>}
+          {pending?.entry.orphan === true
+            ? <p className={CLS.hint}>{t('removeOrphan')}</p>
+            : (
+              <>
+                <p className={CLS.hint}>{t('removeBranch')}：{pending?.entry.branch ?? t('detached')}</p>
+                {dirty === undefined
+                  ? null
+                  : dirty > 0
+                    ? <p className={CLS.hint}>{t('removeDirty', { count: dirty })}</p>
+                    : <p className={CLS.hint}>{t('removeClean')}</p>}
+              </>
+            )}
           {removeError !== undefined ? <p className={CLS.error} role="alert">{removeError}</p> : null}
           {dirty !== undefined && dirty > 0 ? <p className={CLS.hint}>{t('forceRemoveHint')}</p> : null}
         </div>

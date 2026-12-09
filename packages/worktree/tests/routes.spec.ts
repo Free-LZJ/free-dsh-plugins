@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -203,6 +203,39 @@ describe('overview', () => {
     const answer = await call(route(routes, OVERVIEW_PATH), { method: 'GET', headers: {} })
     expect(answer.status).toBe(200)
     expect((JSON.parse(answer.body) as OverviewResult).repos).toEqual([])
+  })
+
+  // Without this row the leftover is unreachable: Git no longer lists it, so the
+  // page had nothing to offer and only `rmdir` could clear the directory.
+  it('reports a leftover directory Git no longer registers', async () => {
+    const repo = repository()
+    const leftover = join(repo, '.agents', 'worktrees', 'leftover')
+    mkdirSync(leftover, { recursive: true })
+    const routes = await mount([repo])
+
+    const answer = await call(route(routes, OVERVIEW_PATH), { method: 'GET', headers: {} })
+
+    expect(answer.status).toBe(200)
+    const result = JSON.parse(answer.body) as OverviewResult
+    expect(result.repos[0]?.worktrees.find(entry => entry.orphan === true)).toMatchObject({ path: leftover })
+  })
+
+  it('looks for leftovers under the configured directory too', async () => {
+    const repo = repository()
+    const parent = join(scratch(), 'checkouts')
+    const leftover = join(parent, basename(repo), 'leftover')
+    mkdirSync(leftover, { recursive: true })
+    const routes = await mount([repo])
+    await call(route(routes, SETTINGS_PATH), {
+      headers: MUTATION,
+      body: { parent },
+    })
+
+    const answer = await call(route(routes, OVERVIEW_PATH), { method: 'GET', headers: {} })
+
+    expect(answer.status).toBe(200)
+    const result = JSON.parse(answer.body) as OverviewResult
+    expect(result.repos[0]?.worktrees.find(entry => entry.orphan === true)).toMatchObject({ path: leftover })
   })
 
   it('refuses a method other than GET', async () => {
@@ -439,6 +472,23 @@ describe('remove', () => {
     expect(answer.status).toBe(200)
     expect(JSON.parse(answer.body)).toMatchObject({ removed: created, alreadyGone: true, branch: 'route-retry' })
     expect(git(repo, ['branch', '--list', 'route-retry']).trim()).toBe('')
+  })
+
+  // A leftover has no Git entry to remove, and the page offers the row anyway.
+  it('clears a leftover directory Git no longer registers', async () => {
+    const repo = repository()
+    const leftover = join(repo, '.agents', 'worktrees', 'route-leftover')
+    mkdirSync(leftover, { recursive: true })
+    const routes = await mount([repo])
+
+    const answer = await call(route(routes, REMOVE_PATH), {
+      headers: MUTATION,
+      body: { dir: repo, path: leftover, deleteBranch: true },
+    })
+
+    expect(answer.status).toBe(200)
+    expect(JSON.parse(answer.body)).toMatchObject({ removed: leftover, orphan: true })
+    expect(existsSync(leftover)).toBe(false)
   })
 
   it('rejects a branch that is not a non-empty string', async () => {

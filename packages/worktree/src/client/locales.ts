@@ -45,6 +45,9 @@ export const zh = {
   forceRemoveHint: '强制删除会丢弃上面这些未提交改动，且无法撤销。',
   dirtyCount: '{count} 处改动',
 
+  orphan: '残留目录',
+  removeOrphan: '这是 Git 已注销的残留目录——上次删除没删干净留下的。删除只清掉磁盘上的这些文件。',
+
   unresolvedTitle: '未归属的工作区',
   unresolvedHint: '这些目录还挂在工作区列表里，但已经找不到对应的检出——通常是检出在外面被删掉了。移除注册只删这一行，不动磁盘上的任何文件。',
   unresolvedCount: '{count} 个',
@@ -101,6 +104,9 @@ export const en: Record<WorktreeKey, string> = {
   forceRemove: 'Remove anyway',
   forceRemoveHint: 'Removing anyway discards the uncommitted changes above and cannot be undone.',
   dirtyCount: '{count} changes',
+
+  orphan: 'Leftover',
+  removeOrphan: 'Git no longer registers this directory — a failed removal left it behind. Removing it only deletes these files from disk.',
 
   unresolvedTitle: 'Unattached workspaces',
   unresolvedHint: 'These directories are still registered as workspaces, but no checkout answers for them — usually because the checkout was deleted elsewhere. Removing the registration only drops this row; nothing on disk is touched.',

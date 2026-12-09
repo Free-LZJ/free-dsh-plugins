@@ -111,7 +111,7 @@ async function handleOverview(ctx: Context, req: IncomingMessage, res: ServerRes
         const repo = await primaryRoot(workspace.path)
         const key = repo.toLowerCase()
         if (repos.has(key)) continue
-        const { worktrees } = await listWorktrees(repo)
+        const { worktrees } = await listWorktrees(repo, settings.parent)
         repos.set(key, { repo, worktrees })
       } catch {
         // A Workspace whose directory is gone, or is not a repository, has no
@@ -202,12 +202,16 @@ async function handleRemove(ctx: Context, req: IncomingMessage, res: ServerRespo
     return
   }
   try {
+    // The settings name where checkouts live, which is what lets a leftover
+    // directory be told apart from a directory that merely is not a checkout.
+    const settings = await readSettings()
     respond(res, 200, await removeWorktree(
       request.value.dir,
       request.value.path,
       request.value.deleteBranch === true,
       request.value.force === true,
       request.value.branch,
+      settings.parent,
     ))
   } catch (error: unknown) {
     // A removal can fail after the checkout is already gone (the branch was

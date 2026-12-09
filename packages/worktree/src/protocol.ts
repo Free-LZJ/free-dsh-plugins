@@ -87,6 +87,14 @@ export interface WorktreeSummary {
    * not be inspected, and the page then says nothing rather than calling it clean.
    */
   readonly dirty?: number
+  /**
+   * A directory under the worktree parent that Git no longer registers.
+   *
+   * A removal that failed partway drops the registration before it finishes
+   * deleting files, so the leftover answers to no entry at all. The page lists
+   * it so it can be cleared; it is not a checkout and cannot be entered.
+   */
+  readonly orphan?: boolean
 }
 
 /** Every checkout of one repository. */
@@ -167,6 +175,11 @@ export interface RemoveWorktreeResult {
    * and the page only has to drop the stale registration.
    */
   readonly alreadyGone?: boolean
+  /**
+   * The path was a leftover directory, not a checkout: nothing was registered
+   * with Git, and only the files on disk were removed.
+   */
+  readonly orphan?: boolean
 }
 
 /** One settings write from the browser. */

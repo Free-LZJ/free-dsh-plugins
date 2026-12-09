@@ -172,6 +172,40 @@ describe('removing a worktree', () => {
   })
 })
 
+describe('leftover directories', () => {
+  /** A directory a failed removal left behind; Git no longer registers it. */
+  const LEFTOVER: WorktreeSummary = {
+    path: 'D:\\repo\\.agents\\worktrees\\leftover',
+    head: '',
+    main: false,
+    locked: false,
+    orphan: true,
+  }
+
+  it('lists it, and removes it without offering a force it cannot mean', async () => {
+    const asked = page(async (_dir, path) => ({ removed: path }), {
+      overview: async () => ({
+        settings: { parent: '', fetchBeforeCreate: true },
+        repos: [{ repo: 'D:\\repo', worktrees: [MAIN, LEFTOVER] }],
+        unresolved: [],
+      }),
+    })
+
+    expect(await screen.findByText(translate('orphan'))).toBeTruthy()
+
+    fireEvent.click(await screen.findByRole('button', { name: translate('remove') }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain(translate('removeOrphan'))
+    // Nothing is registered with Git, so there is nothing left to force.
+    expect(within(dialog).queryByRole('button', { name: translate('forceRemove') })).toBeNull()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: translate('remove') }))
+    await waitFor(() => {
+      expect(asked).toEqual([{ dir: 'D:\\repo', path: LEFTOVER.path, force: false }])
+    })
+  })
+})
+
 describe('registrations that lead nowhere', () => {
   const GONE = 'D:\\repo\\.agents\\worktrees\\gone'
 

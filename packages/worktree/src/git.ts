@@ -14,7 +14,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { WORKTREE_PARENT } from './protocol.ts'
@@ -49,7 +49,15 @@ export interface CreatedWorktree {
  * @returns stdout, trimmed.
  */
 async function git(args: readonly string[], cwd: string): Promise<string> {
-  const { stdout } = await run('git', [...args], { cwd, windowsHide: true, maxBuffer: 4 * 1024 * 1024 })
+  // `-c core.longpaths=true` lifts the Windows MAX_PATH ceiling for the calls
+  // this module makes. A checkout holds `node_modules` paths past 260 characters,
+  // and a Git without it deletes half a worktree and gives up — see
+  // `removeWorktree` for what that leaves behind.
+  const { stdout } = await run(
+    'git',
+    ['-c', 'core.longpaths=true', ...args],
+    { cwd, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+  )
   return stdout.trim()
 }
 
@@ -214,6 +222,15 @@ export interface WorktreeEntry {
   readonly locked: boolean
   /** Entries `git status` reports; `0` is clean, absent when unmeasurable. */
   readonly dirty?: number
+  /**
+   * A directory under the managed parent that Git no longer registers.
+   *
+   * A removal that fails partway drops the registration before it deletes the
+   * files, so the leftover answers to no `git worktree` entry at all — a list
+   * built from Git alone can never show it, and the user cannot clear it from
+   * the page. These are reported so they can be cleared.
+   */
+  readonly orphan?: boolean
 }
 
 /**
@@ -276,6 +293,36 @@ export async function primaryRoot(dir: string): Promise<string> {
   return parent === absolute ? repo : parent
 }
 
+/** A Git deletion that stopped on the filesystem, not on a decision. */
+const DELETE_GAVE_UP = /Filename too long|failed to delete/i
+
+/**
+ * Whether a directory is a direct child of the managed parent.
+ * @param repo - repository top level.
+ * @param path - the directory to test.
+ * @param configured - the settings value, if any.
+ * @returns true when the managed parent is the directory's own parent.
+ */
+function ownsDirectory(repo: string, path: string, configured: string | undefined): boolean {
+  return samePath(dirname(resolve(path)), managedParent(repo, configured))
+}
+
+/**
+ * Delete one directory tree without Git.
+ *
+ * Node's filesystem layer puts the Windows extended-length prefix on absolute
+ * paths, so it reaches the paths past MAX_PATH that made Git give up.
+ * @param path - directory to delete.
+ * @returns nothing; rejects when a file is still held open.
+ */
+async function removeTree(path: string): Promise<void> {
+  try {
+    await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch (error: unknown) {
+    throw new Error(`目录没能删除，可能有程序正在占用：${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 /**
  * Compare two paths by their real location.
  *
@@ -322,12 +369,49 @@ async function dirtyCount(path: string): Promise<number | undefined> {
 }
 
 /**
+ * Directories under the managed parent that Git no longer registers.
+ *
+ * The list is built from `git worktree list`, so a directory whose registration
+ * is gone — the residue of a removal that failed partway — is invisible and
+ * undeletable from the page. Reporting them here is what lets the page clear
+ * them instead of leaving the user with a directory only `rmdir` can reach.
+ * @param repo - repository top level.
+ * @param configured - the settings value, if any.
+ * @param known - the checkouts Git listed.
+ * @returns one entry per leftover directory, empty when there are none.
+ */
+async function orphanEntries(
+  repo: string,
+  configured: string | undefined,
+  known: readonly WorktreeEntry[],
+): Promise<WorktreeEntry[]> {
+  const parent = managedParent(repo, configured)
+  let entries
+  try {
+    entries = await readdir(parent, { withFileTypes: true })
+  } catch {
+    // No parent yet: nothing has ever been created here, so nothing is left.
+    return []
+  }
+  const orphans: WorktreeEntry[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const path = join(parent, entry.name)
+    if (known.some(candidate => samePath(candidate.path, path))) continue
+    orphans.push({ path, head: '', main: false, locked: false, orphan: true })
+  }
+  return orphans
+}
+
+/**
  * Every checkout registered with a directory's repository.
  * @param dir - any directory inside the repository.
+ * @param configured - the settings value for where checkouts live, if any.
  * @returns the repository top level and its checkouts, main checkout first.
  */
 export async function listWorktrees(
   dir: string,
+  configured?: string,
 ): Promise<{ repo: string; worktrees: WorktreeEntry[] }> {
   const repo = await repositoryRoot(dir)
   const text = await git(['worktree', 'list', '--porcelain'], repo)
@@ -364,7 +448,9 @@ export async function listWorktrees(
     const dirty = await dirtyCount(entry.path)
     return dirty === undefined ? entry : { ...entry, dirty }
   }))
-  return { repo, worktrees: measured }
+  // Leftovers go last: they are not checkouts, and Git's own list stays first.
+  const orphans = await orphanEntries(repo, configured, measured)
+  return { repo, worktrees: [...measured, ...orphans] }
 }
 
 /**
@@ -386,6 +472,8 @@ export async function listWorktrees(
  * @param target - checkout to remove.
  * @param deleteBranch - whether to drop its branch as well.
  * @param force - discard uncommitted changes and unmerged branch commits.
+ * @param branch - branch the page listed, for a retry after the checkout is gone.
+ * @param configured - the settings value for where checkouts live, if any.
  * @returns what was removed.
  */
 export async function removeWorktree(
@@ -394,10 +482,13 @@ export async function removeWorktree(
   deleteBranch: boolean,
   force = false,
   branch?: string,
-): Promise<{ removed: string; branch?: string; alreadyGone?: boolean }> {
+  configured?: string,
+): Promise<{ removed: string; branch?: string; alreadyGone?: boolean; orphan?: boolean }> {
   const repo = await repositoryRoot(dir)
-  const { worktrees } = await listWorktrees(repo)
-  const entry = worktrees.find(candidate => samePath(candidate.path, target))
+  const { worktrees } = await listWorktrees(repo, configured)
+  // Leftovers are listed too, but they have no Git entry to remove; the branch
+  // below handles them without Git.
+  const entry = worktrees.find(candidate => samePath(candidate.path, target) && candidate.orphan !== true)
   if (entry === undefined) {
     // The page may predate someone removing this checkout outside the plugin (a
     // hand deletion, another session). Git no longer lists it, so a guard here
@@ -406,7 +497,16 @@ export async function removeWorktree(
     // still holds files is a different case — the user may have picked the
     // wrong repository — and keeps the guard.
     const gone = await stat(target).then(() => false).catch(() => true)
-    if (!gone) throw new Error(`不是这个仓库的工作树：${target}`)
+    if (!gone) {
+      // A directory the managed parent owns but Git does not register is the
+      // residue of a removal that failed partway. Clearing it is the honest
+      // answer; every directory that is not ours keeps the guard.
+      if (ownsDirectory(repo, target, configured)) {
+        await removeTree(target)
+        return { removed: target, orphan: true }
+      }
+      throw new Error(`不是这个仓库的工作树：${target}`)
+    }
     // A refused branch left behind by an earlier attempt is still removable: the
     // retry names it in the request, because Git has no entry left to read it
     // from. Without the name the answer stays the plain "already gone".
@@ -426,7 +526,15 @@ export async function removeWorktree(
   try {
     await git(['worktree', 'remove', ...force ? ['--force'] : [], entry.path], repo)
   } catch (error: unknown) {
-    throw new Error(gitFailure(error, '删除工作树失败'))
+    const detail = gitFailure(error, '删除工作树失败')
+    // Git drops the registration first and deletes the files second, so a
+    // deletion that hits Windows' MAX_PATH leaves a directory nothing answers
+    // for. Only that kind of failure is finished by hand: a checkout Git
+    // refuses to delete because it holds work is a decision, not an accident.
+    if (!DELETE_GAVE_UP.test(detail)) throw new Error(detail)
+    await removeTree(entry.path)
+    await git(['worktree', 'prune'], repo).catch(() => undefined)
+    if (await exists(entry.path)) throw new Error(`删除工作树失败，残留目录仍在：${entry.path}`)
   }
   if (deleteBranch && entry.branch !== undefined) {
     try {
