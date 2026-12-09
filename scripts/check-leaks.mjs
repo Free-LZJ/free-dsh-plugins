@@ -22,21 +22,27 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
  * 这些文件必须写出模式才能工作，豁免自身检查。
  * 加新豁免前先问：这个文件真的**必须**出现这些字面量吗？
  */
-const EXEMPT = new Set(['rules/secrets.md', 'scripts/check-leaks.mjs'])
+const EXEMPT = new Set(['rules/secrets.md', 'rules/personal-data.md', 'scripts/check-leaks.mjs'])
 
-/** 一条内部标识；命中即泄露，名字只用于报错。 */
+/**
+ * 一条内部标识；命中即泄露。
+ *
+ * **注意**：这里的字面量是故意写出来的——它们就是要被搜的东西。
+ * `git filter-repo --replace-text` 会连这个文件一起改（它没有按路径豁免），
+ * 重写历史之后要把这段恢复回去，否则检查会对着替换后的占位去搜，变成误报。
+ */
 const PATTERNS = [
-  ['EXEPD 工单号', /\bPROJ-\d+/i],
+  ['EXEPD 工单号', /\bEXEPD-\d+/i],
   ['内网仓库名', /exe-cloud-apps-/i],
-  ['内网主机名', /repo-c|repo-d/i],
+  ['内网主机名', /msime-windows|clawd-on-desk/i],
   ['企业邮箱域', /exexm\.com/i],
-  ['邮箱账号标识', /exampleaccount/i],
-  ['内部参考仓库', /reference-workbench/i],
-  ['第三方组织名', /example-org/i],
-  ['真实姓名', /\buser\b|\bzejian[.-]?li\b/i],
+  ['邮箱账号标识', /qybglogicsvrgz/i],
+  ['内部参考仓库', /luanyujia-workbench/i],
+  ['第三方组织名', /metasequoiaime/i],
+  ['真实姓名', /\blizejian\b|\bzejian[.-]?li\b/i],
   ['QQ/企业邮箱', /[A-Za-z0-9._%+-]+@(?:qq|exexm)\.com/i],
   ['URL 令牌', /(?:stoken|sparams|emailAddress|ndid|account_id|creationid)=[A-Za-z0-9_%.\-]{16,}/i],
-  ['mailin 编码值', /REDACTED/i],
+  ['mailin 编码值', /ODU2Mzg0NC0xNzYzNTA2LTA/i],
 ]
 
 const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
