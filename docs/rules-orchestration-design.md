@@ -183,7 +183,7 @@ flows:
         out:
           - { to: gh-do, when: [{ kind: label, in: [github-action] }] }
           - { to: promo, when: [{ kind: header, name: list-unsubscribe }] }
-          - { to: jira, when: [{ kind: regex, field: body, pattern: 'PROJ-\d+' }] }
+          - { to: ticket, when: [{ kind: regex, field: body, pattern: 'TICKET-\d+' }] }
           - { to: rest, mode: join }        # 兜底：默认分支
 
       - id: gh-do

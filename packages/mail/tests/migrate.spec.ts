@@ -7,7 +7,6 @@
  * @module @free-lzj/dsh-mail/tests/migrate
  */
 
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { FlowNodeRegistry, createControlNodes, migrateRulesFileToFlows, parseFlowFile } from '@free-lzj/dsh-decision'
 import { builtinConditions } from '../src/triage/conditions.ts'
@@ -65,7 +64,51 @@ function registry(): FlowNodeRegistry {
   return r
 }
 
-const source = readFileSync(new URL('../defaults/basic.yml', import.meta.url), 'utf8')
+/**
+ * 一份最小的 v1 规则样本（虚构）。
+ *
+ * 它取代了以前随包发货的 `defaults/basic.yml`：那份是某个人的真实规则，不该进仓库
+ * （见 rules/personal-data.md）。迁移器要面对的只是「旧列表结构」本身，三条规则就够：
+ * 一条无条件、一条带 classifier 标签、一条带 header 条件。
+ */
+const source = [
+  '- id: example-rule',
+  '  name: 示例规则',
+  '  priority: 10',
+  '  when:',
+  '    - kind: from',
+  '      any:',
+  '        - news.example',
+  '  then:',
+  '    - kind: markRead',
+  '      delaySeconds: 0',
+  '    - kind: move',
+  '      folder: 归档/订阅',
+  '- id: example-bulk',
+  '  name: 群发示例',
+  '  priority: 20',
+  '  when:',
+  '    - kind: header',
+  '      name: list-unsubscribe',
+  '  then:',
+  '    - kind: markRead',
+  '      delaySeconds: 0',
+  '- id: example-classifier',
+  '  name: 其余问模型',
+  '  priority: 30',
+  '  when:',
+  '    - kind: classifier',
+  '      labels:',
+  '        - security',
+  '        - todo',
+  '        - dev',
+  '        - newsletter',
+  '  then:',
+  '    - kind: notify',
+  '      title: 通知：{subject}',
+  '      tone: info',
+  '',
+].join('\n')
 const migrated = migrateRulesFileToFlows(source, {
   vocabulary: vocabulary as never,
   flowId: 'mail-triage',

@@ -150,20 +150,6 @@ function panelDocumentPath(): string {
   return existsSync(bundled) ? bundled : join(here, '..', '..', 'assets', 'panel.html')
 }
 
-/**
- * The shipped default rules inside this package.
- *
- * Same two candidate roots as the panel document, for the same reason: this
- * module is bundled at `lib/index.js` or, before bundling, at
- * `lib/types/index.js`.
- * @returns absolute path to the default rule file.
- */
-function defaultRulesPath(): string {
-  const here = dirname(fileURLToPath(import.meta.url))
-  const bundled = join(here, '..', 'defaults', 'basic.yml')
-  return existsSync(bundled) ? bundled : join(here, '..', '..', 'defaults', 'basic.yml')
-}
-
 /** One account's connection state, as the panel shows it. */
 interface Status {
   readonly status: AccountStatus
@@ -905,7 +891,6 @@ export function apply(ctx: Context, rawConfig?: unknown): void {
    */
   const engine: TriageEngine = createTriage(ctx, {
     home: join(mailHome(), 'mail'),
-    defaultRules: defaultRulesPath(),
     config: config.triage,
     mail: service,
     log: (message: string) => ctx.logger.info(message),

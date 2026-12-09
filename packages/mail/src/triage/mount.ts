@@ -27,8 +27,11 @@ import type { MailReceivedPayload } from '../types.ts'
 export interface TriageDeps {
   /** 本插件的数据目录；它的上一级就是 `$DSH_HOME`。 */
   readonly home: string
-  /** 发货默认规则文件的绝对路径，第一次启动时写到规则文件的位置。 */
-  readonly defaultRules: string
+  /**
+   * 内置默认规则文件的绝对路径；**不提供就是没有默认规则**。
+   * 规则属于部署方，插件不带（见仓库 rules/personal-data.md），所以这一项可选。
+   */
+  readonly defaultRules?: string
   readonly config: Config
   /** 邮件能力：本插件自己的服务。 */
   readonly mail: MailOpsLike
@@ -64,8 +67,13 @@ export function createTriage(ctx: Context, deps: TriageDeps): TriageEngine {
   const log = (message: string): void => deps.log(message)
   const warn = (message: string): void => deps.warn(message)
 
-  /** 发货默认规则的原文；读不到就交空串——引擎会把「默认规则坏了」显式报出来。 */
+  /**
+   * 内置默认规则的原文。
+   *
+   * 没配就是没有：交空串让引擎按「这张图是空的」处理，而不是让运行时以为规则文件坏了。
+   */
   const defaultRulesText = (): string => {
+    if (deps.defaultRules === undefined) return ''
     try {
       return readFileSync(deps.defaultRules, 'utf8')
     } catch (error: unknown) {

@@ -1,0 +1,336 @@
+# 唯一的示例流程。
+#
+# 这是**虚构示例**，不是某个人在用的规则：域名一律 example，字段是编的，提示词只是占位。
+# 它存在的理由只有一个——规则引擎要有东西可跑，测试才能验证「节点认得、边走得通」。
+# 真值从哪来、为什么不能进仓库，见仓库 rules/personal-data.md。
+id: example
+trigger: mail:new
+connector: mail
+nodes:
+  - id: trigger
+    type: trigger
+    label: 邮件到达
+    config:
+      event: mail.received
+    outputs:
+      subject: { label: 主题 }
+      from: { label: 发件人 }
+      sender: { label: 发件地址 }
+    out:
+      - to: route
+
+  # ── 三路分派：工单 / 订阅 / 平台通知 / 其余 ──────────────────────────────
+  - id: route
+    type: switch
+    label: 按来源分派
+    out:
+      # 工单：发件地址 + 正文单号，两个信号都成立才认。
+      - to: ticket__0
+        when:
+          - kind: from
+            any:
+              - ticket.example
+          - kind: regex
+            field: body
+            pattern: '\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b'
+      # 订阅：只看发件域名。
+      - to: news__0
+        when:
+          - kind: from
+            any:
+              - news.example
+      # 平台通知：带 list-id 头。
+      - to: notify__0
+        when:
+          - kind: header
+            name: list-id
+      # 兜底：问模型。
+      - to: classify__0
+
+  # ── 订阅：已读 + 归档 ────────────────────────────────────────────────────
+  - id: news__0
+    type: markRead
+    label: 标记已读
+    config:
+      kind: markRead
+      delaySeconds: 0
+    out:
+      - to: news__1
+  - id: news__1
+    type: move
+    label: 归档到订阅
+    config:
+      kind: move
+      folder: 归档/订阅
+    out:
+      - to: end
+
+  # ── 工单：读正文 → 抽单号 → 判重 → 建会话 ────────────────────────────────
+  - id: ticket__0
+    type: mail.fetch
+    label: 读邮件正文
+    out:
+      - to: ticket__1
+  - id: ticket__1
+    type: mail.extract
+    label: 抽单号与轮次
+    config:
+      fields:
+        subject: "\\((?<ticketKey>[A-Z][A-Z0-9]{1,9}-\\d{1,7})\\)"
+        body:
+          - "(?<ticketKey>[A-Z][A-Z0-9]{1,9}-\\d{1,7})"
+          - "attempt:\\s*\\d+\\s+(?<round>\\d+)"
+      required:
+        - ticketKey
+    outputs:
+      - key: ticketKey
+        label: 单号
+      - key: round
+        label: 轮次
+    out:
+      - to: ticket__2
+  - id: ticket__2
+    type: markRead
+    label: 标记已读
+    config:
+      kind: markRead
+      delaySeconds: 0
+    out:
+      - to: ticket__3
+  - id: ticket__3
+    type: dedupe
+    label: 按轮次判重
+    config:
+      key: "ticket:{ticketKey}"
+      round: "{round}"
+      whenNew: ticket__4
+      whenDuplicate: ticket__6
+    out:
+      - to: ticket__4
+      - to: ticket__6
+  - id: ticket__4
+    type: session
+    label: 建派发会话
+    inputs:
+      subject: flow.subject
+    config:
+      kind: session
+      delaySeconds: 0
+      awaitSession: idle
+      timeoutMinutes: 180
+      workspacePath: "~/work"
+      titleTemplate: "工单 {ticketKey}：处理"
+      instructions: |
+        这是一封工单通知。
+        单号：{ticketKey}
+        （示例占位：测试只关心控制流，不读提示词内容。）
+    out:
+      - to: ticket__5
+  - id: ticket__5
+    type: notify
+    label: 推派发通知
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "工单 {ticketKey}：已派发"
+      tone: info
+    out:
+      - to: end
+  - id: ticket__6
+    type: notify
+    label: 推跳过通知
+    config:
+      kind: notify
+      title: "工单 {ticketKey}：同一轮已派发，跳过"
+      tone: info
+    out:
+      - to: end
+
+  # ── 平台通知：要动手的建会话，其余只推通知 ──────────────────────────────
+  - id: notify__0
+    type: markRead
+    label: 标记已读
+    config:
+      kind: markRead
+      delaySeconds: 0
+    out:
+      - to: notify__1
+  - id: notify__1
+    type: switch
+    label: 看通知类型
+    out:
+      - to: notify__2
+        when:
+          - kind: header
+            name: x-batch-kind
+            any:
+              - assign
+              - build
+      - to: notify__4
+  - id: notify__2
+    type: session
+    label: 交给 worker 处理
+    inputs:
+      subject: flow.subject
+    config:
+      kind: session
+      delaySeconds: 0
+      workspaceTemplate: "{repoRoot}/{scope}"
+      agentPreset: digest-worker
+      permissionPreset: workspace-write
+      titleTemplate: "通知：{subject}"
+    out:
+      - to: notify__3
+  - id: notify__3
+    type: notify
+    label: 推处理通知
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "通知：{subject}"
+      tone: info
+    out:
+      - to: notify__5
+  - id: notify__4
+    type: notify
+    label: 推状态通知
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "通知状态：{subject}"
+      tone: info
+    out:
+      - to: notify__5
+  - id: notify__5
+    type: move
+    label: 归档到通知
+    config:
+      kind: move
+      folder: 归档/通知
+    out:
+      - to: end
+
+  # ── 其余：问一次模型，五类各有去处 ──────────────────────────────────────
+  - id: classify__0
+    type: mail.fetch
+    label: 读邮件正文
+    config:
+      kind: mail.fetch
+    out:
+      - to: classify__1
+  - id: classify__1
+    type: classify
+    label: 问模型分类
+    config:
+      kind: classify
+      labels:
+        - security
+        - todo
+        - dev
+        - newsletter
+        - other
+      prompt: |
+        你在给一封邮件分类，只输出一个标签，不要解释。
+        （示例占位：测试只关心控制流，不读提示词内容。）
+    out:
+      - to: classify__2
+  - id: classify__2
+    type: switch
+    label: 按分类分派
+    out:
+      - to: classify__3
+        when:
+          - kind: classifier
+            labels:
+              - security
+      - to: classify__5
+        when:
+          - kind: classifier
+            labels:
+              - newsletter
+      - to: classify__7
+        when:
+          - kind: classifier
+            labels:
+              - dev
+      - to: classify__8
+        when:
+          - kind: classifier
+            labels:
+              - todo
+      - to: classify__9
+  - id: classify__3
+    type: markRead
+    label: 标记已读
+    config:
+      kind: markRead
+      delaySeconds: 0
+    out:
+      - to: classify__4
+  - id: classify__4
+    type: notify
+    label: 提醒看一眼
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "需要看一眼：{subject}"
+      tone: warn
+    out:
+      - to: end
+  - id: classify__5
+    type: markRead
+    label: 标记已读
+    config:
+      kind: markRead
+      delaySeconds: 0
+    out:
+      - to: classify__6
+  - id: classify__6
+    type: move
+    label: 移到推广
+    config:
+      kind: move
+      folder: 推广
+    out:
+      - to: end
+  - id: classify__7
+    type: notify
+    label: 推开发通知
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "开发系统通知：{subject}"
+      tone: info
+    out:
+      - to: end
+  - id: classify__8
+    type: notify
+    label: 推待办通知
+    inputs:
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "需要你处理：{subject}"
+      tone: info
+    out:
+      - to: end
+  - id: classify__9
+    type: notify
+    label: 推其他邮件
+    inputs:
+      from: flow.from
+      subject: flow.subject
+    config:
+      kind: notify
+      title: "其他邮件 · {from}：{subject}"
+      tone: info
+    out:
+      - to: end
+
+  - id: end
+    type: end

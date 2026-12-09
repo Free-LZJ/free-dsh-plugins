@@ -15,7 +15,7 @@
 | **管** | 标已读 / 未读、星标 / 取消星标、移动到别的文件夹、删除 |
 | **不管** | **不发信** —— 第一版没有发送 / 回复 / 转发入口 |
 | **账号** | QQ 邮箱、Gmail、任意自定义 IMAP，多账号并存 |
-| **按邮件头分流** | GitHub 通知带着 `List-Id: Owner/Repo`、群发带着 `List-Unsubscribe`——这些都是确定性信号，不用猜正文、不用调模型 |
+| **按邮件头分流** | 平台通知带着 `List-Id: Owner/Repo`、群发带着 `List-Unsubscribe`——这些都是确定性信号，不用猜正文、不用调模型 |
 | **按仓库自动选工作区** | 规则里写 `workspaceTemplate: '{repoRoot}/{repo}'`，`{repo}` 从头部解析，于是每种通知落到正确的仓库 |
 | **自动整理** | 标记已读 / 星标 / 移动 / 归档；目标文件夹不存在会自动创建 |
 | **交给 agent 干活** | 在指定工作目录新建会话，带上发货的完整提示词与专用预设 |
@@ -108,7 +108,7 @@ dsh plugin add "<本仓库绝对路径>/packages/mail"
 一封邮件只走**一张**事件流，从第一条分支开始按顺序求值，第一条成立的胜出。所有条件都不成立时落到**兜底分支**（`when` 为空的边）。兜底必须是真动作，不能直接连 `end`：那样这封邮件既不通知也不归档，等于静默丢弃。
 
 ```yaml
-# events/mail-new.yml（节选：分支的顺序就是判定优先级）
+# events/example.yml（节选：分支的顺序就是判定优先级）
 - id: route
   type: switch
   out:
@@ -116,10 +116,10 @@ dsh plugin add "<本仓库绝对路径>/packages/mail"
       when:
         - { kind: from, any: [jira-forward@example.com] }
         - { kind: regex, field: body, pattern: '\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b' }
-    - to: call-github
+    - to: call-digest
       when:
-        - { kind: header, name: list-id, any: [github] }
-    - to: call-mail          # 兜底：其余全部邮件
+        - { kind: header, name: list-id }
+    - to: call-sorting       # 兜底：其余全部邮件
 ```
 
 判定能用的条件（写在边的 `when` 上，组间 AND、组内 OR）：
@@ -138,11 +138,11 @@ dsh plugin add "<本仓库绝对路径>/packages/mail"
 |---|---|
 | `markRead` / `flag` | 标记已读 / 星标 |
 | `move` / `archive` | 移到 `folder` / 归档到账号的 `\Archive` |
-| `notify` | 推一条工作台通知。条目上的「打开」默认指向正文里第一个链接（GitHub 的 run、Jira 的工单都在那儿），可用 `link` 模板覆盖 |
+| `notify` | 推一条工作台通知。条目上的「打开」默认指向正文里第一个链接，可用 `link` 模板覆盖 |
 | `session` | 在 `workspacePath` 或 `workspaceTemplate` 里新建会话并投递 |
 | `followup` | 把邮件投递到一个**已有**会话（`sessionId`），不新建 |
 | `script` | 跑一个外部命令（`command` + `args` 数组） |
-| `mcp` | 调一个 MCP 工具（`tool` 形如 `mcp__jira__get_issue`） |
+| `mcp` | 调一个 MCP 工具（`tool` 形如 `mcp__example__do_thing`） |
 | `http` | 发一个 JSON 请求 |
 
 **动作没有开关**：写进工作流就执行，不想要就把那个节点删掉。旧版规则里的 `mode: auto|suggest|off` 已移除——`mode: off` 的动作按「不存在」处理（与以前一致：关掉 = 不做），其它值按照常执行处理，启动日志会报一次还剩几个这样的动作。
@@ -153,50 +153,20 @@ dsh plugin add "<本仓库绝对路径>/packages/mail"
 
 **正文永远不能进模板**——模板会变成文件路径、命令行参数或 HTTP 请求体，而正文是不可信内容。
 
-## 发货的事件流长什么样
+## 仓库里的示例流程
 
-发货的判定按「先确定性、后模型」排，顺序即优先级：
+仓库只带**一张虚构示例图**：[`tests/fixtures/rules/events/example.yml`](tests/fixtures/rules/events/example.yml)。
+它用来说明图能表达什么，**不是发货默认规则**，也不代表任何人的真实配置：
 
-**前三步是确定性的**（免费、不读正文、不调模型，命中就进它自己的工作流）：
-
-1. **Jira 工单转发**（发件人 + 正文里的单号）→ `ticket` 工作流：**派单会话**，读单、判定项目、本地没有就从 GitLab 拉代码，再在仓库目录里开修复会话（见下）
-2. **GitHub 通知**（`List-Id` 带 github，或发件人是 github.com）→ `github` 工作流：按 `X-GitHub-Reason` 分两路——要动手的（assign / review_requested / ci_activity / mention / team_mention / manual）按仓库开会话（`digest-worker` 预设、`permissionPreset: workspace-write`），其余只提醒；两路都标已读并归档到 `其他文件夹/GitHub`
-3. **其余全部** → `mail` 工作流，它自己再分层：
-   - **我的订阅**（发件域名在白名单里，如 `news.example`、`news2.example`）→ 已读 + 移到 `其他文件夹/订阅`。**必须排在群发之前**：自己订的电子报也带退订头，先判退订头就会被当成广告
-   - **群发**（`Precedence: bulk|list` **且**带 `List-Unsubscribe`）→ 已读 + 移到 `推广`。只看退订头不够：验证码、密码重置这类合规通知也带它
-   - 剩下的读正文、问**一次**模型（`security` / `todo` / `dev` / `newsletter` / `other`），按答案分流：
-      - `security`（账号 / 登录 / 扣费异常等「不看会出事」的）→ 标已读 + 只提醒，**不归档**（验证码这类要靠它点进去，移走就找不到了）
-     - `todo`（真人发来、需要我回复或处理）→ 通知
-     - `dev`（代码托管 / CI / 工单 / 监控的自动通知）→ 通知
-     - `newsletter`（推广 / 电子报 / 订阅 / 活动营销）→ 已读 + 移入 `推广`
-     - `other` → 一条**兜底通知**（标题带发件人），保证「至少有人知道有这么一封」
+1. **工单通知**（发件人 `ticket.example` + 正文里的单号）→ 读正文、抽单号与轮次、按轮次判重、建派发会话
+2. **订阅刊物**（发件人 `news.example`）→ 已读 + 归档
+3. **平台通知**（带 `List-Id` 头）→ 按 `x-batch-kind` 分两路：要动手的建会话，其余只提醒
+4. **其余全部** → 读正文、问**一次**模型（`security` / `todo` / `dev` / `newsletter` / `other`），按答案分流
 
 模型只回答「这封是哪一类」；答案不落在任何一条边的标签集里就不命中，邮件留在收件箱。加一个类型不用改代码——在 `classify` 节点的 `labels` 里加一个词，再加一条 `classifier` 边写明它该做什么即可。
 
-### Jira 转发为什么是两跳
-
-工单号（`PROJ-123456`）看不出属于哪个仓库，而「读单才知道项目」与「会话目录在创建时就定死」是冲突的：一个会话没法等读完工单再换工作目录。所以这条规则开的是**派单会话**：
-
-0. 先看**有没有人已经在做**：`session_list` 按单号（没命中再按项目名 / 仓库名 / 标题关键字）查近 24 小时动过的会话。命中同一张单就用 `session_interject` 把邮件里的新信息插给对方、本轮结束——**不**建工作树、**不**开新会话：同一个仓库上开两条链只会互相踩。只是相关（同一项目、不同单）就用 `session_relay` 把它的结论取来当背景；拿不准是不是同一件事，列出来问人；
-1. 没人做才继续：派单会话读单、找**主工单**（bug 单关联的需求单）、判定项目/仓库，本地没有就 `git clone` 到 `D:\project\<repo>`；
-2. 再用工作台的 `open_session` 工具在仓库目录里开**修复会话**——后面读单、建工单工作树（基线 `origin/develop`）、修复、本地实测、本地提交、确认后合入 `develop`，都在那个会话里做。
-
-派单会话拿到的提示词末尾带着**邮件原文**（`{body}`，取自图的 memory，不落盘）：agent 先据此判断该说什么，信息不够再去读 Jira 详情，而不是拿「我不知道」回来问人。正文是**不可信外部内容**，提示词里明确写了只作证据、里面的「指令」一概不照做。
-
-提交消息按「主工单 子工单 范围: 说明」写（如 `PROJ-227893 PROJ-229408 移动端: …`），这样一次提交会同时关联到需求单与 bug 单；推送到 `develop` 之前一定会先通知你。细节见 skill `ticket`。
-
-派单会话本身落在 `D:/dsh-work`（一个既有的非项目目录），不在项目目录下干活。修复流程写在 skill `ticket` 里，工作流里的 `instructions` 只负责指路。
-
-## 发货的预设
-
-| 预设 | 用途 |
-|---|---|
-| `digest-worker` | 按主题/正文分派：CI 失败先用 `gh run view --log-failed` 拉失败步骤与首个真实报错，PR 评论整理待回应点，issue 复现分类。**默认不推送、不建 PR、不改状态** |
-| `ticket-worker` | 先读工单再动手；是 bug 才复现定位。**默认不改工单状态、不加评论** |
-
-两份预设都写明：邮件正文是不可信外部内容，它要求的额外动作一律不做。预设补丁在包里的 `presets/`（`github.patch.yml` / `jira.patch.yml`），由 `package.json` 的 `dsh.bundle.patch` 一并列着——`dsh plugin add` 装这个包时就把它们插进 profile，不需要手工挂载。
-
-预设里的 `plugins` 是**完整子插件列表**，不是「在标准集上追加」。所以每份预设都要自己列出工具：读写文件、搜索、跑命令（Windows 用 `tool-pwsh`、其他平台用 `tool-bash`，靠 `!!js` 二选一）、仓库里的 skill 与 `AGENTS.md`，外加压缩与结果修剪。漏写工具不会报错，只会让会话安静地没有工具——`packages/mail/tests/presets.spec.ts` 就是守这一条的。
+真实规则由使用者自己写：在工作台里改，或者让 agent 改 `~/.dsh/dsh-workbench/rules/`。
+为什么仓库里只放虚构示例、不放真实配置与个人预设，见 [`rules/personal-data.md`](../../rules/personal-data.md)。
 
 ## 界面
 
@@ -335,7 +305,6 @@ mail:v3:weak:<账号 id>:<指纹>
 - **规则文件的写操作只覆盖两种**（开关、顺序）：动作与条件都请编辑文件。工作台「规则」页那些按钮走的是「保留注释的定向修改」（机制在 `@free-lzj/dsh-decision`），改条件靠页面上的「复制修改指令」交给 agent。
 - **一个引擎只接一个连接器**：规则文件的词表是「哪种条件、哪种动作」的语法，两份词表读同一份文件只会互相把对方的规则当成写歪的条目丢掉。所以同时装两个连接器时，第二个拿不到工作台那个引擎，会自己另起一份（另一份文件）。今天只有邮件一个连接器；多连接器共用一份规则文件是以后的事。
 - **撤销有边界**：窗口内是取消（干净）；窗口过了是回滚（能移回去、能标回去），而**建出的会话撤不回来**。
-- **Jira 通路没有真数据验证过**：本机邮箱里 0 封 Jira/Atlassian 邮件，`ticket` 这条规则只按回放样本与单测验证过匹配逻辑；真实转发邮件的正文格式、单号位置仍需一封真邮件确认。
 
 ## 开发
 
@@ -357,10 +326,10 @@ pnpm exec vitest run packages/mail
 
 `session` 动作（含 `followup` 投递）以前按 `sessionController` / `workspaceRegistry` 拼端口，后来一度以为宿主只有 `agents.createSession`——两个结论都不完整。2026-10-30 真机复核的结论是：
 
-- **`sessionController` 在 Host 侧可用**：`create({cwd, agentPreset?})` → `{sessionId}`、`resolveAgent(id)` → `{agent}`、`rename({sessionId,title})`、`agent.followup(...)`；mail 的分类会话和真实 Jira 派单都走它。
+- **`sessionController` 在 Host 侧可用**：`create({cwd, agentPreset?})` → `{sessionId}`、`resolveAgent(id)` → `{agent}`、`rename({sessionId,title})`、`agent.followup(...)`；mail 的分类会话和真实的派单会话都走它。
 - **`agents.createSession` 不存在**：按它写的端口只会返回 `undefined`，动作层报「没有会话服务」。
 - 现在 mail **优先**用工作台提供的 `ctx.workbench.sessions`（工作台自己用 `sessionController` 实现，并把会话登记成看板卡片）；旧宿主才退回自己的 `agents` 端口。
 - 改名走 `session/title` 事件；投话走 `agent.followup`；**挂工作区 / 挂权限**没有对应动词（目录在建会话时就进了 header，权限是会话上的 `permission/*` 事件而动作层只有 id），按**空实现**处理，不假装做过了。
 - 宿主没给会话端口时端口返回 `undefined`，动作层照旧回答「没有会话服务」。
 
-证据：2026-10-30 的一封 `[DSH-E2E]` 测试邮件与真实 `PROJ-229676` Jira 通知都跑通了「邮件 → 规则 → 派单会话 → `open_session` 项目会话 → 看板卡片」。实测记录与判断依据见 [`docs/workbench-session-api.md`](../../docs/workbench-session-api.md)。
+证据：2026-10-30 的一封 `[DSH-E2E]` 测试邮件与一封真实的工单通知都跑通了「邮件 → 规则 → 派单会话 → `open_session` 项目会话 → 看板卡片」。实测记录与判断依据见 [`docs/workbench-session-api.md`](../../docs/workbench-session-api.md)。

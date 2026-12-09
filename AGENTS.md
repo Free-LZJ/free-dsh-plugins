@@ -67,6 +67,7 @@ rules/                 # 开发规则（约束的唯一权威位置）
 | [`rules/testing.md`](rules/testing.md) | 改 `src/` 之后、新增路由 / 组件 / 产物契约时；需要在真实运行的 DSH 里验证插件行为时 |
 | [`rules/git-release.md`](rules/git-release.md) | **执行 Git 写操作之前**；`npm publish` 或改版本号之前（只读 `status`/`diff`/`log` 不需要） |
 | [`rules/secrets.md`](rules/secrets.md) | 往仓库里加真实业务产物（邮件、工单、会话记录、日志、截图、导出、fixture 样本）时；改 `.gitignore` 时 |
+| [`rules/personal-data.md`](rules/personal-data.md) | 往插件包里加默认配置、默认规则、工作流示例、agent 预设、提示词时；把 `~/.dsh` 里的东西往仓库搬时 |
 | [`rules/workspace.md`](rules/workspace.md) | 需要写脚本、抓数据、截图、存调研产物时 |
 
 ## 文档索引（`docs/`）

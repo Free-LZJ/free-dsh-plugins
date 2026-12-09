@@ -58,14 +58,12 @@ export const AT = String.fromCharCode(64)
  * 所以脱敏之后仍要能一眼看出「这封信从谁那儿来」。
  */
 export const SENDER = {
-  /** 我主动订阅的刊物：mail.yml 的订阅分支看 news.example。 */
+  /** 订阅刊物的发件域：example.yml 的订阅分支看 news.example。 */
   subscribe: 'weekly' + AT + 'news.example',
-  /** 群发营销：从哪儿来不重要，靠 precedence + list-unsubscribe 两个头认。 */
-  promo: 'promo' + AT + 'shop.example',
-  /** GitHub 通知：mail-new.yml 的 GitHub 分支看 github.com。 */
-  github: 'notifications' + AT + 'github.com',
-  /** Jira 转发：与 fixture 里改用的域名对应。 */
-  jira: 'jira-a' + AT + 'example-jira.com',
+  /** 工单通知：工单分支看 ticket.example。 */
+  ticket: 'ticket' + AT + 'ticket.example',
+  /** 平台通知：通知分支看 notify.example + list-id 头。 */
+  digest: 'notify' + AT + 'notify.example',
   /** 剩下的人。 */
   person: 'someone' + AT + 'example.org',
 } as const
